@@ -11,6 +11,7 @@ import PIL.ImageDraw
 from markdownify import markdownify
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.helpers.storage import Store
+from homeassistant.helpers.update_coordinator import UpdateFailed
 from homeassistant.util import dt
 from io import BytesIO
 import warnings
@@ -33,12 +34,15 @@ from homeassistant.components.weather import (
 )
 
 from homeassistant.components.weather.const import (
+    ATTR_WEATHER_PRECIPITATION_UNIT,
     ATTR_WEATHER_WIND_GUST_SPEED,
     ATTR_WEATHER_UV_INDEX,
+    UNIT_CONVERSIONS,
     WeatherEntityFeature,
 )
+from homeassistant.const import UnitOfLength
 
-from simple_dwd_weatherforecast import dwdforecast, dwdmap
+from simple_dwd_weatherforecast import basemap, dwdforecast, dwdmap
 from simple_dwd_weatherforecast.dwdforecast import WeatherDataType
 from simple_dwd_weatherforecast.dwdmap import MarkerShape
 
@@ -59,6 +63,8 @@ from .const import (
     ATTR_FORECAST_HUMIDITY,
     ATTR_FORECAST_HUMIDITY_ABSOLUTE,
     ATTR_FORECAST_PRECIPITATION_DURATION,
+    ATTR_FORECAST_PRECIPITATION_MIN,
+    ATTR_FORECAST_PRECIPITATION_MAX,
     ATTR_FORECAST_PRESSURE,
     ATTR_FORECAST_SUN_IRRADIANCE,
     ATTR_FORECAST_VISIBILITY,
@@ -121,6 +127,9 @@ from .const import (
     CONF_MAP_BACKGROUND_KREISE,
     CONF_MAP_BACKGROUND_GEMEINDEN,
     CONF_MAP_BACKGROUND_SATELLIT,
+    CONF_MAP_BACKGROUND_TOPPLUS_LIGHT,
+    CONF_MAP_BACKGROUND_TOPPLUS_DARK,
+    CONF_MAP_BASEMAP_BLEND,
     DOMAIN,
 )
 
@@ -149,6 +158,7 @@ class DWDWeatherData:
 
         # Holds the current data from DWD
         self.dwd_weather = dwdforecast.Weather(self._config[CONF_STATION_ID])
+        self.dwd_weather.fire_indexes = {}
         if self.dwd_weather.station:
             self.sun = SunTimes(
                 self.dwd_weather.station["lon"],
@@ -171,6 +181,8 @@ class DWDWeatherData:
         self._radar_precipitation_forecast = None
         self._radar_next_precipitation_5_minutes = None
         self._radar_next_precipitation = None
+        self._initial_forecast_only = False
+        self._initial_details_pending = False
         self._sunshine_store = Store(
             hass,
             SUNSHINE_STORAGE_VERSION,
@@ -195,6 +207,7 @@ class DWDWeatherData:
         await self._async_restore_sunshine_state()
         if self._reset_sunshine_accumulator_if_new_day():
             await self._async_save_sunshine_state()
+        self._initial_forecast_only = True
 
     async def _async_restore_sunshine_state(self) -> None:
         """Restore the persisted sunshine accumulator state."""
@@ -385,7 +398,14 @@ class DWDWeatherData:
         #             )
         #     except Exception as error:
         #         _LOGGER.warning("Failed to initialize air quality data: %s", error)
-        if await self._hass.async_add_executor_job(self._update):
+        try:
+            updated = await self._hass.async_add_executor_job(self._update)
+        except dwdforecast.ForecastDownloadError as error:
+            # Downloads from opendata.dwd.de fail now and then; the next update retries
+            raise UpdateFailed(
+                f"Failed to download the DWD forecast: {error}"
+            ) from error
+        if updated:
             await self._async_process_sunshine_accumulator()
             for entity in self.entities:
                 await entity.async_update_listeners(("daily", "hourly"))
@@ -396,11 +416,19 @@ class DWDWeatherData:
     def _update(self):
         """Get the latest data from DWD."""
         timestamp = datetime.now(timezone.utc)
+        forecast_only = self._initial_forecast_only
+        details_pending = self._initial_details_pending
         # Update precipitation more often
-        if timestamp.minute % 5 != 0 or self.latest_update is None:
+        if not forecast_only and (
+            details_pending or timestamp.minute % 5 != 0 or self.latest_update is None
+        ):
             self._update_radar_precipitation()
 
-        if timestamp.minute % 10 != 0 and self.latest_update is not None:
+        if (
+            not details_pending
+            and timestamp.minute % 10 != 0
+            and self.latest_update is not None
+        ):
             return False
 
         _LOGGER.info("Updating {}".format(self._config[CONF_STATION_NAME]))
@@ -418,12 +446,15 @@ class DWDWeatherData:
             CONF_DATA_TYPE_MIXED,
         )
         self.dwd_weather.update(
-            force_hourly=self._config[CONF_HOURLY_UPDATE],
-            with_forecast=True,
-            with_measurements=should_request_measurements,
-            with_report=True,
-            with_uv=True,
-            with_apparent_temperature=self.supports_apparent_temperature(),
+            force_hourly=self._config[CONF_HOURLY_UPDATE] and not details_pending,
+            with_forecast=not details_pending,
+            with_measurements=should_request_measurements and not forecast_only,
+            with_report=not forecast_only,
+            with_uv=not forecast_only,
+            with_fire_index=not forecast_only,
+            with_apparent_temperature=(
+                not forecast_only and self.supports_apparent_temperature()
+            ),
         )
 
         # Air quality endpoint is currently unavailable upstream.
@@ -498,6 +529,8 @@ class DWDWeatherData:
             "time": match.group() if match is not None else None,
         }
 
+        self._initial_forecast_only = False
+        self._initial_details_pending = forecast_only
         _LOGGER.debug("Forecast data {}".format(self.dwd_weather.forecast_data))
         return True
 
@@ -566,7 +599,8 @@ class DWDWeatherData:
             WeatherEntityFeature.FORECAST_DAILY: self.get_forecast_daily,
         }
         getter = forecast_getters.get(forecast_feature)
-        return getter() if getter is not None else None
+        forecast = getter() if getter is not None else None
+        return forecast
 
     def _should_add_airquality_to_forecast(self) -> bool:
         return self._config.get(
@@ -633,7 +667,7 @@ class DWDWeatherData:
             _LOGGER.info(
                 f"get_forecast_hourly (cached) executed in {end_time - start_time:.4f} seconds"
             )
-            return self._forecast_hourly_cache
+            return [dict(item) for item in self._forecast_hourly_cache]
 
         forecast_data = []
         if self.latest_update and self.dwd_weather.is_in_timerange(now):
@@ -734,7 +768,6 @@ class DWDWeatherData:
                         weather_interval,
                         False,
                     )
-
                     data_item = {
                         ATTR_FORECAST_TIME: timestep.strftime("%Y-%m-%dT%H:00:00Z"),
                         ATTR_FORECAST_CLOUD_COVERAGE: self.dwd_weather.get_timeframe_max(
@@ -799,6 +832,12 @@ class DWDWeatherData:
                             )
                         data_item.update(
                             {
+                                "wbi": self.get_fire_index(
+                                    "woodland", dt.as_local(timestep).date()
+                                ),
+                                "glfi": self.get_fire_index(
+                                    "grassland", dt.as_local(timestep).date()
+                                ),
                                 ATTR_FORECAST_EVAPORATION: self.dwd_weather.get_timeframe_max(
                                     WeatherDataType.EVAPORATION,
                                     timestep,
@@ -858,15 +897,45 @@ class DWDWeatherData:
                     forecast_data.append(data_item)
                     forecast_index += 1
                     timestep += timedelta(hours=weather_interval)
+        
+        # Add precipitation estimates to forecast items
+        precipitation_unit = self._hass.config.units.accumulated_precipitation_unit
+        forecast_with_precipitation_estimates = []
+        for item in forecast_data:
+            forecast_item = dict(item)
+            precipitation_time = datetime.strptime(
+                forecast_item[ATTR_FORECAST_TIME], "%Y-%m-%dT%H:%M:%SZ"
+            ).replace(tzinfo=timezone.utc)
+            if self._config[CONF_HOURLY_UPDATE]:
+                precipitation_time += timedelta(hours=1)
+            for weather_type, attribute in (
+                (WeatherDataType.PRECIPITATION_MIN, ATTR_FORECAST_PRECIPITATION_MIN),
+                (WeatherDataType.PRECIPITATION_MAX, ATTR_FORECAST_PRECIPITATION_MAX),
+            ):
+                value = self.dwd_weather.get_forecast_data(
+                    weather_type, precipitation_time, False
+                )
+                forecast_item[attribute] = (
+                    round(
+                        UNIT_CONVERSIONS[ATTR_WEATHER_PRECIPITATION_UNIT](
+                            float(value), UnitOfLength.MILLIMETERS, precipitation_unit
+                        ),
+                        2,
+                    )
+                    if value is not None
+                    else None
+                )
+            forecast_with_precipitation_estimates.append(forecast_item)
+        
         end_time = time.perf_counter()
         _LOGGER.info(
             f"get_forecast_hourly executed in {end_time - start_time:.4f} seconds"
         )
         # Update cache
-        self._forecast_hourly_cache = forecast_data
+        self._forecast_hourly_cache = forecast_with_precipitation_estimates
         self._forecast_hourly_cache_update = self.latest_update
         self._forecast_hourly_cache_hour = current_hour
-        return forecast_data
+        return forecast_with_precipitation_estimates
 
     def get_forecast_daily(self) -> list[Forecast] | None:
         start_time = time.perf_counter()
@@ -895,7 +964,7 @@ class DWDWeatherData:
                 tzinfo=now.tzinfo,
             )
 
-            for day_index in range(0, 9):
+            for day_index in range(0, 10):
                 _LOGGER.debug("Timestep {}".format(timestep))
                 condition = self.dwd_weather.get_daily_condition(
                     timestep,
@@ -1007,6 +1076,8 @@ class DWDWeatherData:
                 if self._config[CONF_ADDITIONAL_FORECAST_ATTRIBUTES]:
                     data_item.update(
                         {
+                            "wbi": self.get_fire_index("woodland", timestep.date()),
+                            "glfi": self.get_fire_index("grassland", timestep.date()),
                             ATTR_FORECAST_EVAPORATION: self.dwd_weather.get_daily_max(
                                 WeatherDataType.EVAPORATION,
                                 timestep,
@@ -1082,9 +1153,29 @@ class DWDWeatherData:
     def get_weather_report(self):
         return self._report["text"] if self._report else None
 
+    def _is_nighttime_irradiance_hour(self, end: datetime) -> bool:
+        """Check that the entire preceding hour is outside daylight."""
+        start = end - timedelta(hours=1)
+        try:
+            for offset in range(-1, 3):
+                day = start + timedelta(days=offset)
+                sunrise = self.sun.riseutc(day)
+                sunset = self.sun.setutc(day)
+                if sunrise == "PN" and sunset == "PN":
+                    continue
+                sunrise = sunrise.replace(tzinfo=timezone.utc)
+                sunset = sunset.replace(tzinfo=timezone.utc)
+                if sunrise >= sunset or (start < sunset and end > sunrise):
+                    return False
+        except (AttributeError, TypeError, ValueError, OverflowError) as err:
+            _LOGGER.debug("Could not determine nighttime irradiance: %s", err)
+            return False
+        return True
+
     def get_weather_value(self, data_type: WeatherDataType):
         value = None
         conf_data_type = self._config[CONF_DATA_TYPE]
+        report_available = False
         if (
             conf_data_type == CONF_DATA_TYPE_REPORT
             or conf_data_type == CONF_DATA_TYPE_MIXED
@@ -1094,6 +1185,7 @@ class DWDWeatherData:
                     data_type,
                     shouldUpdate=False,
                 )
+                report_available = isinstance(self.dwd_weather.report_data, dict)
             except Exception as e:
                 _LOGGER.debug(f"Error getting reported weather: {e}")
         if conf_data_type == CONF_DATA_TYPE_FORECAST or (
@@ -1104,6 +1196,25 @@ class DWDWeatherData:
                 datetime.now(timezone.utc),
                 shouldUpdate=False,
             )
+
+        if value is None and data_type == WeatherDataType.SUN_IRRADIANCE:
+            now = datetime.now(timezone.utc)
+            report_data = getattr(self.dwd_weather, "report_data", None)
+            if report_available:
+                try:
+                    report_time = datetime.strptime(
+                        f"{report_data['date']} {report_data['time']}",
+                        "%d.%m.%y %H:%M",
+                    ).replace(tzinfo=timezone.utc)
+                except (KeyError, TypeError, ValueError):
+                    report_time = None
+                if (
+                    report_time is not None
+                    and timedelta(0) <= now - report_time <= timedelta(hours=2)
+                    and self._is_nighttime_irradiance_hour(report_time)
+                    and self._is_nighttime_irradiance_hour(now)
+                ):
+                    return 0
 
         if self._config[CONF_INTERPOLATE] and value is not None:
             if not hasattr(self, "_interpolate_value"):
@@ -1259,11 +1370,35 @@ class DWDWeatherData:
     def get_humidity_absolute(self):
         temperature = self.get_temperature()
         humidity = self.get_humidity()
+        if temperature is None or humidity is None:
+            return None
         abs_hum = self.calculate_absolute_humidity(temperature, humidity)
         return abs_hum
 
     def get_uv_index(self):
         return self.dwd_weather.get_uv_index(days_from_today=0, shouldUpdate=False)
+
+    def get_fire_index(self, kind, day=None):
+        day = day or dt.now().date()
+        report = self.dwd_weather.fire_indexes.get(kind)
+        if not report or not report.get("issued"):
+            return None
+        offset = (day - report["issued"]).days
+        if not 0 <= offset <= 6:
+            return None
+        return self.dwd_weather.get_fire_index(offset, kind=kind, shouldUpdate=False)
+
+    def get_fire_index_daily(self, kind):
+        today = dt.now().replace(hour=0, minute=0, second=0, microsecond=0)
+        steps = self._config[CONF_SENSOR_FORECAST_STEPS]
+        count = min(7, int(steps)) if steps else 7
+        return [
+            {
+                ATTR_FORECAST_TIME: (today + timedelta(days=day)).isoformat(),
+                "value": self.get_fire_index(kind, (today + timedelta(days=day)).date()),
+            }
+            for day in range(count)
+        ]
 
     def get_radar_precipitation_now(self):
         forecast = self._radar_precipitation_forecast
@@ -1812,6 +1947,10 @@ class DWDMapData:
                             image_height=self._height,
                             markers=markers,
                             dark_mode=self._configdata[CONF_MAP_DARK_MODE],
+                            basemap_cache_dir=self.basemap_cache_dir,
+                            basemap_blend=self._configdata.get(
+                                CONF_MAP_BASEMAP_BLEND, False
+                            ),
                         )
                         # Trigger the first fetch (deferred from __init__)
                         self._maploop.update()
@@ -1870,6 +2009,10 @@ class DWDMapData:
                             image_height=self._height,
                             markers=markers,
                             dark_mode=self._configdata[CONF_MAP_DARK_MODE],
+                            basemap_cache_dir=self.basemap_cache_dir,
+                            basemap_blend=self._configdata.get(
+                                CONF_MAP_BASEMAP_BLEND, False
+                            ),
                         )
                         # Trigger the first fetch (deferred from __init__)
                         self._maploop.update()
@@ -1933,6 +2076,8 @@ class DWDMapData:
                     image_height=self._height,
                     markers=markers,
                     dark_mode=self._configdata[CONF_MAP_DARK_MODE],
+                    basemap_cache_dir=self.basemap_cache_dir,
+                    basemap_blend=self._configdata.get(CONF_MAP_BASEMAP_BLEND, False),
                 )
             else:
                 _LOGGER.debug(
@@ -1960,6 +2105,8 @@ class DWDMapData:
                     image_width=self._width,
                     image_height=self._height,
                     markers=markers,
+                    basemap_cache_dir=self.basemap_cache_dir,
+                    basemap_blend=self._configdata.get(CONF_MAP_BASEMAP_BLEND, False),
                 )
 
     def get_image(self):
@@ -1987,6 +2134,9 @@ class DWDMapData:
                 image = self._images[self._image_nr]  # type: ignore
         else:
             image = self._image
+
+        if image is None:
+            return None
 
         if image:
             image = image.copy()
@@ -2218,6 +2368,28 @@ class DWDMapData:
             return dwdmap.WeatherBackgroundMapType.GEMEINDEN
         elif map_type == CONF_MAP_BACKGROUND_SATELLIT:
             return dwdmap.WeatherBackgroundMapType.SATELLIT
+        elif map_type == CONF_MAP_BACKGROUND_TOPPLUS_LIGHT:
+            return dwdmap.WeatherBackgroundMapType.TOPPLUS_LIGHT
+        elif map_type == CONF_MAP_BACKGROUND_TOPPLUS_DARK:
+            return dwdmap.WeatherBackgroundMapType.TOPPLUS_DARK
+
+    @property
+    def basemap_cache_dir(self) -> str:
+        """Where the BKG base map is kept, so it survives restarts."""
+        return self._hass.config.cache_path(DOMAIN)
+
+    @property
+    def basemap_attribution(self) -> str | None:
+        """Source note of the BKG base map, None without one."""
+        style = dwdmap.BASEMAP_STYLES.get(
+            self.map_maptype(self._configdata[CONF_MAP_BACKGROUND_TYPE])
+        )
+        if style is None:
+            return None
+        loop_basemap = getattr(self._maploop, "basemap", None)
+        if loop_basemap is not None:
+            return loop_basemap.attribution
+        return basemap.attribution(style)
 
     def set_size(
         self,

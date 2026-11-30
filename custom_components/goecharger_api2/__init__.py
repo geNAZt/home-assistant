@@ -30,10 +30,13 @@ from homeassistant.helpers import (
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.entity import Entity, EntityDescription
 from homeassistant.helpers.event import async_track_time_interval, async_call_later
-from homeassistant.helpers.typing import UNDEFINED, UndefinedType
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.helpers.update_coordinator import UpdateFailed
 from homeassistant.loader import async_get_integration
+try:
+    from homeassistant.helpers.typing import Undefined as HA_UNDEFINED  # type: ignore[attr-defined]
+except ImportError:
+    from homeassistant.helpers.typing import UNDEFINED as HA_UNDEFINED
 
 from custom_components.goecharger_api2.pygoecharger_ha import (
     GoeChargerApiV2Bridge,
@@ -871,11 +874,11 @@ class GoeChargerBaseEntity(CustomFriendlyNameEntity):
         if hasattr(description, "tag"):
             self.tag:Tag = description.tag
 
-        # tuple_idx must have description.translation_key !
-        if hasattr(description, "tuple_idx") and description.tuple_idx is not None:
-            if description.translation_key is not None:
-                self._attr_translation_key = description.translation_key.lower()
-            else:
+        if description.translation_key is not None:
+            self._attr_translation_key = description.translation_key.lower()
+        else:
+            # tuple_idx must have description.translation_key !
+            if hasattr(description, "tuple_idx") and description.tuple_idx is not None:
                 if len(description.tuple_idx) > 1:
                     subKey1 = description.tuple_idx[0]
                     subKey2 = description.tuple_idx[1]
@@ -884,14 +887,14 @@ class GoeChargerBaseEntity(CustomFriendlyNameEntity):
                     subKey1 = description.tuple_idx[0]
                     self._attr_translation_key = f"{self.data_key}_{subKey1}".lower()
 
-        elif hasattr(description, "idx") and description.idx is not None:
-            self._attr_translation_key = f"{self.data_key.lower()}_{description.idx}"
-        elif hasattr(description, "lookup") and description.lookup is not None:
-            self._attr_translation_key = f"{self.data_key.lower()}_value"
-        elif hasattr(description, "differential_base_key") and description.differential_base_key is not None:
-            self._attr_translation_key = f"{self.data_key.lower()}_delta"
-        else:
-            self._attr_translation_key = self.data_key.lower()
+            elif hasattr(description, "idx") and description.idx is not None:
+                self._attr_translation_key = f"{self.data_key.lower()}_{description.idx}"
+            elif hasattr(description, "lookup") and description.lookup is not None:
+                self._attr_translation_key = f"{self.data_key.lower()}_value"
+            elif hasattr(description, "differential_base_key") and description.differential_base_key is not None:
+                self._attr_translation_key = f"{self.data_key.lower()}_delta"
+            else:
+                self._attr_translation_key = self.data_key.lower()
 
         self.entity_description = description
         self.coordinator = coordinator
@@ -906,8 +909,7 @@ class GoeChargerBaseEntity(CustomFriendlyNameEntity):
         # is no need for a general entity map
         # self.coordinator.entities[self.entity_id] = self
 
-    def _name_internal(self, device_class_name: str | None,
-                       platform_translations: dict[str, Any], ) -> str | UndefinedType | None:
+    def _name_internal(self, device_class_name: str | None, platform_translations: dict[str, Any], ) -> str | None:
         return super()._name_internal(device_class_name, platform_translations)
 
     @property
@@ -931,7 +933,7 @@ class GoeChargerBaseEntity(CustomFriendlyNameEntity):
         If has_entity_name is True, this returns device.name + self.name
         """
         name = self.name
-        if name is UNDEFINED:
+        if name is HA_UNDEFINED:
             name = None
 
         if not self.has_entity_name or not (device_entry := self.device_entry):

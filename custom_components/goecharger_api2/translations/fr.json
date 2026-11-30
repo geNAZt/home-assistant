@@ -397,10 +397,12 @@
       "wst_value": {"name": "Status WiFi"},
 
       "rbt": {"name": "Durée depuis démarrage"},
+      "rbt_millis": {"name": "Durée depuis démarrage (millisecondes)"},
 
       "fsptws": {"name": "bascule forcée en monophasé souhaité depuis [RAW]"},
       "inva": {"name": "age des données de l'onduleur [RAW]"},
       "lbp": {"name": "dernier appui sur bouton [RAW]"},
+      "lbp_millis": {"name": "Horodatage du dernier appui (ms depuis le démarrage)"},
       "lccfc": {"name": "dernier changement de l'état du véhicule depuis 'En charge' [RAW]"},
       "lccfi": {"name": "dernier changement de l'état du véhicule depuis 'En attente' [RAW]"},
       "lcctc": {"name": "dernier changement de l'état du véhicule vers 'En charge' [RAW]"},

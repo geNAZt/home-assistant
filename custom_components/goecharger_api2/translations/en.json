@@ -71,10 +71,11 @@
       "name": "Send PV data to Wallbox (to allow charging with PV surplus)",
       "description": "This is a simple proxy service so that we can configure the automation a bit easier",
       "fields": {
-        "configid": {"name":  "Specify the go-eCharger", "description": "The ConfigEntryID of this Integration - Only activate this field, if you have more then one go-eCharger configured in your home assistant installation."},
-        "pgrid":  {"name": "Power from/to grid (in Watt)", "description": "Negative values means export to the grid, positive value means importing from grid."},
-        "ppv":    {"name": "Power from PV (in Watt)", "description": "The current PV production"},
-        "pakku":  {"name": "Power from/to battery (in Watt)", "description": "Negative values means charging the battery, positive value means consuming power from the battery."}
+        "configid":     {"name": "Specify the go-eCharger", "description": "The ConfigEntryID of this Integration - Only activate this field, if you have more then one go-eCharger configured in your home assistant installation."},
+        "pgrid":        {"name": "Power from/to grid (in Watt)", "description": "Negative values means export to the grid, positive value means importing from grid."},
+        "ppv":          {"name": "Power from PV (in Watt)", "description": "The current PV production"},
+        "pakku":        {"name": "Power from/to battery (in Watt)", "description": "Negative values means charging the battery, positive value means consuming power from the battery."},
+        "require_ack":  {"name": "Require charger acknowledgement", "description": "Wait for and check the charger's acknowledgement. If it fails, the action reports an error. Use a response variable to receive the result as data."}
       }
     },
     "stop_charging": {
@@ -406,10 +407,12 @@
       "wst_value": {"name": "WiFi Status"},
 
       "rbt": {"name": "time since boot"},
+      "rbt_millis": {"name": "time since boot (milliseconds)"},
 
       "fsptws": {"name": "force single phase toggle wished since [RAW]"},
       "inva": {"name": "age of inverter data [RAW]"},
       "lbp": {"name": "last Button press [RAW]"},
+      "lbp_millis": {"name": "Last button press timestamp (ms since boot)"},
       "lccfc": {"name": "last CarState changed from charging [RAW]"},
       "lccfi": {"name": "last CarState changed from idle [RAW]"},
       "lcctc": {"name": "last CarState changed to charging [RAW]"},
@@ -420,7 +423,7 @@
 
       "fsptws_delta": {"name": "force single phase toggle wished since"},
       "inva_delta": {"name": "age of inverter data"},
-      "lbp_delta": {"name": "lastButtonPress"},
+      "lbp_delta": {"name": "last Button press"},
       "lccfc_delta": {"name": "last CarState changed from charging"},
       "lccfi_delta": {"name": "last CarState changed from idle"},
       "lcctc_delta": {"name": "last CarState changed to charging"},

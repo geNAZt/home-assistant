@@ -14,7 +14,7 @@ PLATFORMS = [
     Platform.SENSOR,
     Platform.WEATHER,
 ]
-INTEGRATION_VERSION = "5.3.1"
+INTEGRATION_VERSION = "5.4.0"
 MIN_REQUIRED_HA_VERSION = "2026.11.0"
 
 ATTR_LATEST_UPDATE = "latest_update"
@@ -27,6 +27,8 @@ ATTR_FORECAST_APPARENT_TEMP = "apparent_temperature"
 ATTR_FORECAST_SUN_DURATION = "sun_duration"
 ATTR_FORECAST_PRESSURE = "pressure"
 ATTR_FORECAST_PRECIPITATION_DURATION = "precipitation_duration"
+ATTR_FORECAST_PRECIPITATION_MIN = "precipitation_min"
+ATTR_FORECAST_PRECIPITATION_MAX = "precipitation_max"
 ATTR_FORECAST_CLOUD_COVERAGE = "cloud_coverage"
 ATTR_FORECAST_VISIBILITY = "visibility"
 ATTR_FORECAST_SUN_IRRADIANCE = "sun_irradiance"
@@ -92,6 +94,9 @@ CONF_MAP_BACKGROUND_BUNDESLAENDER = "map_background_bundeslaender"
 CONF_MAP_BACKGROUND_KREISE = "map_background_kreise"
 CONF_MAP_BACKGROUND_GEMEINDEN = "map_background_gemeinden"
 CONF_MAP_BACKGROUND_SATELLIT = "map_background_satellit"
+CONF_MAP_BACKGROUND_TOPPLUS_LIGHT = "map_background_topplus_light"
+CONF_MAP_BACKGROUND_TOPPLUS_DARK = "map_background_topplus_dark"
+CONF_MAP_BASEMAP_BLEND = "map_basemap_blend"
 CONF_MAP_CENTERMARKER = "map_marker"
 CONF_MAP_HOMEMARKER = "map_homemarker"
 CONF_MAP_HOMEMARKER_SHAPE = "map_homemarker_shape"

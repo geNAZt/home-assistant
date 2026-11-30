@@ -71,10 +71,11 @@
       "name": "PV-Daten an Wallbox senden (um dem go-eCharger das Laden mit PV-Überschuss zu ermöglichen)",
       "description": "Dies ist ein einfacher Proxy-Dienst, damit wir die Automatisierung etwas einfacher konfigurieren können",
       "fields": {
-        "configid": {"name":  "Der zu verwendende go-eCharger", "description": "Die ConfigEntryID der Integration - Aktiviere dieses Feld nur, wenn Du mehr als einen go-eCharger in Deiner HA-Installation konfiguriert hast."},
-        "pgrid":  {"name": "Leistung vom/aus dem Netz (in Watt)", "description": "Negative Werte bedeuten Export in das Stromnetz, positive Werte bedeuten Verbrauch aus dem Netz."},
-        "ppv":    {"name": "Leistung der PV (in Watt)", "description": "Die aktuelle PV-Produktion."},
-        "pakku":  {"name": "Leistung von/aud der Batterie (in Watt)", "description": "Negative Werte bedeuten, dass die Batterie geladen wird, positive Werte bedeuten, dass Strom aus der Batterie verbraucht wird."}
+        "configid":     {"name": "Der zu verwendende go-eCharger", "description": "Die ConfigEntryID der Integration - Aktiviere dieses Feld nur, wenn Du mehr als einen go-eCharger in Deiner HA-Installation konfiguriert hast."},
+        "pgrid":        {"name": "Leistung vom/aus dem Netz (in Watt)", "description": "Negative Werte bedeuten Export in das Stromnetz, positive Werte bedeuten Verbrauch aus dem Netz."},
+        "ppv":          {"name": "Leistung der PV (in Watt)", "description": "Die aktuelle PV-Produktion."},
+        "pakku":        {"name": "Leistung von/aud der Batterie (in Watt)", "description": "Negative Werte bedeuten, dass die Batterie geladen wird, positive Werte bedeuten, dass Strom aus der Batterie verbraucht wird."},
+        "require_ack":  {"name": "Schreibbestätigung", "description": "Wartet auf die Bestätigung des go-eCharger und prüfen das Ergebnis. Schlägt die Bestätigung fehl, wird ein Fehler gemeldet."}
       }
     },
     "stop_charging": {
@@ -406,10 +407,12 @@
       "wst_value": {"name": "WiFi Status"},
 
       "rbt": {"name": "Zeit seit Boot"},
+      "rbt_millis": {"name": "Zeit seit Boot (Millisekunden)"},
 
       "fsptws": {"name": "Wechsel von/zu '1-phasigem Laden angefordert seit [ORIG.]"},
       "inva": {"name": "Inverter-Daten 'Alter' [ORIG.]"},
       "lbp": {"name": "Letze Wallbox Schalter Betätigung [ORIG.]"},
+      "lbp_millis": {"name": "Zeitstempel des letzten Tastendrucks (ms seit Start)"},
       "lccfc": {"name": "Letzter Fahrzeug Statuswechsel von 'Laden' [ORIG.]"},
       "lccfi": {"name": "Letzter Fahrzeug Statuswechsel von 'Inaktiv/Frei' [ORIG.]"},
       "lcctc": {"name": "Letzter Fahrzeug Statuswechsel zu 'Laden' [ORIG.]"},
@@ -420,7 +423,7 @@
 
       "fsptws_delta": {"name": "Wechsel von/zu '1-phasigem Laden angefordert seit"},
       "inva_delta": {"name": "Inverter-Daten 'Alter'"},
-      "lbp_delta": {"name": "Letze Wallbox Schalter Betätigung"},
+      "lbp_delta": {"name": "Letzte Wallbox Schalter Betätigung"},
       "lccfc_delta": {"name": "Letzter Fahrzeug Statuswechsel von 'Laden'"},
       "lccfi_delta": {"name": "Letzter Fahrzeug Statuswechsel von 'Inaktiv/Frei'"},
       "lcctc_delta": {"name": "Letzter Fahrzeug Statuswechsel zu 'Laden'"},
