@@ -27,9 +27,24 @@
 
   condition:
     # Licht nur einschalten, wenn es wirklich aus ist
+    [[% if per_lamp_control | default(false) %]]
+    - condition: template
+      value_template: >-
+        {% set ns = namespace(enabled=0, on_enabled=0) %}
+        [[% for l in lights %]]
+        {% if is_state('input_boolean.light_[[l]]_[[room]]_enabled', 'on') %}
+          {% set ns.enabled = ns.enabled + 1 %}
+          {% if is_state('light.light_[[l]]_[[room]]', 'on') %}
+            {% set ns.on_enabled = ns.on_enabled + 1 %}
+          {% endif %}
+        {% endif %}
+        [[% endfor %]]
+        {{ ns.enabled > 0 and ns.on_enabled == 0 }}
+    [[% else %]]
     - condition: state
       entity_id: light.[[room]]_lights
       state: "off"
+    [[% endif %]]
 
     # Entweder ForceOn (Dauer-Ein) ist aktiv ODER normale Automatik-Bedingungen sind erfüllt
     - condition: or
@@ -68,9 +83,107 @@
         brightness: >
           {{ 255 if saved_brightness == 0 else ([saved_brightness, 255] | min) }}
         color_temp: "{{ states('input_number.[[room]]_color_temp') | int(2700) }}"
+    [[% if per_lamp_control | default(false) %]]
+        target_lights: >-
+          {% set ns = namespace(lights=[]) %}
+          [[% for l in lights %]]
+          {% if is_state('input_boolean.light_[[l]]_[[room]]_enabled', 'on') %}
+            {% set ns.lights = ns.lights + ['light.light_[[l]]_[[room]]'] %}
+          {% endif %}
+          [[% endfor %]]
+          {{ ns.lights }}
+    - if:
+        - condition: template
+          value_template: "{{ target_lights | length > 0 }}"
+      then:
+        - service: light.turn_on
+          target:
+            entity_id: "{{ target_lights }}"
+          data:
+            brightness: "{{ brightness }}"
+            color_temp_kelvin: "{{ color_temp }}"
+    [[% else %]]
     - service: light.turn_on
       target:
         entity_id: light.[[room]]_lights
       data:
         brightness: "{{ brightness }}"
         color_temp_kelvin: "{{ color_temp }}"
+    [[% endif %]]
+[[% if per_lamp_control | default(false) %]]
+
+- alias: [[room]] einzelne Lampe umschalten
+  id: light_[[room]]_lamp_toggle
+  mode: parallel
+  trigger:
+[[% for l in lights %]]
+    - platform: state
+      entity_id: input_boolean.light_[[l]]_[[room]]_enabled
+      not_from:
+        - unavailable
+        - unknown
+      to:
+        - "on"
+        - "off"
+[[% endfor %]]
+
+  action:
+    - variables:
+        target_light: "{{ 'light.' ~ trigger.entity_id.split('.')[1] | regex_replace('_enabled$', '') }}"
+        saved_brightness: "{{ states('input_number.[[room]]_brightness') | int(0) }}"
+        brightness: >
+          {{ 255 if saved_brightness == 0 else ([saved_brightness, 255] | min) }}
+        color_temp: "{{ states('input_number.[[room]]_color_temp') | int(2700) }}"
+    - choose:
+        # Lampe deaktiviert -> sofort ausschalten
+        - conditions:
+            - condition: template
+              value_template: "{{ trigger.to_state.state == 'off' }}"
+          sequence:
+            - service: light.turn_off
+              target:
+                entity_id: "{{ target_light }}"
+
+        # Lampe aktiviert -> einschalten, wenn der Raum aktuell beleuchtet sein soll
+        - conditions:
+            - condition: template
+              value_template: "{{ trigger.to_state.state == 'on' }}"
+            - condition: or
+              conditions:
+                - condition: state
+                  entity_id: input_boolean.force_on_[[room]]
+                  state: "on"
+                - condition: and
+                  conditions:
+                    - condition: state
+                      entity_id: input_boolean.auto_light_[[room]]
+                      state: "on"
+                    - condition: state
+                      entity_id: binary_sensor.presence_[[room]]
+                      state: "on"
+                    - condition: or
+                      conditions:
+                        # Eine andere Lampe im Raum ist bereits an -> sofort dazuschalten
+                        - condition: state
+                          entity_id: light.[[room]]_lights
+                          state: "on"
+                        # Oder es ist dunkel genug (unter effektivem waterLow Threshold)
+                        - condition: template
+                          value_template: >-
+                            {% set base_water_low = [[ waterLow | default(75) ]] %}
+                            [[% if room == 'flur' %]]
+                            {% set prot_entities = states.input_boolean | selectattr('entity_id', 'search', 'cover_daylight_protection_.*(flur|hwr)') | selectattr('state', 'eq', 'on') | list %}
+                            [[% else %]]
+                            {% set prot_entities = states.input_boolean | selectattr('entity_id', 'search', 'cover_daylight_protection_.*' ~ '[[ room ]]') | selectattr('state', 'eq', 'on') | list %}
+                            [[% endif %]]
+                            {% set is_daylight_prot = prot_entities | length > 0 %}
+                            {% set effective_water_low = 250 if is_daylight_prot else base_water_low %}
+                            {{ (states('sensor.lux_[[room]]_daylight') | float(0)) < effective_water_low }}
+          sequence:
+            - service: light.turn_on
+              target:
+                entity_id: "{{ target_light }}"
+              data:
+                brightness: "{{ brightness }}"
+                color_temp_kelvin: "{{ color_temp }}"
+[[% endif %]]

@@ -10,16 +10,18 @@ sensor:
       unknown
     {% else %}
       {% set raw_float = raw_lux | float(0) %}
-      {% set is_light_on = is_state('light.wohnzimmer_lights', 'on') %}
-      {% set lamp_offset = 51 | float %}
-      {% if is_light_on %}
-        {% set brightness = state_attr('light.wohnzimmer_lights', 'brightness') %}
-        {% set ratio = (brightness | float(255) / 255.0) if brightness is not none else 1.0 %}
-        {% set artificial_lux = lamp_offset * ratio %}
-        {{ [0.0, (raw_float - artificial_lux)] | max | round(1) }}
-      {% else %}
-        {{ raw_float | round(1) }}
+      {% set ns = namespace(artificial_lux=0.0) %}
+      {% if is_state('light.light_1_wohnzimmer', 'on') %}
+        {% set b = state_attr('light.light_1_wohnzimmer', 'brightness') %}
+        {% set ratio = (b | float(255) / 255.0) if b is not none else 1.0 %}
+        {% set ns.artificial_lux = ns.artificial_lux + (25.5 * ratio) %}
       {% endif %}
+      {% if is_state('light.light_2_wohnzimmer', 'on') %}
+        {% set b = state_attr('light.light_2_wohnzimmer', 'brightness') %}
+        {% set ratio = (b | float(255) / 255.0) if b is not none else 1.0 %}
+        {% set ns.artificial_lux = ns.artificial_lux + (25.5 * ratio) %}
+      {% endif %}
+      {{ [0.0, (raw_float - ns.artificial_lux)] | max | round(1) }}
     {% endif %}
   availability: >-
     {{ states('sensor.lux_wohnzimmer') not in ['unknown', 'unavailable', 'None', ''] }}

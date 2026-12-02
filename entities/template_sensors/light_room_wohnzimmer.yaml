@@ -32,14 +32,23 @@ light:
         entity_id: input_number.wohnzimmer_brightness
       data:
         value: "{{ brightness }}"
+    - variables:
+        target_lights: >-
+          {% set ns = namespace(lights=[]) %}
+          {% if is_state('input_boolean.light_1_wohnzimmer_enabled', 'on') and is_state('light.light_1_wohnzimmer', 'on') %}
+            {% set ns.lights = ns.lights + ['light.light_1_wohnzimmer'] %}
+          {% endif %}
+          {% if is_state('input_boolean.light_2_wohnzimmer_enabled', 'on') and is_state('light.light_2_wohnzimmer', 'on') %}
+            {% set ns.lights = ns.lights + ['light.light_2_wohnzimmer'] %}
+          {% endif %}
+          {{ ns.lights }}
     - if:
-        - condition: state
-          entity_id: light.wohnzimmer_lights
-          state: "on"
+        - condition: template
+          value_template: "{{ target_lights | length > 0 }}"
       then:
         - action: light.turn_on
           target:
-            entity_id: light.wohnzimmer_lights
+            entity_id: "{{ target_lights }}"
           data:
             brightness: "{{ brightness }}"
   # Farbtemperatur-Slider -> Helper schreiben (+ aktive Lampen live aktualisieren)
@@ -49,13 +58,22 @@ light:
         entity_id: input_number.wohnzimmer_color_temp
       data:
         value: "{{ color_temp_kelvin }}"
+    - variables:
+        target_lights: >-
+          {% set ns = namespace(lights=[]) %}
+          {% if is_state('input_boolean.light_1_wohnzimmer_enabled', 'on') and is_state('light.light_1_wohnzimmer', 'on') %}
+            {% set ns.lights = ns.lights + ['light.light_1_wohnzimmer'] %}
+          {% endif %}
+          {% if is_state('input_boolean.light_2_wohnzimmer_enabled', 'on') and is_state('light.light_2_wohnzimmer', 'on') %}
+            {% set ns.lights = ns.lights + ['light.light_2_wohnzimmer'] %}
+          {% endif %}
+          {{ ns.lights }}
     - if:
-        - condition: state
-          entity_id: light.wohnzimmer_lights
-          state: "on"
+        - condition: template
+          value_template: "{{ target_lights | length > 0 }}"
       then:
         - action: light.turn_on
           target:
-            entity_id: light.wohnzimmer_lights
+            entity_id: "{{ target_lights }}"
           data:
             color_temp_kelvin: "{{ color_temp_kelvin }}"

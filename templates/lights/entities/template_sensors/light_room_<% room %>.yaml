@@ -32,6 +32,26 @@ light:
         entity_id: input_number.[[room]]_brightness
       data:
         value: "{{ brightness }}"
+[[% if per_lamp_control | default(false) %]]
+    - variables:
+        target_lights: >-
+          {% set ns = namespace(lights=[]) %}
+          [[% for l in lights %]]
+          {% if is_state('input_boolean.light_[[l]]_[[room]]_enabled', 'on') and is_state('light.light_[[l]]_[[room]]', 'on') %}
+            {% set ns.lights = ns.lights + ['light.light_[[l]]_[[room]]'] %}
+          {% endif %}
+          [[% endfor %]]
+          {{ ns.lights }}
+    - if:
+        - condition: template
+          value_template: "{{ target_lights | length > 0 }}"
+      then:
+        - action: light.turn_on
+          target:
+            entity_id: "{{ target_lights }}"
+          data:
+            brightness: "{{ brightness }}"
+[[% else %]]
     - if:
         - condition: state
           entity_id: light.[[room]]_lights
@@ -42,6 +62,7 @@ light:
             entity_id: light.[[room]]_lights
           data:
             brightness: "{{ brightness }}"
+[[% endif %]]
   # Farbtemperatur-Slider -> Helper schreiben (+ aktive Lampen live aktualisieren)
   set_temperature:
     - action: input_number.set_value
@@ -49,6 +70,26 @@ light:
         entity_id: input_number.[[room]]_color_temp
       data:
         value: "{{ color_temp_kelvin }}"
+[[% if per_lamp_control | default(false) %]]
+    - variables:
+        target_lights: >-
+          {% set ns = namespace(lights=[]) %}
+          [[% for l in lights %]]
+          {% if is_state('input_boolean.light_[[l]]_[[room]]_enabled', 'on') and is_state('light.light_[[l]]_[[room]]', 'on') %}
+            {% set ns.lights = ns.lights + ['light.light_[[l]]_[[room]]'] %}
+          {% endif %}
+          [[% endfor %]]
+          {{ ns.lights }}
+    - if:
+        - condition: template
+          value_template: "{{ target_lights | length > 0 }}"
+      then:
+        - action: light.turn_on
+          target:
+            entity_id: "{{ target_lights }}"
+          data:
+            color_temp_kelvin: "{{ color_temp_kelvin }}"
+[[% else %]]
     - if:
         - condition: state
           entity_id: light.[[room]]_lights
@@ -59,3 +100,4 @@ light:
             entity_id: light.[[room]]_lights
           data:
             color_temp_kelvin: "{{ color_temp_kelvin }}"
+[[% endif %]]

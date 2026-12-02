@@ -175,11 +175,19 @@ def process_template_folder(template_folder: Path, output_base: Path):
     temp_rooms = []
     cover_entries = []
     covers = []
+    lamp_entries = []
     for item in values:
         if isinstance(item, dict):
             r = item.get('temp_room', item.get('room'))
             if r and r not in temp_rooms:
                 temp_rooms.append(r)
+            if item.get('per_lamp_control', False) and 'lights' in item:
+                for light_id in item['lights']:
+                    lamp_entries.append({
+                        **item,
+                        'light_id': str(light_id),
+                        'lamp_suffix': f"light_{light_id}_{item['room']}",
+                    })
             if 'windows' in item:
                 for window in item['windows']:
                     if isinstance(window, dict) and 'cover' in window:
@@ -229,6 +237,20 @@ def process_template_folder(template_folder: Path, output_base: Path):
                     'temp_rooms': temp_rooms,
                     'cover_entries': cover_entries,
                     'covers': covers,
+                    'lamp_entries': lamp_entries,
+                }
+                process_template_file(template_file, output_base, context, template_folder)
+        elif '<% lamp_suffix %>' in relative_path.name or '<% lamp_suffix %>' in str(relative_path):
+            for entry in lamp_entries:
+                context = {
+                    **entry,
+                    'rooms': values,
+                    'items': values,
+                    'values': values,
+                    'temp_rooms': temp_rooms,
+                    'cover_entries': cover_entries,
+                    'covers': covers,
+                    'lamp_entries': lamp_entries,
                 }
                 process_template_file(template_file, output_base, context, template_folder)
         else:
@@ -241,6 +263,7 @@ def process_template_folder(template_folder: Path, output_base: Path):
                     'temp_rooms': temp_rooms,
                     'cover_entries': cover_entries,
                     'covers': covers,
+                    'lamp_entries': lamp_entries,
                 }
                 process_template_file(template_file, output_base, context, template_folder)
 
@@ -254,6 +277,7 @@ def process_template_folder(template_folder: Path, output_base: Path):
             'temp_rooms': temp_rooms,
             'cover_entries': cover_entries,
             'covers': covers,
+            'lamp_entries': lamp_entries,
         }
         for template_file in global_files:
             process_template_file(template_file, output_base, global_context, template_folder)

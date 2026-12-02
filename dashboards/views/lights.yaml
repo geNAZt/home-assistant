@@ -91,8 +91,12 @@ cards:
         name: Gespeicherte Helligkeit
       - entity: input_number.wohnzimmer_color_temp
         name: Farbtemperatur (K)
+      - entity: input_boolean.light_1_wohnzimmer_enabled
+        name: "Lampe 1 Aktiv"
       - entity: light.light_1_wohnzimmer
         name: "Lampe 1"
+      - entity: input_boolean.light_2_wohnzimmer_enabled
+        name: "Lampe 2 Aktiv"
       - entity: light.light_2_wohnzimmer
         name: "Lampe 2"
   - type: entities

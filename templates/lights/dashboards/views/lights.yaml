@@ -48,6 +48,10 @@ cards:
       - entity: input_number.[[ item.room ]]_color_temp
         name: Farbtemperatur (K)
 [[% for l in item.lights %]]
+[[% if item.per_lamp_control | default(false) %]]
+      - entity: input_boolean.light_[[ l ]]_[[ item.room ]]_enabled
+        name: "Lampe [[ l ]] Aktiv"
+[[% endif %]]
       - entity: light.light_[[ l ]]_[[ item.room ]]
         name: "Lampe [[ l ]]"
 [[% endfor %]]
