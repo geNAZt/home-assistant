@@ -1,6 +1,6 @@
 - id: car_battery_stop_charge
   alias: Car Battery Stop Charge
-  description: "Stop night grid charge when car battery reaches 40% (unless manual override) or at end of NT window"
+  description: "Stop night grid charge when car battery reaches 40% (unless manual override) or at 04:54:45 (15s ramp-down margin before 04:55 cutoff)"
   mode: single
   triggers:
     - trigger: numeric_state
@@ -10,7 +10,7 @@
       above: 40
     - trigger: time
       id: nt_end
-      at: "04:59:50"
+      at: "04:54:45"
   conditions:
     - condition: template
       value_template: >-

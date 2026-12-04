@@ -1,6 +1,6 @@
 - id: car_battery_start_charge
   alias: Car Battery Start Charge
-  description: "Start charge when power is cheap (checks throughout NT window 00:00-04:55 and on plug-in)"
+  description: "Start charge when power is cheap (checks throughout NT window 00:00-04:54 and on plug-in)"
   mode: single
   triggers:
     - trigger: time
@@ -16,7 +16,7 @@
   conditions:
     - condition: time
       after: "00:00:00"
-      before: "04:55:00"
+      before: "04:54:00"
     - condition: state
       entity_id: binary_sensor.goe_288025_car_0
       state: "on"

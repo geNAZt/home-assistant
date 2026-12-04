@@ -1,7 +1,7 @@
 - id: battery_charging_decision
   alias: Battery Charging Decision
   description: >-
-    Decides when and how much to charge the battery in the 00:00-05:00 charge window
+    Decides when and how much to charge the battery in the 00:00-04:54:50 charge window
     for full charge-window-to-charge-window coverage (05:00 until 00:00 midnight)
     using hourly SQLite PV forecasts and recent hourly mandatory house consumption.
     Checks real AC-to-AC round-trip efficiency profitability (without wear cost)
@@ -12,6 +12,8 @@
   trigger:
     - platform: time_pattern
       minutes: "/15"
+    - platform: time
+      at: "04:54:50"
     - platform: state
       entity_id: input_boolean.charge_solar_battery_override
     - platform: state
@@ -29,7 +31,12 @@
     current_hour: "{{ now().hour }}"
     charge_window_start_hour: 0
     charge_window_end_hour: 5
-    is_charge_window: "{{ current_hour >= charge_window_start_hour and current_hour < charge_window_end_hour }}"
+    # Hard cutoff at 04:54:50 (10 s ramp-down compensation for measured 2-9 s SolarEdge inverter stop lag -> 0 W by 04:55:00)
+    is_charge_window: >-
+      {% set nowts = as_timestamp(now()) %}
+      {% set t0 = as_timestamp(now().replace(hour=0, minute=0, second=0, microsecond=0)) %}
+      {% set t1 = as_timestamp(now().replace(hour=4, minute=54, second=50, microsecond=0)) %}
+      {{ t0 <= nowts < t1 }}
 
     # Battery parameters (15% reserve above 10% hardware cutoff as safety margin; unit-safe kWh/Wh handling)
     battery_soc: "{{ states('sensor.pv_battery1_state_of_charge') | float(0) }}"
@@ -204,9 +211,9 @@
 
     charging_power_w: >-
       {% if should_charge_now %}
-        {# Spread remaining energy including ~8% AC-to-DC charging loss over remaining hours until 05:00 #}
-        {% set end_ts = as_timestamp(now().replace(hour=charge_window_end_hour, minute=0, second=0, microsecond=0)) %}
-        {% set remaining_hours = [(end_ts - as_timestamp(now())) / 3600.0, 0.25] | max %}
+        {# Spread remaining energy including ~8% AC-to-DC charging loss over remaining hours until 04:54:50 cutoff #}
+        {% set end_ts = as_timestamp(now().replace(hour=4, minute=54, second=50, microsecond=0)) %}
+        {% set remaining_hours = [(end_ts - as_timestamp(now())) / 3600.0, 0.15] | max %}
         {% set raw_w = ((energy_needed_kwh / (eta_ac_charge | float(0.92))) / remaining_hours * 1000.0) | round(0) | int %}
         {{ [[raw_w, 500] | max, 5000] | min }}
       {% else %}
@@ -228,7 +235,7 @@
               target: { entity_id: number.pv_storage_remote_charge_limit }
               data: { value: 5000 }
 
-        # 2. Automatic charging in window (00:00-05:00) toward the 05:00->24:00 target
+        # 2. Automatic charging in window (00:00-04:54:50) toward the 05:00->24:00 target
         - conditions:
             - condition: template
               value_template: "{{ should_charge_now }}"
@@ -237,7 +244,7 @@
               data:
                 name: "Battery Charging"
                 message: >-
-                  Target 05h: {{ calculated_target_energy_kwh | round(2) }} kWh ({{ calculated_target_soc_pct | round(1) }}%),
+                  Target 04:55h: {{ calculated_target_energy_kwh | round(2) }} kWh ({{ calculated_target_soc_pct | round(1) }}%),
                   Needed: {{ energy_needed_kwh | round(2) }} kWh @ {{ charging_power_w }} W,
                   EffNT: {{ (effective_nt_via_battery_eur * 100) | round(2) }} ct vs HT {{ (price_ht_eur * 100) | round(2) }} ct,
                   Demand 05-24h: {{ window_plan.demand_05_24_kwh }} kWh (18-24h: {{ window_plan.demand_18_24_kwh }} kWh),
@@ -250,7 +257,7 @@
               target: { entity_id: number.pv_storage_remote_charge_limit }
               data: { value: "{{ charging_power_w }}" }
 
-        # 3. Target reached (or AC charging unprofitable, but holding existing SoC through cheap NT): hold charge until 05:00
+        # 3. Target reached (or AC charging unprofitable, but holding existing SoC through cheap NT): hold charge until 04:54:50
         - conditions:
             - condition: template
               value_template: "{{ should_hold_now }}"
@@ -259,7 +266,7 @@
               data:
                 name: "Battery Charging"
                 message: >-
-                  Holding battery at {{ battery_soc | round(1) }}% (Target 05h: {{ calculated_target_soc_pct | round(1) }}%,
+                  Holding battery at {{ battery_soc | round(1) }}% (Target 04:55h: {{ calculated_target_soc_pct | round(1) }}%,
                   AC-Charge profitable: {{ battery_charge_enabled }},
                   Demand 18-24h: {{ window_plan.demand_18_24_kwh }} kWh, PV 05-24h: {{ window_plan.pv_05_24_kwh }} kWh)
             - service: select.select_option
@@ -270,7 +277,7 @@
               target: { entity_id: number.pv_storage_remote_charge_limit }
               data: { value: 0 }
 
-        # 4. Default (05:00-24:00 or excess carryover PV): Maximize self consumption
+        # 4. Default (04:54:50-24:00 or excess carryover PV): Maximize self consumption
         - conditions: []
           sequence:
             - service: select.select_option

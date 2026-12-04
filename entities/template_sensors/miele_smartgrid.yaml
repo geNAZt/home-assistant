@@ -20,12 +20,15 @@ binary_sensor:
     unique_id: miele_nt_tariff_active
     icon: mdi:weather-night
     state: >-
-      {% set h = now().hour %}
+      {% set nowts = as_timestamp(now()) %}
+      {% set t0 = as_timestamp(now().replace(hour=0, minute=0, second=0, microsecond=0)) %}
+      {% set t1 = as_timestamp(now().replace(hour=4, minute=55, second=0, microsecond=0)) %}
+      {% set t_guard_end = as_timestamp(now().replace(hour=5, minute=15, second=0, microsecond=0)) %}
       {% set price_now = states('sensor.power_price') | float(0.2820) %}
       {% set price_nt = states('sensor.power_price_nt') | float(0.1821) %}
       {% set price_ht = states('sensor.power_price_ht') | float(0.2820) %}
       {% set cheap_dynamic = (price_nt > 0 and price_nt < (price_ht - 0.01) and price_now <= (price_nt * 1.05)) %}
-      {{ (0 <= h < 5) or cheap_dynamic }}
+      {{ (t0 <= nowts < t1) or (cheap_dynamic and not (t1 <= nowts < t_guard_end)) }}
 
   - name: "Miele PV Freigabe Waschmaschine"
     unique_id: miele_pv_freigabe_waschmaschine

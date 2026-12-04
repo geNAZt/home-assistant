@@ -8,6 +8,8 @@
   trigger:
     - platform: time_pattern
       minutes: "/5"
+    - platform: time
+      at: "04:54:55"
     - platform: state
       entity_id: input_boolean.water_heater_stage2_whitelist
   variables:
@@ -64,19 +66,21 @@
     stage2_whitelist_active: "{{ is_state('input_boolean.water_heater_stage2_whitelist', 'on') }}"
 
     # Priority & Tariff Windows
+    # Hard NT cutoff at 04:54:55 (5 s compensation for measured 3-4 s compressor stop lag -> 0 W by 04:55:00); guard 04:54:55-05:15 against delayed price_now updates
     battery_min_soc: 15
     battery_stage2_soc: 90
     is_nt_window: >-
       {% set nowts = as_timestamp(now()) %}
       {% set t0 = as_timestamp(now().replace(hour=0, minute=0, second=0, microsecond=0)) %}
-      {% set t1 = as_timestamp(now().replace(hour=5, minute=0, second=0, microsecond=0)) %}
-      {{ (t0 <= nowts < t1) or is_cheap_tariff_now }}
+      {% set t1 = as_timestamp(now().replace(hour=4, minute=54, second=55, microsecond=0)) %}
+      {% set t_guard_end = as_timestamp(now().replace(hour=5, minute=15, second=0, microsecond=0)) %}
+      {{ (t0 <= nowts < t1) or (is_cheap_tariff_now and not (t1 <= nowts < t_guard_end)) }}
 
     # COP-adjusted deliverable PV compressor energy before 18:00
     pv_deliverable_stage1_until_18h_kwh: >-
       {{ [pv_surplus_until_18h_kwh, pv_compressor_hours_until_18h * bath_guarantee_pump_kw] | min }}
 
-    # 1. Night Tariff (Octopus Go 00:00–05:00 @ 18.21 ct/kWh) Smart Pre-Heating:
+    # 1. Night Tariff (Octopus Go 00:00–04:55 @ 18.21 ct/kWh) Smart Pre-Heating:
     # - In the first stage of heating (10°C -> ~35°C), condenser temp is low so COP stays high even at night.
     # - The hardest part (35°C -> 60°C) is then pushed into the warmer midday/afternoon hours (and PV).
     # - On freezing days where total required runtime > 11.5h, NT pre-heating is also required physically
