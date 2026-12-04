@@ -29,11 +29,11 @@ sensor:
         {% set H_ground_eff = H_ground %}
       {% endif %}
 
-      {# 2. WIND-INFILTRATION (ISO 13789 Schirmungskoeffizient e ≈ 0.02 bei n50 = 0.9 1/h) #}
+      {# 2. WIND-INFILTRATION (ISO 13789 e ≈ 0.02 normiert auf v_ref = 4 m/s -> 0.005 * v_ms; kalibriert an 130 kalten Tagen) #}
       {% set v_ms = states('sensor.wind_speed_ms') | float(0) %}
       {% set n50 = 0.9 %}
       {% set volumen = 336.25 %}
-      {% set n_wind = n50 * (v_ms * 0.02) %}
+      {% set n_wind = n50 * (v_ms * 0.005) %}
       {% set H_wind_zuschlag = (volumen * n_wind * 0.34) / 1000.0 %}
 
       {# 3. HRV-LÜFTUNGSVERLUST (LWZ 180) #}
@@ -48,7 +48,7 @@ sensor:
         {% set H_basis = states('input_number.h_kw_per_k') | float(0.068) %}
         {% set H_above = H_basis * 0.82 %}
         {% set v_ms = states('sensor.wind_speed_ms') | float(0) %}
-        {% set H_wind = (336.25 * 0.9 * (v_ms * 0.02) * 0.34) / 1000.0 %}
+        {% set H_wind = (336.25 * 0.9 * (v_ms * 0.005) * 0.34) / 1000.0 %}
         {% set flow = states('input_number.hrv_flow_rate') | float(160) %}
         {% set wrg_raw = states('input_number.hrv_wrg_efficiency') | float(0.85) %}
         {% set wrg = (wrg_raw / 100.0) if wrg_raw > 1.0 else wrg_raw %}
@@ -61,7 +61,7 @@ sensor:
         {{ (10.2 - 3.0 * cos(2.0 * 3.14159265 * (doy - 46) / 365.25)) | round(2) }}
       h_wind_kw_per_k: >
         {% set v_ms = states('sensor.wind_speed_ms') | float(0) %}
-        {{ ((336.25 * 0.9 * (v_ms * 0.02) * 0.34) / 1000.0) | round(5) }}
+        {{ ((336.25 * 0.9 * (v_ms * 0.005) * 0.34) / 1000.0) | round(5) }}
       h_hrv_kw_per_k: >
         {% set flow = states('input_number.hrv_flow_rate') | float(160) %}
         {% set wrg_raw = states('input_number.hrv_wrg_efficiency') | float(0.85) %}

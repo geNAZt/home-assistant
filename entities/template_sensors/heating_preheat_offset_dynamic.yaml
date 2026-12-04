@@ -133,7 +133,7 @@ actions:
             {% set full_td.cur_t = wmap.d[k].t %}
             {% set full_td.cur_v = wmap.d[k].v %}
           {% endif %}
-          {% set h_wind = (336.25 * 0.9 * (full_td.cur_v * 0.02) * 0.34) / 1000.0 %}
+          {% set h_wind = (336.25 * 0.9 * (full_td.cur_v * 0.005) * 0.34) / 1000.0 %}
           {% set loss_h = ((h_above_no_wind + h_wind) * [t_sp_mean - full_td.cur_t, 0.0] | max) + loss_ground_kw %}
           {% if has_sol_map %}
             {% set sol_h = [sol_map.get(k, 0.0) | float(0.0), 0.0] | max %}
@@ -174,7 +174,7 @@ actions:
             {% set full_tm.cur_t = wmap.d[k].t %}
             {% set full_tm.cur_v = wmap.d[k].v %}
           {% endif %}
-          {% set h_wind = (336.25 * 0.9 * (full_tm.cur_v * 0.02) * 0.34) / 1000.0 %}
+          {% set h_wind = (336.25 * 0.9 * (full_tm.cur_v * 0.005) * 0.34) / 1000.0 %}
           {% set loss_h = ((h_above_no_wind + h_wind) * [t_sp_mean - full_tm.cur_t, 0.0] | max) + loss_ground_kw %}
           {% if has_sol_map %}
             {% set sol_h = [sol_map.get(k, 0.0) | float(0.0), 0.0] | max %}
@@ -216,7 +216,7 @@ actions:
               {% set w_entry = wmap.d.get(k) %}
               {% set t_h = w_entry.t if w_entry is mapping else fallback_t_out %}
               {% set v_h = w_entry.v if w_entry is mapping else fallback_v_ms %}
-              {% set h_wind = (336.25 * 0.9 * (v_h * 0.02) * 0.34) / 1000.0 %}
+              {% set h_wind = (336.25 * 0.9 * (v_h * 0.005) * 0.34) / 1000.0 %}
               {% set loss_h = (((h_above_no_wind + h_wind) * [t_sp_mean - t_h, 0.0] | max) + loss_ground_kw) * frac %}
               {% if has_sol_map %}
                 {% set sol_h_base = [sol_map.get(k, 0.0) | float(0.0), 0.0] | max %}
