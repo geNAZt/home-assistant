@@ -16,7 +16,10 @@
     imported_power: "{{ states('sensor.filtered_imported_power_w') | float(0) }}"
     battery_import_power: "{{ states('sensor.pv_battery1_power') | float(0) }}"
     battery_soc: "{{ states('sensor.pv_battery1_state_of_charge') | float(0) }}"
-    battery_capacity_kwh: "{{ (states('sensor.pv_battery1_size_max') | float(0)) / 1000.0 }}"
+    battery_capacity_kwh: >-
+      {% set raw = states('sensor.pv_battery1_size_max') | float(0) %}
+      {% set uom = state_attr('sensor.pv_battery1_size_max', 'unit_of_measurement') | default('') | lower %}
+      {{ (raw / 1000.0) if (uom == 'wh' or raw > 200) else raw }}
     battery_available_kwh: "{{ [battery_capacity_kwh * ([battery_soc - 15.0, 0] | max) / 100.0, 0] | max }}"
     battery_discharge_w: "{{ [(-1 * battery_import_power), 0] | max }}"
     # Actual solar PV surplus before battery charging (only when not importing from grid, so night grid-charging is excluded)

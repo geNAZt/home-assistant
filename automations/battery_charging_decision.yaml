@@ -31,12 +31,15 @@
     charge_window_end_hour: 5
     is_charge_window: "{{ current_hour >= charge_window_start_hour and current_hour < charge_window_end_hour }}"
 
-    # Battery parameters (15% reserve above 10% hardware cutoff as safety margin)
+    # Battery parameters (15% reserve above 10% hardware cutoff as safety margin; unit-safe kWh/Wh handling)
     battery_soc: "{{ states('sensor.pv_battery1_state_of_charge') | float(0) }}"
-    battery_max_capacity_kwh: "{{ (states('sensor.pv_battery1_size_max') | float(0)) / 1000.0 }}"
+    battery_max_capacity_kwh: >-
+      {% set raw = states('sensor.pv_battery1_size_max') | float(0) %}
+      {% set uom = state_attr('sensor.pv_battery1_size_max', 'unit_of_measurement') | default('') | lower %}
+      {{ (raw / 1000.0) if (uom == 'wh' or raw > 200) else raw }}
     battery_current_energy_kwh: "{{ (battery_max_capacity_kwh * battery_soc / 100.0) | float(0) }}"
     min_soc: 15.0
-    target_soc: 95.0
+    target_soc: 98.0
     min_energy_kwh: "{{ (battery_max_capacity_kwh * min_soc / 100.0) | float(0) }}"
     target_energy_kwh: "{{ (battery_max_capacity_kwh * target_soc / 100.0) | float(0) }}"
     usable_capacity_kwh: "{{ [target_energy_kwh - min_energy_kwh, 0.0] | max }}"
@@ -185,7 +188,7 @@
 
     # Hysteresis inside the charge window:
     # - Charge until target reached (energy_needed_kwh > 0.15 kWh) ONLY if AC round-trip is economically worthwhile
-    # - Hold ("Off") during cheap NT so battery does not discharge while direct grid NT is cheaper than HT
+    # - Hold ("solar_only") during cheap NT so battery does not discharge while direct grid NT is cheaper than HT
     # - Excess solar carried over from yesterday above (target + 0.35 kWh) when AC charge is enabled may still power the house
     should_charge_now: "{{ is_charge_window and battery_charge_enabled and (energy_needed_kwh > 0.15) }}"
     should_hold_now: >-
@@ -219,7 +222,8 @@
           sequence:
             - service: select.select_option
               target: { entity_id: select.pv_storage_remote_command_mode }
-              data: { option: "Charge from PV and AC" }
+              data: { option: "charge_from_solar_and_grid" }
+            - delay: "00:00:02"
             - service: number.set_value
               target: { entity_id: number.pv_storage_remote_charge_limit }
               data: { value: 5000 }
@@ -240,7 +244,8 @@
                   PV 05-24h: {{ window_plan.pv_05_24_kwh }} kWh
             - service: select.select_option
               target: { entity_id: select.pv_storage_remote_command_mode }
-              data: { option: "Charge from PV and AC" }
+              data: { option: "charge_from_solar_and_grid" }
+            - delay: "00:00:02"
             - service: number.set_value
               target: { entity_id: number.pv_storage_remote_charge_limit }
               data: { value: "{{ charging_power_w }}" }
@@ -259,7 +264,8 @@
                   Demand 18-24h: {{ window_plan.demand_18_24_kwh }} kWh, PV 05-24h: {{ window_plan.pv_05_24_kwh }} kWh)
             - service: select.select_option
               target: { entity_id: select.pv_storage_remote_command_mode }
-              data: { option: "Off" }
+              data: { option: "solar_only" }
+            - delay: "00:00:02"
             - service: number.set_value
               target: { entity_id: number.pv_storage_remote_charge_limit }
               data: { value: 0 }
@@ -269,7 +275,8 @@
           sequence:
             - service: select.select_option
               target: { entity_id: select.pv_storage_remote_command_mode }
-              data: { option: "Maximize self consumption" }
+              data: { option: "maximize_self_consumption" }
+            - delay: "00:00:02"
             - service: number.set_value
               target: { entity_id: number.pv_storage_remote_charge_limit }
               data: { value: 5000 }

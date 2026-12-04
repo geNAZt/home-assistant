@@ -137,7 +137,10 @@ variables:
   _heating_uncovered: "{{ [(_heating_need | float(0)) - (_alloc_heating | float(0)), 0.0] | max }}"
   _rem_after_heat: "{{ [(_pv_after_stage1 | float(0)) - (_alloc_heating | float(0)), 0.0] | max }}"
 
-  _batt_cap: "{{ (states('sensor.pv_battery1_size_max') | float(0)) / 1000.0 }}"
+  _batt_cap: >-
+    {% set raw = states('sensor.pv_battery1_size_max') | float(0) %}
+    {% set uom = state_attr('sensor.pv_battery1_size_max', 'unit_of_measurement') | default('') | lower %}
+    {{ (raw / 1000.0) if (uom == 'wh' or raw > 200) else raw }}
   _batt_soc: "{{ states('sensor.pv_battery1_state_of_charge') | float(0) }}"
   _batt_need: "{{ [(_batt_cap | float(0)) * ([90.0 - (_batt_soc | float(0)), 0.0] | max) / 100.0, 0.0] | max }}"
   _alloc_batt: "{{ [_rem_after_heat | float(0), _batt_need | float(0)] | min }}"
