@@ -4,10 +4,46 @@ binary_sensor:
   state: >-
     {% set soc = states('sensor.pv_battery1_state_of_charge') | float(0) %}
     {% set prev = this.state if this is defined and this.state is not none else 'off' %}
-    {% if soc >= 95 %}
-      true
-    {% elif soc <= 85 %}
+    {% set ac_soc_raw = states('sensor.pv_battery_ac_soc') %}
+    {% set ac_ceiling_raw = state_attr('sensor.pv_battery_ac_soc', 'ac_ceiling_soc') %}
+    {% set ac_valid = ac_soc_raw | is_number %}
+    {% set ac_soc = ac_soc_raw | float(100) if ac_valid else 100.0 %}
+    {% set ac_ceiling = ([ac_ceiling_raw | float(ac_soc), ac_soc] | max) if ac_valid else 100.0 %}
+    {% set ac_charging_now = is_state('select.pv_storage_remote_command_mode', 'charge_from_solar_and_grid')
+       or is_state('input_boolean.charge_solar_battery_override', 'on')
+       or ((states('sensor.solar_grid_to_battery_w') | float(0)) > 100) %}
+    {% set stop_soc = [85.0, (ac_ceiling + 1.0) if ac_ceiling > 0 else 85.0] | max %}
+    {% set start_soc = [95.0, stop_soc + 5.0] | max %}
+    {% if (not ac_valid) or ac_charging_now %}
       false
+    {% elif soc <= stop_soc %}
+      false
+    {% elif soc >= start_soc %}
+      true
     {% else %}
       {{ prev == 'on' }}
     {% endif %}
+  attributes:
+    ac_soc: "{{ states('sensor.pv_battery_ac_soc') | float(100) | round(2) }}"
+    ac_ceiling_soc: >-
+      {% set ac_soc = states('sensor.pv_battery_ac_soc') | float(100) %}
+      {% set ceil = state_attr('sensor.pv_battery_ac_soc', 'ac_ceiling_soc') %}
+      {{ ([ceil | float(ac_soc), ac_soc] | max) | round(2) }}
+    guaranteed_pv_top_soc: >-
+      {% set soc = states('sensor.pv_battery1_state_of_charge') | float(0) %}
+      {% set ac_soc = states('sensor.pv_battery_ac_soc') | float(100) %}
+      {% set ceil = [state_attr('sensor.pv_battery_ac_soc', 'ac_ceiling_soc') | float(ac_soc), ac_soc] | max %}
+      {{ [soc - ceil, 0.0] | max | round(2) }}
+    stop_soc: >-
+      {% set ac_soc = states('sensor.pv_battery_ac_soc') | float(100) %}
+      {% set ceil = [state_attr('sensor.pv_battery_ac_soc', 'ac_ceiling_soc') | float(ac_soc), ac_soc] | max %}
+      {{ ([85.0, (ceil + 1.0) if ceil > 0 else 85.0] | max) | round(2) }}
+    start_soc: >-
+      {% set ac_soc = states('sensor.pv_battery_ac_soc') | float(100) %}
+      {% set ceil = [state_attr('sensor.pv_battery_ac_soc', 'ac_ceiling_soc') | float(ac_soc), ac_soc] | max %}
+      {% set stop_soc = [85.0, (ceil + 1.0) if ceil > 0 else 85.0] | max %}
+      {{ ([95.0, stop_soc + 5.0] | max) | round(2) }}
+    ac_charging_now: >-
+      {{ is_state('select.pv_storage_remote_command_mode', 'charge_from_solar_and_grid')
+         or is_state('input_boolean.charge_solar_battery_override', 'on')
+         or ((states('sensor.solar_grid_to_battery_w') | float(0)) > 100) }}

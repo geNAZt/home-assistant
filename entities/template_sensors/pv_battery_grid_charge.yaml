@@ -1,0 +1,200 @@
+triggers:
+  - trigger: state
+    id: soc_change
+    entity_id: sensor.pv_battery1_state_of_charge
+  - trigger: event
+    id: calibrate
+    event_type: pv_battery_ac_soc_calibrate
+  - trigger: homeassistant
+    id: start
+    event: start
+
+variables:
+  _calc: >-
+    {% set trig_id = trigger.id if (trigger is defined and trigger.id is defined) else '' %}
+    {% set soc_raw = states('sensor.pv_battery1_state_of_charge') %}
+    {% set soc_valid = soc_raw | is_number %}
+    {% set soc = [[soc_raw | float(0), 0.0] | max, 100.0] | min if soc_valid else none %}
+
+    {% set bat_cap_raw = states('sensor.pv_battery1_size_max') | float(0) %}
+    {% set bat_cap_uom = state_attr('sensor.pv_battery1_size_max', 'unit_of_measurement') | default('') | lower %}
+    {% set bat_cap_kwh = (bat_cap_raw / 1000.0) if (bat_cap_uom == 'wh' or bat_cap_raw > 200) else bat_cap_raw %}
+
+    {% set grid_tot_raw = states('sensor.solar_grid_to_battery_total') %}
+    {% set grid_tot = grid_tot_raw | float(0) if (grid_tot_raw | is_number) else none %}
+
+    {% set pv_tot_raw = states('sensor.solar_panel_to_battery_total') %}
+    {% set pv_tot = pv_tot_raw | float(0) if (pv_tot_raw | is_number) else none %}
+
+    {% set prev_ac_raw = states('sensor.pv_battery_ac_soc') %}
+    {% set prev_ac = prev_ac_raw | float(none) if (prev_ac_raw | is_number) else none %}
+    {% set prev_ceil_raw = state_attr('sensor.pv_battery_ac_soc', 'ac_ceiling_soc') %}
+    {% set prev_ceil = prev_ceil_raw | float(prev_ac) if (prev_ceil_raw is not none and prev_ceil_raw | is_number) else prev_ac %}
+    {% set prev_soc_raw = state_attr('sensor.pv_battery_ac_soc', 'last_soc') %}
+    {% set prev_soc = prev_soc_raw | float(none) if (prev_soc_raw is not none and prev_soc_raw | is_number) else none %}
+    {% set prev_grid_tot_raw = state_attr('sensor.pv_battery_ac_soc', 'last_grid_total_kwh') %}
+    {% set prev_grid_tot = prev_grid_tot_raw | float(none) if (prev_grid_tot_raw is not none and prev_grid_tot_raw | is_number) else none %}
+    {% set prev_pv_tot_raw = state_attr('sensor.pv_battery_ac_soc', 'last_pv_total_kwh') %}
+    {% set prev_pv_tot = prev_pv_tot_raw | float(none) if (prev_pv_tot_raw is not none and prev_pv_tot_raw | is_number) else none %}
+
+    {% set p_grid_dc = [states('sensor.solar_grid_to_battery_w') | float(0), 0.0] | max * 0.92 %}
+    {% set p_pv_dc = [states('sensor.solar_panel_to_battery_w') | float(0), 0.0] | max %}
+    {% set ac_mode_active = is_state('select.pv_storage_remote_command_mode', 'charge_from_solar_and_grid')
+       or is_state('input_boolean.charge_solar_battery_override', 'on') %}
+
+    {% set ns = namespace(
+      ac_soc=(prev_ac if prev_ac is not none else 0.0),
+      ac_ceiling=(prev_ceil if prev_ceil is not none else 0.0),
+      last_soc=(prev_soc if prev_soc is not none else (soc if soc is not none else 0.0)),
+      last_grid_tot=(prev_grid_tot if prev_grid_tot is not none else (grid_tot if grid_tot is not none else 0.0)),
+      last_pv_tot=(prev_pv_tot if prev_pv_tot is not none else (pv_tot if pv_tot is not none else 0.0)),
+      last_grid_frac=0.0,
+      last_action='preserved'
+    ) %}
+
+    {% if trig_id == 'calibrate' %}
+      {% set cur_soc = soc if soc is not none else ns.last_soc %}
+      {% set ev_data = trigger.event.data if (trigger.event is defined and trigger.event.data is defined) else {} %}
+      {% set cal_ac = [[ev_data.get('ac_soc', 0.0) | float(0.0), 0.0] | max, cur_soc] | min %}
+      {% set cal_ceil_in = ev_data.get('ac_ceiling_soc', cal_ac) %}
+      {% set cal_ceil = [[cal_ceil_in | float(cal_ac), cal_ac] | max, cur_soc] | min %}
+      {% set ns.ac_soc = cal_ac %}
+      {% set ns.ac_ceiling = cal_ceil %}
+      {% set ns.last_soc = cur_soc %}
+      {% if grid_tot is not none %}{% set ns.last_grid_tot = grid_tot %}{% endif %}
+      {% if pv_tot is not none %}{% set ns.last_pv_tot = pv_tot %}{% endif %}
+      {% set ns.last_action = 'calibrated' %}
+
+    {% elif soc is none %}
+      {# Battery SoC unavailable -> preserve previous values untouched #}
+      {% set ns.last_action = 'soc_unavailable' %}
+
+    {% elif prev_ac is none or prev_soc is none %}
+      {# First initialization: estimate initial AC SoC from today's grid-to-battery energy #}
+      {% set grid_today_kwh = [states('sensor.solar_grid_to_battery_daily') | float(0), 0.0] | max %}
+      {% set pv_today_kwh = [states('sensor.solar_panel_to_battery_daily') | float(0), 0.0] | max %}
+      {% if bat_cap_kwh > 0 and grid_today_kwh > 0.05 %}
+        {% set est_ac_soc = [[((grid_today_kwh * 0.92) / bat_cap_kwh) * 100.0, 0.0] | max, soc] | min %}
+      {% else %}
+        {% set est_ac_soc = 0.0 %}
+      {% endif %}
+      {% set ns.ac_soc = est_ac_soc %}
+      {% set ns.ac_ceiling = soc if (est_ac_soc > 0 and pv_today_kwh < 0.05) else est_ac_soc %}
+      {% set ns.last_soc = soc %}
+      {% if grid_tot is not none %}{% set ns.last_grid_tot = grid_tot %}{% endif %}
+      {% if pv_tot is not none %}{% set ns.last_pv_tot = pv_tot %}{% endif %}
+      {% set ns.last_action = 'cold_init' %}
+
+    {% else %}
+      {% set delta_soc = soc - prev_soc %}
+      {% if delta_soc < -0.001 %}
+        {# Discharging: PV layer on top is consumed first; AC SoC only drops once SoC falls below it #}
+        {% set ns.ac_soc = [[prev_ac, soc] | min, 0.0] | max %}
+        {% set ns.ac_ceiling = [[prev_ceil, soc] | min, ns.ac_soc] | max %}
+        {% set ns.last_soc = soc %}
+        {% if grid_tot is not none %}{% set ns.last_grid_tot = grid_tot %}{% endif %}
+        {% if pv_tot is not none %}{% set ns.last_pv_tot = pv_tot %}{% endif %}
+        {% set ns.last_action = 'discharge' %}
+
+      {% elif delta_soc > 0.001 %}
+        {# Charging: attribute delta_soc between AC grid and PV using energy deltas (fallback to power) #}
+        {% set d_grid_dc = ([grid_tot - prev_grid_tot, 0.0] | max) * 0.92 if (grid_tot is not none and prev_grid_tot is not none) else 0.0 %}
+        {% set d_pv_dc = [pv_tot - prev_pv_tot, 0.0] | max if (pv_tot is not none and prev_pv_tot is not none) else 0.0 %}
+        {% set d_tot = d_grid_dc + d_pv_dc %}
+        {% if d_tot > 0.001 %}
+          {% set raw_grid_frac = d_grid_dc / d_tot %}
+        {% elif (p_grid_dc + p_pv_dc) > 25.0 %}
+          {% set raw_grid_frac = p_grid_dc / (p_grid_dc + p_pv_dc) %}
+        {% else %}
+          {% set raw_grid_frac = 0.0 %}
+        {% endif %}
+
+        {# Ignore minor inverter AC standby draw (~20-50W) during low-light solar trickle charging #}
+        {% set is_real_ac = (ac_mode_active and raw_grid_frac > 0.05)
+           or (p_grid_dc > 150.0 and raw_grid_frac > 0.10)
+           or (d_grid_dc > 0.005 and raw_grid_frac > 0.50) %}
+        {% set eff_grid_frac = raw_grid_frac if is_real_ac else 0.0 %}
+        {% set ns.last_grid_frac = eff_grid_frac %}
+
+        {% if eff_grid_frac > 0.0 %}
+          {# AC grid charging: AC SoC rises by AC share; ceiling moves to current SoC because AC sits on top #}
+          {% set ns.ac_soc = [[prev_ac + (delta_soc * eff_grid_frac), 0.0] | max, soc] | min %}
+          {% set ns.ac_ceiling = soc %}
+          {% set ns.last_action = 'charge_ac' if eff_grid_frac >= 0.95 else 'charge_mixed' %}
+        {% else %}
+          {# Pure PV charging: freeze AC SoC and AC ceiling #}
+          {% set ns.ac_soc = [[prev_ac, soc] | min, 0.0] | max %}
+          {% set ns.ac_ceiling = [[prev_ceil, soc] | min, ns.ac_soc] | max %}
+          {% set ns.last_action = 'charge_pv' %}
+        {% endif %}
+
+        {% set ns.last_soc = soc %}
+        {% if grid_tot is not none %}{% set ns.last_grid_tot = grid_tot %}{% endif %}
+        {% if pv_tot is not none %}{% set ns.last_pv_tot = pv_tot %}{% endif %}
+
+      {% else %}
+        {# SoC unchanged -> preserve baselines so partial energy counters are retained for next SoC step #}
+        {% set ns.ac_soc = [[prev_ac, soc] | min, 0.0] | max %}
+        {% set ns.ac_ceiling = [[prev_ceil, soc] | min, ns.ac_soc] | max %}
+        {% set ns.last_action = 'unchanged' %}
+      {% endif %}
+    {% endif %}
+
+    {% set eff_soc = soc if soc is not none else ns.last_soc %}
+    {% set pv_soc = [eff_soc - ns.ac_soc, 0.0] | max %}
+    {% set guaranteed_pv_top_soc = [eff_soc - ns.ac_ceiling, 0.0] | max %}
+    {% set ac_share_pct = [[(ns.ac_soc / eff_soc) * 100.0, 0.0] | max, 100.0] | min if eff_soc > 0.1 else 0.0 %}
+    {% set pv_share_pct = (100.0 - ac_share_pct) if eff_soc > 0.1 else 0.0 %}
+    {{ {
+      'ac_soc': ns.ac_soc | round(2),
+      'ac_ceiling_soc': ns.ac_ceiling | round(2),
+      'pv_soc': pv_soc | round(2),
+      'guaranteed_pv_top_soc': guaranteed_pv_top_soc | round(2),
+      'ac_share_pct': ac_share_pct | round(1),
+      'pv_share_pct': pv_share_pct | round(1),
+      'ac_energy_kwh': (bat_cap_kwh * ns.ac_soc / 100.0) | round(3) if bat_cap_kwh > 0 else 0.0,
+      'pv_energy_kwh': (bat_cap_kwh * pv_soc / 100.0) | round(3) if bat_cap_kwh > 0 else 0.0,
+      'guaranteed_pv_top_kwh': (bat_cap_kwh * guaranteed_pv_top_soc / 100.0) | round(3) if bat_cap_kwh > 0 else 0.0,
+      'last_soc': ns.last_soc | round(2),
+      'last_grid_total_kwh': ns.last_grid_tot | round(4),
+      'last_pv_total_kwh': ns.last_pv_tot | round(4),
+      'last_grid_frac': ns.last_grid_frac | round(3),
+      'last_action': ns.last_action
+    } }}
+
+sensor:
+  - name: "PV Battery AC SoC"
+    unique_id: pv_battery_ac_soc
+    unit_of_measurement: "%"
+    state_class: measurement
+    icon: mdi:battery-sync
+    state: "{{ _calc.ac_soc }}"
+    attributes:
+      ac_ceiling_soc: "{{ _calc.ac_ceiling_soc }}"
+      pv_soc: "{{ _calc.pv_soc }}"
+      guaranteed_pv_top_soc: "{{ _calc.guaranteed_pv_top_soc }}"
+      ac_share_pct: "{{ _calc.ac_share_pct }}"
+      pv_share_pct: "{{ _calc.pv_share_pct }}"
+      ac_energy_kwh: "{{ _calc.ac_energy_kwh }}"
+      pv_energy_kwh: "{{ _calc.pv_energy_kwh }}"
+      guaranteed_pv_top_kwh: "{{ _calc.guaranteed_pv_top_kwh }}"
+      last_soc: "{{ _calc.last_soc }}"
+      last_grid_total_kwh: "{{ _calc.last_grid_total_kwh }}"
+      last_pv_total_kwh: "{{ _calc.last_pv_total_kwh }}"
+      last_grid_frac: "{{ _calc.last_grid_frac }}"
+      last_action: "{{ _calc.last_action }}"
+
+  - name: "PV Battery AC Share"
+    unique_id: pv_battery_ac_share
+    unit_of_measurement: "%"
+    state_class: measurement
+    icon: mdi:transmission-tower
+    state: "{{ _calc.ac_share_pct }}"
+    attributes:
+      pv_share_pct: "{{ _calc.pv_share_pct }}"
+      ac_soc: "{{ _calc.ac_soc }}"
+      ac_ceiling_soc: "{{ _calc.ac_ceiling_soc }}"
+      pv_soc: "{{ _calc.pv_soc }}"
+      guaranteed_pv_top_soc: "{{ _calc.guaranteed_pv_top_soc }}"
+      ac_energy_kwh: "{{ _calc.ac_energy_kwh }}"
+      pv_energy_kwh: "{{ _calc.pv_energy_kwh }}"

@@ -148,6 +148,12 @@ sections:
             name: Heizung tagsüber blockiert
           - entity: input_boolean.car_charge_override
             name: EV Override aktiv
+          - entity: binary_sensor.car_charge_from_pv_battery_allowed
+            name: EV Laden aus PV-Akku erlaubt
+          - entity: sensor.pv_battery_ac_soc
+            name: PV-Akku AC-SoC
+          - entity: sensor.pv_battery_ac_share
+            name: PV-Akku Netzstrom-Anteil
           - entity: sensor.goe_288025_nrg_11
             name: EV Ladeleistung (W)
   - type: grid
@@ -161,6 +167,7 @@ sections:
           - entity: sensor.water_heating_pump_power
           - entity: sensor.filtered_exported_power_w
           - entity: sensor.pv_battery1_state_of_charge
+          - entity: sensor.pv_battery_ac_soc
           - entity: switch.water_heater_pv_switch_powerr_usage_stage_1
           - entity: switch.water_heater_pv_switch_powerr_usage_stage_2
 cards: []

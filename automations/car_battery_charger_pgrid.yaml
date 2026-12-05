@@ -27,18 +27,27 @@
             - condition: state
               entity_id: binary_sensor.car_charge_from_pv_battery_allowed
               state: "on"
+            - condition: numeric_state
+              entity_id: sensor.goe_288025_nrg_11
+              above: 100
   variables:
     # Current state (will be negative for import, positive for export)
     exported_power: "{{ states('sensor.pv_m1_ac_power') | float(0) }}"
     battery_export_power: "{{ states('sensor.pv_battery1_power') | float(0) }}"
     car_charge_from_pv_battery_allowed: "{{ is_state('binary_sensor.car_charge_from_pv_battery_allowed', 'on') }}"
+    ac_charging_now: >-
+      {{ is_state('select.pv_storage_remote_command_mode', 'charge_from_solar_and_grid')
+         or is_state('input_boolean.charge_solar_battery_override', 'on')
+         or ((states('sensor.solar_grid_to_battery_w') | float(0)) > 100) }}
     car_charge_power: "{{ states('sensor.goe_288025_nrg_11') | float(0) }}"
 
     # Calculate pgrid value
     pgrid_value: >-
       {% set exp = (exported_power | float(0)) %}
-      {% if not car_charge_from_pv_battery_allowed %}
-        {# Only use discharge power (negative values) for battery when discharging is not allowed to count it as import #}
+      {% if ac_charging_now %}
+        15000
+      {% elif not car_charge_from_pv_battery_allowed %}
+        {# Only allow real PV export surplus; count any battery discharge as import so AC-charged battery is never drained #}
         {% if battery_export_power < 0 %}
           {% set exp = exp + battery_export_power %}
         {% endif %}
@@ -49,7 +58,7 @@
           {{ exp * -1 }}
         {% endif %}
       {% else %}
-        {# When discharging the battery to charge the car is allowed #}
+        {# Discharging the guaranteed PV-only top layer of the battery to charge the car is allowed #}
         {% set surplus = exported_power + battery_export_power + 5000 %}
         {{ (surplus * -1) | round(0) }}
       {% endif %}
