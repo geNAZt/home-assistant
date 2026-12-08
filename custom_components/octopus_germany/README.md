@@ -2,7 +2,8 @@
 
 Language / Sprache: [English](README.md) | [Deutsch](README.de.md)
 
-[![Marketplace](https://img.shields.io/badge/Home%20Assistant-Marketplace-41BDF5?logo=homeassistant&logoColor=white)](https://www.home-assistant.io/integrations/marketplace/)
+[![Open Marketplace repository on My Home Assistant](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=thecem&repository=octopus_germany&category=integration)
+
 [![Latest release](https://img.shields.io/github/v/release/thecem/octopus_germany?label=release&color=41BDF5&logo=github&logoColor=white)](https://github.com/thecem/octopus_germany/releases/latest)
 [![Minimum Home Assistant version](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fthecem%2Foctopus_germany%2Fmain%2Fhacs.json&query=%24.homeassistant&label=Home%20Assistant%20%E2%89%A5&color=41BDF5&logo=homeassistant&logoColor=white)](../../hacs.json)
 [![License](https://img.shields.io/github/license/thecem/octopus_germany?color=41BDF5)](../../LICENSE)
@@ -16,7 +17,7 @@ This custom component integrates Octopus Germany services with Home Assistant, p
 *This integration is in no way affiliated with Octopus Energy.*
 
 Requires Home Assistant **2026.11.0 or newer**. Development and regression
-tests target Home Assistant **2026.11.0**, as installed by the development
+tests target Home Assistant **2026.12.0**, as installed by the development
 container setup. The minimum supported version is declared in `../../hacs.json`.
 Local brand icons are the existing integration assets from
 [Home Assistant Brands](https://github.com/home-assistant/brands/tree/2f58791c0fcd701b195506a076f18e0248dc2ef9/custom_integrations/octopus_germany).
@@ -34,8 +35,8 @@ and do not represent every user. The two counters measure different things.
 [![GitHub Sponsors](https://img.shields.io/badge/GitHub%20Sponsors-Sponsor-ea4aaa?logo=githubsponsors&logoColor=white)](https://github.com/sponsors/thecem)
 [![Ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/K3K71LPRM2)
 
-GitHub Sponsors availability depends on approval of the personal Sponsors
-profile. Ko-fi is available as an alternative.
+GitHub Sponsors is now available. You can support the project through
+GitHub Sponsors or Ko-fi.
 
 **⚡ New to Octopus Energy Germany?**
 [![Octopus Energy Referral](https://img.shields.io/badge/🐙_Get_150€_as_a_new_customer-Join_Octopus_Energy-00D9FF?style=for-the-badge&logoColor=white)](https://octopusenergy.de/empfehlungen?referralCode=free-cat-744)
@@ -120,6 +121,15 @@ GitHub rate-limit notices or failed refreshes.
 2. Restart Home Assistant
 3. Add the integration via the UI under **Settings** > **Devices & Services** > **Add Integration**
 
+### Removing the integration
+
+Remove the Octopus Germany integration under **Settings** > **Devices & Services**.
+To uninstall its code as well, remove it from Marketplace (or delete the manually
+installed `custom_components/octopus_germany` directory) and restart Home Assistant.
+Exported files under `/config/octopus_germany/exports` are not removed by the
+integration; delete them manually only if no longer needed. Check Home Assistant's
+statistics tools before deciding whether to remove historical statistics.
+
 ## Configuration
 
 The integration is configured via the Home Assistant UI:
@@ -129,9 +139,31 @@ The integration is configured via the Home Assistant UI:
 3. Enter your Octopus Energy Germany email and password
 4. The integration will automatically fetch your account number and set up the entities
 
+Each entry must use a distinct email address. When credentials change, the
+original email remains reserved as the entry's existing unique ID; neither
+entity IDs nor unique IDs are renamed by this check.
+
+If all discovered accounts have an inactive status, credential validation
+shows an error. Home Assistant retries setup when no active account is
+available, or no account is found and no saved account number is available.
+Responses without a status remain supported.
+
+Integration entities now use names relative to their associated Home Assistant
+device. Displayed names may change after updating; existing entity IDs, unique
+IDs, and custom entity settings are retained. New entities may receive
+different default entity IDs. Check the entity registry before using an ID in
+automations or templates.
+
 ### Polling and tariff availability
 
 Base account and meter data are polled every 30 minutes by default. When Intelligent tariff support is detected, device and dispatch data use a separate three-minute coordinator. Both intervals can be configured in the integration options from 1 to 60 minutes. Electricity price sensors also update locally at Time-of-Use tariff boundaries, without waiting for the next base poll. Variable grid-fee entries with a `00:00:00` to `00:00:00` interval are treated as fallbacks behind specific intervals.
+
+If a base-data poll fails for every account in an entry, coordinator-backed
+entities become unavailable until a successful poll. Home Assistant retries
+setup when the first poll fails.
+It also retries after a failed login. During credential validation, network
+errors are reported separately; other login failures do not assert that the
+password is wrong. Validation uses a separate token from the running entry.
 
 All-day grid-fee intervals supplied by the Octopus Energy (OE) API are logged at DEBUG level, not as recurring warnings. The diagnostic includes the grid operator, module, rate and validity period. An all-day rate alone is not evidence of a backend error; if time-varying fees are expected, the API schedule may be incomplete.
 
@@ -215,8 +247,10 @@ replace `a_xxxxxxxx` with your lower-case account number and
 
 #### Electricity Price Sensor
 
-- **Entity ID**: `sensor.octopus_<account_number>_electricity_price`
+- **Entity ID**: Existing IDs are preserved; check the entity registry for the
+  ID assigned to a newly created sensor.
 - **Description**: Shows the current electricity price in €/kWh
+- **Statistics**: Measurement statistics in €/kWh. Home Assistant may prompt you to fix or clear old statistics after the update; existing historical statistics are not automatically deleted or corrected.
 - **Tariff support**:
   - **Simple tariffs**: Displays the fixed rate
   - **Time of Use tariffs**: Automatically updates to show the currently active rate based on the time of day
@@ -245,6 +279,8 @@ replace `a_xxxxxxxx` with your lower-case account number and
   - `agreement_prices`: Gross, net and VAT details for every price tier in the current agreement
   - `agreements`: All electricity agreements returned by OE, including past, current and scheduled entries, with validity, status, unit-price tiers, net monthly standing charge and validity-dated gross standing charge rates
 
+  `rates` and `unit_rate_forecast` remain available live for cards, templates and automations, but are excluded from Recorder to avoid oversized state attributes.
+
   Agreement standing-charge fields are retrieved separately from the comprehensive account query to keep that query within the OEG complexity budget.
 
 Agreement price entries expose the original gross/net values in cents per kWh, normalized values in EUR per kWh, VAT percentage, price validity and Time-of-Use activation windows where available.
@@ -256,7 +292,7 @@ Each item in `agreements` contains `code`, `name`, `type`, `is_active`, `is_revo
 #### Electricity Latest Reading Sensor
 
 - **Entity ID**: `sensor.octopus_<account_number>_electricity_latest_reading`
-- **Description**: Latest electricity meter reading with timestamp and origin information
+- **Description**: Latest valid total import (`1.8.0`) reading from the selected meter, ordered by its timezone-aware `readAt` timestamp. The sensor is unavailable if no such reading exists; tariff and export registers are not used as fallbacks. Existing incorrect long-term statistics are not automatically corrected.
 - **Unit**: kWh
 - **Attributes**:
   - `reading_value`: Reading value in kWh
@@ -295,7 +331,7 @@ Current and historical meters are discovered through OE's meter endpoint. Meter 
   - Shows only the currently active grid fee component in EUR/kWh, not the complete electricity price
   - Attributes include rate type, current interval, next change, validity, grid operator, the complete `rates` array, and standardized `module_3_rates`
   - `module_3_rates` provides stable `NT`, `ST`, and `HT` keys, each with `periods`. Each period stores its net EUR/cent rates and validity once, with applicable start/end `intervals` nested below. The original API `rates` array is retained.
-- **Combined electricity price entity**: `sensor.octopus_<account_number>_electricity_price_with_variable_grid_fee`
+- **Combined electricity price unique ID**: `octopus_<account_number>_electricity_price_with_variable_grid_fee`
   - Gross Octopus tariff price plus the active net grid-fee difference from the STANDARD baseline, converted using the VAT rate reported with the active tariff
   - `price_combinations` groups today's equal tariff and Module 3 prices, with applicable intervals nested below each combination. It includes numeric price values and fixed-eight-decimal `*_display` strings. The state retains eight decimal places; the existing numeric attributes remain available for templates and automations
   - Assumes the Octopus tariff price already includes the STANDARD net grid fee; the OE-reported module is informational and does not prove which billing module is applied. The entity is unavailable if the price/VAT or a unique STANDARD baseline is missing.
@@ -449,6 +485,10 @@ Per-device entity IDs use the stable Octopus device UUID. Display names remain h
 - `octopus_germany.export_cost_report`
 - `octopus_germany.submit_meter_readings`
 
+Actions require a loaded entry and select the matching account or device.
+With multiple entries, unknown or ambiguous devices are rejected; a raw
+device UUID remains usable with one loaded entry even if not in current data.
+
 See [Actions and Services](../../docs/ACTIONS_AND_SERVICES.md) for fields, response events, examples, and limitations. See [Electricity Cost Report](../../docs/COST_REPORT.md) for the cost model.
 
 `octopus_germany.export_cost_report` retains its default cost CSV. With
@@ -571,8 +611,8 @@ This integration is developed and maintained in my free time. If you find it val
 [![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/K3K71LPRM2)
 [![GitHub Sponsors](https://img.shields.io/badge/GitHub%20Sponsors-Sponsor-ea4aaa?logo=githubsponsors&logoColor=white)](https://github.com/sponsors/thecem)
 
-GitHub Sponsors availability depends on approval of the personal Sponsors
-profile. Ko-fi is available as an alternative.
+GitHub Sponsors is now available. You can support the project through
+GitHub Sponsors or Ko-fi.
 
 Your support helps cover development time, testing infrastructure, and keeps the project actively maintained with new features and bug fixes.
 
