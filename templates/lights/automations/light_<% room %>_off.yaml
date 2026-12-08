@@ -7,6 +7,9 @@
       entity_id: binary_sensor.presence_[[room]]
       from: "on"
       to: "off"
+[[% if presence_off_delay is defined %]]
+      for: "[[ presence_off_delay ]]"
+[[% endif %]]
       id: presence_off
   
     # Zu hell geworden (reines Tageslicht reicht wieder aus)
