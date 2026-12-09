@@ -78,7 +78,7 @@ class CookidooMealplannerConfigFlow(ConfigFlow, domain=DOMAIN):
         config_entry: ConfigEntry,
     ) -> CookidooMealplannerOptionsFlow:
         """Return the options flow."""
-        return CookidooMealplannerOptionsFlow(config_entry)
+        return CookidooMealplannerOptionsFlow()
 
     async def _validate_cookidoo(self, user_input: dict[str, Any]) -> dict[str, str]:
         """Validate Cookidoo OAuth login AND full-catalog search access."""
@@ -301,16 +301,12 @@ class CookidooMealplannerConfigFlow(ConfigFlow, domain=DOMAIN):
 class CookidooMealplannerOptionsFlow(OptionsFlow):
     """Options flow to adjust Flaschenpost and LLM settings after setup."""
 
-    def __init__(self, config_entry: ConfigEntry) -> None:
-        """Initialize options flow."""
-        self._config_entry = config_entry
-
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         """Manage Flaschenpost and optional LLM settings."""
         errors: dict[str, str] = {}
-        current = {**self._config_entry.data, **self._config_entry.options}
+        current = {**self.config_entry.data, **self.config_entry.options}
 
         if user_input is not None:
             base_url = str(user_input.get(CONF_LLM_BASE_URL) or "").strip()

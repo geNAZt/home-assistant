@@ -6,8 +6,9 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict
 from datetime import date
+import inspect
 import logging
-from typing import Any, TypeVar
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from aiohttp import ClientSession, CookieJar
 from cookidoo_api import (
@@ -15,7 +16,6 @@ from cookidoo_api import (
     CookidooAuthData,
     CookidooAuthException,
     CookidooConfig,
-    CookidooCustomRecipe,
     CookidooException,
     CookidooParseException,
     CookidooRequestException,
@@ -26,6 +26,9 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.aiohttp_client import async_create_clientsession
 
 from .const import DEFAULT_COUNTRY, DEFAULT_LANGUAGE
+
+if TYPE_CHECKING:
+    from cookidoo_api.types import CookidooCustomRecipe
 
 _LOGGER = logging.getLogger(__name__)
 _T = TypeVar("_T")
@@ -90,6 +93,27 @@ def _seconds_to_minutes(seconds: int | float | None) -> int:
     return max(1, round(float(seconds) / 60.0))
 
 
+def _extract_nutrition_entry(obj: Any) -> dict[str, str] | None:
+    """Extract a single nutrition item from dict or cookidoo-api object."""
+    if isinstance(obj, dict):
+        name = str(obj.get("name") or obj.get("type") or "").strip()
+        raw_val = obj.get("number") if obj.get("number") is not None else obj.get("value")
+        val = str(raw_val).strip() if raw_val is not None else ""
+        unit = str(obj.get("unittype") or obj.get("unit") or "").strip()
+    else:
+        name = str(getattr(obj, "name", None) or getattr(obj, "type", "") or "").strip()
+        raw_val = getattr(obj, "number", None)
+        if raw_val is None:
+            raw_val = getattr(obj, "value", None)
+        val = str(raw_val).strip() if raw_val is not None else ""
+        unit = str(
+            getattr(obj, "unittype", None) or getattr(obj, "unit", "") or ""
+        ).strip()
+    if name and val:
+        return {"name": name, "value": val, "unit": unit}
+    return None
+
+
 def _extract_nutrition(details: Any) -> list[dict[str, str]] | None:
     """Safely extract optional nutrition facts if exposed by cookidoo-api model."""
     raw_groups = getattr(details, "nutrition_groups", None) or getattr(
@@ -99,26 +123,27 @@ def _extract_nutrition(details: Any) -> list[dict[str, str]] | None:
         return None
     extracted: list[dict[str, str]] = []
     for item in raw_groups:
-        if isinstance(item, dict):
-            name = str(item.get("name") or item.get("type") or "").strip()
-            val = str(item.get("number") or item.get("value") or "").strip()
-            unit = str(item.get("unit") or "").strip()
-            if name and val:
-                extracted.append({"name": name, "value": val, "unit": unit})
-        else:
-            name = str(getattr(item, "name", "") or getattr(item, "type", "")).strip()
-            val = str(getattr(item, "number", "") or getattr(item, "value", "")).strip()
-            unit = str(getattr(item, "unit", "") or "").strip()
-            if name and val:
-                extracted.append({"name": name, "value": val, "unit": unit})
-            nested = getattr(item, "nutritions", None)
-            if isinstance(nested, (list, tuple)):
-                for sub in nested:
-                    sname = str(getattr(sub, "name", "") or getattr(sub, "type", "")).strip()
-                    sval = str(getattr(sub, "number", "") or getattr(sub, "value", "")).strip()
-                    sunit = str(getattr(sub, "unit", "") or "").strip()
-                    if sname and sval:
-                        extracted.append({"name": sname, "value": sval, "unit": sunit})
+        direct = _extract_nutrition_entry(item)
+        if direct:
+            extracted.append(direct)
+
+        # cookidoo-api 0.18.4+: CookidooNutritionGroup -> recipe_nutritions -> nutritions
+        recipe_nutritions = getattr(item, "recipe_nutritions", None)
+        if isinstance(recipe_nutritions, (list, tuple)) and recipe_nutritions:
+            first_rn = recipe_nutritions[0]
+            nested_list = getattr(first_rn, "nutritions", None)
+            if isinstance(nested_list, (list, tuple)):
+                for sub in nested_list:
+                    parsed = _extract_nutrition_entry(sub)
+                    if parsed:
+                        extracted.append(parsed)
+
+        nested = getattr(item, "nutritions", None)
+        if isinstance(nested, (list, tuple)):
+            for sub in nested:
+                parsed = _extract_nutrition_entry(sub)
+                if parsed:
+                    extracted.append(parsed)
     return extracted[:8] if extracted else None
 
 
@@ -191,8 +216,36 @@ def _details_to_pool_entry(
     }
 
 
-def _custom_recipe_to_pool_entry(recipe: CookidooCustomRecipe) -> dict[str, Any]:
+def _custom_recipe_to_pool_entry(recipe: CookidooCustomRecipe | Any) -> dict[str, Any]:
     """Convert CookidooCustomRecipe into internal recipe dict."""
+    raw_ings = getattr(recipe, "ingredients", None) or []
+    normalized_ings: list[dict[str, str]] = []
+    for ing in raw_ings:
+        if isinstance(ing, dict):
+            normalized_ings.append(
+                {
+                    "name": str(ing.get("name") or ing.get("description") or "").strip(),
+                    "description": str(
+                        ing.get("description") or ing.get("name") or ""
+                    ).strip(),
+                    "preparation": str(ing.get("preparation") or "").strip(),
+                }
+            )
+        elif isinstance(ing, str):
+            text = ing.strip()
+            if text:
+                normalized_ings.append(
+                    {"name": text, "description": text, "preparation": ""}
+                )
+        else:
+            name = str(getattr(ing, "name", "") or "").strip()
+            desc = str(getattr(ing, "description", "") or name).strip()
+            prep = str(getattr(ing, "preparation", "") or "").strip()
+            if name or desc:
+                normalized_ings.append(
+                    {"name": name or desc, "description": desc, "preparation": prep}
+                )
+
     return {
         "recipe_id": recipe.id,
         "title": recipe.name,
@@ -206,7 +259,7 @@ def _custom_recipe_to_pool_entry(recipe: CookidooCustomRecipe) -> dict[str, Any]
         "categories": ["Eigene Rezepte"],
         "category_ids": [],
         "collections": ["Eigene Rezepte"],
-        "ingredients": list(recipe.ingredients),
+        "ingredients": normalized_ings,
         "nutrition": None,
         "cookidoo_url": recipe.url,
         "source": "custom",
@@ -410,15 +463,16 @@ class CookidooMealplannerClient:
         except CookidooException as err:
             _LOGGER.warning("Could not fetch Cookidoo custom collections: %s", err)
 
-        # 3. User-created custom recipes
-        try:
-            custom_recipes = await self._call(self._cookidoo.list_custom_recipes)
-            for cr in custom_recipes:
-                new_pool[cr.id] = _custom_recipe_to_pool_entry(cr)
-        except CookidooMealplannerAuthError:
-            raise
-        except CookidooException as err:
-            _LOGGER.debug("Could not fetch Cookidoo custom recipes: %s", err)
+        # 3. User-created custom recipes (if supported by installed cookidoo-api)
+        if hasattr(self._cookidoo, "list_custom_recipes"):
+            try:
+                custom_recipes = await self._call(self._cookidoo.list_custom_recipes)
+                for cr in custom_recipes:
+                    new_pool[cr.id] = _custom_recipe_to_pool_entry(cr)
+            except CookidooMealplannerAuthError:
+                raise
+            except CookidooException as err:
+                _LOGGER.debug("Could not fetch Cookidoo custom recipes: %s", err)
 
         # 4. Fetch full recipe details for discovered saved recipes (bounded concurrency)
         sem = asyncio.Semaphore(4)
@@ -481,23 +535,36 @@ class CookidooMealplannerClient:
         if clear_existing:
             target_dates = {str(s["date"]) for s in dated_slots}
             seen_weeks: set[str] = set()
+            cal_params = inspect.signature(
+                self._cookidoo.get_recipes_in_calendar_week
+            ).parameters
+            supports_resolve_custom = "resolve_custom_recipes" in cal_params
+
             for s in dated_slots:
                 d = date.fromisoformat(str(s["date"]))
                 monday_key = (d.fromordinal(d.toordinal() - d.weekday())).isoformat()
                 if monday_key in seen_weeks:
                     continue
                 seen_weeks.add(monday_key)
-                week_days = await self._call(
-                    lambda day_d=d: self._cookidoo.get_recipes_in_calendar_week(
-                        day_d, resolve_custom_recipes=True
+                if supports_resolve_custom:
+                    week_days = await self._call(
+                        lambda day_d=d: self._cookidoo.get_recipes_in_calendar_week(
+                            day_d, resolve_custom_recipes=True
+                        )
                     )
-                )
+                else:
+                    week_days = await self._call(
+                        lambda day_d=d: self._cookidoo.get_recipes_in_calendar_week(day_d)
+                    )
+
                 for cal_day in week_days:
                     if cal_day.id not in target_dates:
                         continue
                     day_d = date.fromisoformat(cal_day.id)
+                    removed_custom: set[str] = set()
                     for existing_rec in cal_day.recipes:
-                        if existing_rec.is_custom:
+                        if getattr(existing_rec, "is_custom", False):
+                            removed_custom.add(existing_rec.id)
                             await self._call(
                                 lambda dd=day_d, r=existing_rec.id: self._cookidoo.remove_custom_recipe_from_calendar(
                                     dd, r
@@ -509,6 +576,15 @@ class CookidooMealplannerClient:
                                     dd, r
                                 )
                             )
+                    for custom_rid in getattr(cal_day, "customer_recipe_ids", None) or []:
+                        if custom_rid in removed_custom:
+                            continue
+                        removed_custom.add(custom_rid)
+                        await self._call(
+                            lambda dd=day_d, r=custom_rid: self._cookidoo.remove_custom_recipe_from_calendar(
+                                dd, r
+                            )
+                        )
 
         pushed = 0
         for slot in dated_slots:
