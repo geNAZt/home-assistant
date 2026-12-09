@@ -166,6 +166,16 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.llm = self._build_llm(self.hass, self.config_entry)
         self.async_set_updated_data(self.build_status_summary())
 
+    def _create_background_task(self, coro: Any, *, name: str) -> asyncio.Task[Any]:
+        """Create a background task that never blocks HA bootstrap and cleans up on unload."""
+        if hasattr(self.config_entry, "async_create_background_task"):
+            return self.config_entry.async_create_background_task(
+                self.hass, coro, name=name
+            )
+        if hasattr(self.hass, "async_create_background_task"):
+            return self.hass.async_create_background_task(coro, name=name)
+        return self.hass.async_create_task(coro, name=name)
+
     def start_catalog_cron(self) -> None:
         """Start or reschedule periodic background catalog discovery cron timer."""
         if self._cron_unsub is not None:
@@ -198,7 +208,7 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 return
             if self._cron_task and not self._cron_task.done():
                 return
-            self._cron_task = self.hass.async_create_task(
+            self._cron_task = self._create_background_task(
                 self.async_discover_catalog_batch(force=False),
                 name="cookidoo_mealplanner_catalog_cron",
             )
@@ -682,13 +692,13 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if self._translate_task and not self._translate_task.done():
             return
         target_ws = week_start or self.store.selected_week_start
-        self._translate_task = self.hass.async_create_task(
+        self._translate_task = self._create_background_task(
             self._async_translate_draft_in_background(target_ws),
             name="cookidoo_mealplanner_translate_draft",
         )
 
     async def _async_translate_draft_in_background(self, week_start: str) -> None:
-        """Translate untranslated recipes in target draft & pending cache IDs and notify card."""
+        """Translate untranslated recipes in target draft & pending cache/favorites IDs and notify card."""
         try:
             draft = self.store.get_week_draft(week_start)
             if draft:
@@ -703,17 +713,23 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 batch_ids: list[str] = []
                 while self._pending_translate_ids and len(batch_ids) < 4:
                     batch_ids.append(self._pending_translate_ids.pop())
-                batch_recipes = [
-                    self.store.recipe_detail_cache[rid]
-                    for rid in batch_ids
-                    if rid in self.store.recipe_detail_cache
-                    and recipe_needs_translation(self.store.recipe_detail_cache[rid])
-                ]
+                batch_recipes = []
+                for rid in batch_ids:
+                    rec = (
+                        self.store.recipe_detail_cache.get(rid)
+                        or self.store.favorites_pool.get(rid)
+                    )
+                    if rec and recipe_needs_translation(rec):
+                        batch_recipes.append(rec)
                 if not batch_recipes:
                     continue
-                tr_map = await self._async_translate_recipes_if_needed(batch_recipes)
+                tr_map = await self._async_translate_recipes_if_needed(
+                    batch_recipes, check_cache=False
+                )
                 if tr_map:
                     self.async_set_updated_data(self.build_status_summary())
+        except asyncio.CancelledError:
+            raise
         except Exception as err:
             _LOGGER.warning("Background translation failed: %s", err)
 
@@ -729,30 +745,39 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 pass
 
         if should_sync:
+            has_cached_pool = bool(self.store.recipe_pool)
             try:
-                await self.async_sync_recipes(force=False, notify=False)
+                if has_cached_pool:
+                    async with asyncio.timeout(30):
+                        await self.async_sync_recipes(force=False, notify=False)
+                else:
+                    await self.async_sync_recipes(force=False, notify=False)
             except CookidooMealplannerAuthError as err:
                 raise ConfigEntryAuthFailed(
                     "Cookidoo-Anmeldung abgelaufen oder ungültig"
                 ) from err
-            except CookidooMealplannerConnectionError as err:
-                if not self.store.recipe_pool:
+            except (CookidooMealplannerConnectionError, TimeoutError) as err:
+                if not has_cached_pool:
                     raise UpdateFailed(f"Cookidoo nicht erreichbar: {err}") from err
                 _LOGGER.warning(
-                    "Cookidoo favorites sync failed during background refresh (keeping %d cached recipes): %s",
+                    "Cookidoo favorites sync skipped/timed out during refresh (keeping %d cached recipes): %s",
                     len(self.store.recipe_pool),
                     err,
                 )
 
         if self.store.current_week_draft is not None and self.llm.is_configured:
-            try:
-                changed = await self._async_translate_draft_slots_if_needed(
-                    self.store.current_week_draft
+            draft = self.store.current_week_draft
+            has_untranslated = any(
+                (slot.get("recipe") and recipe_needs_translation(slot["recipe"]))
+                or any(
+                    recipe_needs_translation(sug)
+                    for sug in (slot.get("suggestions") or [])
                 )
-                if changed:
-                    self._schedule_stock_check()
-            except Exception as err:
-                _LOGGER.debug("Draft translation check skipped: %s", err)
+                for slot in (draft.get("slots") or [])
+            )
+            if has_untranslated or self._pending_translate_ids:
+                ws = str(draft.get("week_start") or self.store.selected_week_start)
+                self._schedule_background_translation(week_start=ws)
 
         # Ensure initial draft has 5 suggestions/day if upgrading from older schema
         if self.store.current_week_draft is not None:
@@ -773,7 +798,8 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         if self.store.current_week_draft is None and not self.store.week_drafts:
             try:
-                await self.async_generate_week(notify=False)
+                async with asyncio.timeout(45):
+                    await self.async_generate_week(notify=False)
             except Exception as err:
                 _LOGGER.warning("Initial automatic week generation deferred: %s", err)
 
@@ -839,9 +865,14 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         }
 
     async def async_sync_recipes(
-        self, *, force: bool = False, notify: bool = True
+        self,
+        *,
+        force: bool = False,
+        notify: bool = True,
+        wait_for_translation: bool = False,
     ) -> dict[str, Any]:
         """Sync managed collections, custom collections, and created recipes (Favorites Boost)."""
+        pending_bg_translate_ids: list[str] = []
         async with self._sync_lock:
             self.is_syncing = True
             if notify:
@@ -851,7 +882,33 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     existing_pool=self.store.favorites_pool,
                     force_refresh_details=force,
                 )
-                if self.llm.is_configured and synced_favs:
+                # Fast in-memory preservation of already translated favorites/details (zero LLM wait)
+                if synced_favs and not force:
+                    for rid, rec in list(synced_favs.items()):
+                        if not recipe_needs_translation(rec):
+                            continue
+                        cached = (
+                            self.store.recipe_detail_cache.get(rid)
+                            or self.store.favorites_pool.get(rid)
+                        )
+                        if (
+                            cached
+                            and cached.get("translated_to") == "de"
+                            and cached.get("ingredients")
+                        ):
+                            merged = dict(cached)
+                            merged["is_favorite"] = True
+                            merged["collections"] = list(
+                                dict.fromkeys(
+                                    [
+                                        *(rec.get("collections") or []),
+                                        *(cached.get("collections") or []),
+                                    ]
+                                )
+                            )
+                            synced_favs[rid] = merged
+
+                if wait_for_translation and self.llm.is_configured and synced_favs:
                     translated_map = await self._async_translate_recipes_if_needed(
                         list(synced_favs.values()), check_cache=not force
                     )
@@ -873,16 +930,36 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 for rec in synced_favs.values():
                     if rec.get("ingredients"):
                         self.store.put_cached_detail(rec)
+
                 if self.llm.is_configured:
+                    untranslated_fav_ids = [
+                        str(rid)
+                        for rid, rec in synced_favs.items()
+                        if recipe_needs_translation(rec)
+                    ]
                     stale_cached = [
                         rec
                         for rec in list(self.store.recipe_detail_cache.values())
                         if recipe_needs_translation(rec)
                     ][:25]
-                    if stale_cached:
+                    if wait_for_translation and stale_cached:
                         await self._async_translate_recipes_if_needed(
                             stale_cached, check_cache=False
                         )
+                    else:
+                        pending_bg_translate_ids = list(
+                            dict.fromkeys(
+                                [
+                                    *untranslated_fav_ids,
+                                    *(
+                                        str(rec.get("recipe_id") or "")
+                                        for rec in stale_cached
+                                        if rec.get("recipe_id")
+                                    ),
+                                ]
+                            )
+                        )
+
                 self.store.last_synced = dt_util.utcnow().isoformat()
                 if self.store.current_week_draft:
                     ws = str(self.store.current_week_draft.get("week_start") or "")
@@ -898,6 +975,10 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     )
                 await self.store.async_save_data()
                 await self.store.async_save_detail_cache()
+                if pending_bg_translate_ids and self.llm.is_configured:
+                    self._schedule_background_translation(
+                        recipe_ids=pending_bg_translate_ids
+                    )
             finally:
                 self.is_syncing = False
                 if notify:
@@ -997,7 +1078,7 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             return
         if self._stock_task and not self._stock_task.done():
             self._stock_task.cancel()
-        self._stock_task = self.hass.async_create_task(
+        self._stock_task = self._create_background_task(
             self._async_run_stock_check(),
             name="cookidoo_mealplanner_stock_check",
         )
@@ -1175,7 +1256,7 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """Top up swap reserves in background without blocking the active swap."""
         if self._replenish_task and not self._replenish_task.done():
             return
-        self._replenish_task = self.hass.async_create_task(
+        self._replenish_task = self._create_background_task(
             self._async_replenish_reserves(),
             name="cookidoo_mealplanner_replenish_reserves",
         )
@@ -2082,7 +2163,7 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 extra_cooldown_ids=self._other_planned_recipe_ids(ws),
             )
             if self.llm.is_configured:
-                await self._async_translate_draft_slots_if_needed(draft)
+                self._schedule_background_translation(week_start=ws)
             await self.store.async_save_data()
             self._schedule_stock_check()
             self.async_set_updated_data(self.build_status_summary())
@@ -2191,7 +2272,7 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     )
             if swapped_any:
                 if self.llm.is_configured:
-                    await self._async_translate_draft_slots_if_needed(draft)
+                    self._schedule_background_translation(week_start=ws)
                 self._schedule_stock_check()
 
         await self.store.async_save_data()

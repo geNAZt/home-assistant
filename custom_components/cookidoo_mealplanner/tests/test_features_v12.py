@@ -909,5 +909,145 @@ class TestFeaturesV12(unittest.TestCase):
         asyncio.run(_run())
 
 
+    def test_first_refresh_and_sync_never_block_on_llm_translation(self) -> None:
+        async def _run() -> None:
+            hass = _FakeHass()
+            bg_tasks: list[asyncio.Task] = []
+
+            def _create_bg_task(hass_arg, coro, *, name: str = ""):
+                t = asyncio.create_task(coro)
+                bg_tasks.append(t)
+                hass.tasks.append(t)
+                return t
+
+            entry = types.SimpleNamespace(
+                entry_id="entry_boot",
+                data={},
+                options={},
+                async_create_background_task=_create_bg_task,
+            )
+            st = store_mod.CookidooMealplannerStore(hass, "entry_boot")
+            await st.async_load()
+            # Force sync on first refresh (stale timestamp > 24h ago)
+            st.last_synced = "2026-12-01T00:00:00+00:00"
+
+            # Pre-populate 10 untranslated Polish cached recipes + 1 already-translated favorite
+            for i in range(1, 11):
+                st.put_cached_detail(
+                    _make_recipe(
+                        f"pl_{i}",
+                        title_prefix="Chleb twarogowy z jajkami",
+                        ingredients=[{"name": "mąki pszennej", "description": "200 g"}],
+                    )
+                )
+            already_tr_fav = {
+                **_make_recipe("fav_tr", is_fav=True, title_prefix="Quarkbrot"),
+                "translated_to": "de",
+                "original_title": "Chleb twarogowy",
+            }
+            st.favorites_pool["r_fav_tr"] = already_tr_fav
+            st.put_cached_detail(already_tr_fav)
+
+            # Untranslated Polish draft slot
+            pl_slot_rec = _make_recipe(
+                "pl_slot",
+                title_prefix="Płomyki z szynką parmeńską",
+                ingredients=[{"name": "mąki pszennej", "description": "170 g"}],
+            )
+            st.put_cached_detail(pl_slot_rec)
+            draft = planner.generate_week_plan(
+                recipe_pool=st.recipe_pool,
+                taste_profile=st.taste_profile,
+                pantry_config=st.pantry_config,
+                cooking_history=[],
+                target_week_start=date(2026, 12, 14),
+            )
+            draft["slots"][0]["recipe"] = planner._slot_recipe_summary(pl_slot_rec)
+            st.set_week_draft(draft, select=True)
+
+            # Cookidoo returns raw untranslated fav_tr + 1 brand new Polish favorite fav_new
+            async def fake_sync_pool(*, existing_pool=None, force_refresh_details=False):
+                return {
+                    "r_fav_tr": _make_recipe(
+                        "fav_tr",
+                        is_fav=True,
+                        title_prefix="Chleb twarogowy",
+                        ingredients=[{"name": "twarogu", "description": "200 g"}],
+                    ),
+                    "r_fav_new": _make_recipe(
+                        "fav_new",
+                        is_fav=True,
+                        title_prefix="Żurek staropolski",
+                        ingredients=[{"name": "zakwasu żytniego", "description": "500 ml"}],
+                    ),
+                }
+
+            fake_client = types.SimpleNamespace(
+                cookidoo=object(),
+                session=object(),
+                async_ensure_logged_in=lambda: asyncio.sleep(0),
+                async_sync_recipe_pool=fake_sync_pool,
+            )
+
+            llm_configured = llm_helper.LocalLlmHelper(
+                hass, base_url="http://localhost:11434/v1", api_key="", model="qwen3"
+            )
+            translate_started = asyncio.Event()
+            release_translate = asyncio.Event()
+
+            async def slow_translate_batch(recipes, concurrency=1):
+                translate_started.set()
+                await release_translate.wait()
+                return [{**r, "title": f"DE: {r['title']}", "translated_to": "de"} for r in recipes]
+
+            async def noop_normalize(*a, **kw):
+                return {}
+
+            llm_configured.async_translate_recipes_batch = slow_translate_batch  # type: ignore[method-assign]
+            llm_configured.async_normalize_ingredients = noop_normalize  # type: ignore[method-assign]
+
+            coord = coordinator_mod.CookidooMealplannerCoordinator(
+                hass, entry, st, fake_client, llm_configured
+            )
+
+            # _async_update_data must finish immediately (< 1s) WITHOUT waiting on slow_translate_batch
+            summary = await asyncio.wait_for(coord._async_update_data(), timeout=1.0)
+            self.assertIn("status", summary)
+            # Preserved existing German translation in memory even when Cookidoo returned raw title
+            self.assertEqual(st.favorites_pool["r_fav_tr"]["translated_to"], "de")
+            self.assertEqual(st.favorites_pool["r_fav_tr"]["title"], "Quarkbrot fav_tr")
+            # Background task was scheduled via config_entry.async_create_background_task
+            self.assertEqual(len(bg_tasks), 1)
+            self.assertIn("r_fav_new", coord._pending_translate_ids)
+
+            # Let background translation run and finish cleanly
+            await asyncio.wait_for(translate_started.wait(), timeout=1.0)
+            release_translate.set()
+            await asyncio.wait_for(bg_tasks[0], timeout=2.0)
+
+            self.assertEqual(st.favorites_pool["r_fav_new"]["translated_to"], "de")
+            self.assertEqual(st.current_week_draft["slots"][0]["recipe"]["translated_to"], "de")
+
+            # Also ensure slow/failing Cookidoo sync when cached pool exists times out cleanly without raising UpdateFailed
+            async def hanging_sync_pool(*, existing_pool=None, force_refresh_details=False):
+                raise TimeoutError("Cookidoo slow")
+
+            fake_client.async_sync_recipe_pool = hanging_sync_pool
+            st.last_synced = "2026-12-01T00:00:00+00:00"
+            summary2 = await coord._async_update_data()
+            self.assertGreater(summary2["recipe_pool_size"], 0)
+
+            await coord.async_shutdown()
+            for t in hass.tasks:
+                if not t.done():
+                    t.cancel()
+                    try:
+                        await t
+                    except BaseException:
+                        pass
+
+        asyncio.run(_run())
+
+
 if __name__ == "__main__":
     unittest.main()
