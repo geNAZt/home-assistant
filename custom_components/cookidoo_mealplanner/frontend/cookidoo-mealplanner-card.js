@@ -1,7 +1,7 @@
 /**
  * Cookidoo Mealplanner - HelloFresh-style Weekly Meal Planner Card
  * Zero-build Vanilla ES Module Web Component for Home Assistant
- * Version: 1.1.1
+ * Version: 1.1.2
  */
 
 const WEEKDAY_PILLS = [
@@ -2088,7 +2088,10 @@ class CookidooMealplannerCard extends HTMLElement {
         <div class="modal-backdrop" data-action="close-modals">
           <div class="modal" data-stop-prop="1">
             <div class="modal-header">
-              <h3>${esc(recipe.title)}</h3>
+              <div>
+                <h3>${esc(recipe.title)}</h3>
+                ${recipe.original_title && recipe.original_title !== recipe.title ? `<div class="pool-meta" style="margin-top:2px;">🌐 Übersetzt (Original: ${esc(recipe.original_title)})</div>` : ""}
+              </div>
               <button class="btn btn-sm" data-action="close-modals">✕</button>
             </div>
             <div class="modal-body">

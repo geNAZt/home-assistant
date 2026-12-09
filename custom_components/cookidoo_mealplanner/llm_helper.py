@@ -14,6 +14,82 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 _LOGGER = logging.getLogger(__name__)
 
+# Characters unique to Polish, Czech/Slovak, Turkish, etc. that never appear in German recipes
+_DEFINITE_NON_GERMAN_CHARS_RE = re.compile(r"[ąćęłńśźżĄĆĘŁŃŚŹŻşŞğĞıİřŘěĚčČžŽ]")
+# Characters occasionally seen in Spanish/Polish loanwords
+_SECONDARY_NON_GERMAN_CHARS_RE = re.compile(r"[óÓñÑ]")
+
+# Foreign culinary stopwords / units across Polish, Spanish, English, Italian, French
+_FOREIGN_CULINARY_RE = re.compile(
+    r"(?<![a-zäöüß])("
+    # Polish
+    r"wody|soli|cukru|mąki|maki|oleju|oliwy|masła|masla|sera|jajka|jajek|cebuli|"
+    r"czosnku|pieczarek|pomidorów|śmietany|drożdży|szynki|rukoli|łyżki|łyżeczki|"
+    r"lyzki|lyzeczki|szczypta|szczypty|ząbek|ząbki|pęczek|peczek|plastrów|szklanki|"
+    r"ziaren|pieprzu|szczypiorku|mielonego|świeżego|pszennej|żółtego|parmeńskiej|"
+    # Spanish
+    r"cebolla|azúcar|azucar|harina|huevo|huevos|aceite|levadura|pimiento|ajo|"
+    r"leche|agua|mantequilla|queso|tomate|pollo|cucharadita|cucharada|pellizco|"
+    r"diente|dientes|pizca|fuerza|fresca|perejil|"
+    # English
+    r"with|chicken|garlic|onion|onions|flour|butter|sugar|olive oil|water|"
+    r"salt|pepper|tbsp|tsp|cloves|chopped|sliced|diced|breast|"
+    # Italian / French
+    r"olio|aglio|cipolla|farina|zucchero|uova|latte|burro|prezzemolo|"
+    r"cucchiaio|cucchiaino|beurre|sucre|oignon|huile|farine|oeuf|oeufs|"
+    r"cuillère|pincée"
+    r")(?![a-zäöüß])",
+    flags=re.IGNORECASE,
+)
+
+# Spanish Cookidoo ingredients typically start with "de " ("de cebolla", "de azúcar")
+_SPANISH_DE_PREFIX_RE = re.compile(r"^\s*de\s+[a-záéíóúñ]", flags=re.IGNORECASE)
+
+
+def recipe_needs_translation(recipe: dict[str, Any]) -> bool:
+    """Return True if a recipe title or ingredients appear non-German."""
+    if not isinstance(recipe, dict):
+        return False
+    if recipe.get("translated_to") == "de":
+        return False
+
+    title = str(recipe.get("title") or "").strip()
+    ingredients = recipe.get("ingredients") or []
+    if not title and not ingredients:
+        return False
+
+    parts: list[str] = [title] if title else []
+    spanish_de_hits = 0
+    for ing in ingredients:
+        if isinstance(ing, dict):
+            name = str(ing.get("name") or "").strip()
+            desc = str(ing.get("description") or "").strip()
+            prep = str(ing.get("preparation") or "").strip()
+            if name:
+                parts.append(name)
+                if _SPANISH_DE_PREFIX_RE.match(name):
+                    spanish_de_hits += 1
+            if desc:
+                parts.append(desc)
+            if prep:
+                parts.append(prep)
+        else:
+            text = str(ing).strip()
+            if text:
+                parts.append(text)
+
+    combined = " ".join(parts)
+    if not combined:
+        return False
+
+    if _DEFINITE_NON_GERMAN_CHARS_RE.search(combined):
+        return True
+
+    signal_count = spanish_de_hits
+    signal_count += len(_FOREIGN_CULINARY_RE.findall(combined))
+    signal_count += len(_SECONDARY_NON_GERMAN_CHARS_RE.findall(combined))
+    return signal_count >= 2
+
 
 def _normalize_completions_url(base_url: str) -> str:
     """Normalize user-entered base URL into a Chat Completions endpoint."""
@@ -139,6 +215,169 @@ class LocalLlmHelper:
         if result and result.get("ok") is True:
             return True, None
         return False, "cannot_connect_llm"
+
+    async def async_translate_recipe_to_german(
+        self, recipe: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Translate a non-German recipe (title, categories, ingredients) into clean German."""
+        if not self.is_configured or not recipe_needs_translation(recipe):
+            return recipe
+
+        orig_title = str(recipe.get("title") or "")
+        orig_cats = [str(c) for c in (recipe.get("categories") or []) if c]
+        raw_ings = recipe.get("ingredients") or []
+        compact_ings: list[dict[str, Any]] = []
+        for idx, ing in enumerate(raw_ings):
+            if isinstance(ing, dict):
+                compact_ings.append(
+                    {
+                        "idx": idx,
+                        "name": str(ing.get("name") or ""),
+                        "description": str(ing.get("description") or ""),
+                        "preparation": str(ing.get("preparation") or ""),
+                    }
+                )
+            else:
+                compact_ings.append(
+                    {
+                        "idx": idx,
+                        "name": str(ing),
+                        "description": "",
+                        "preparation": "",
+                    }
+                )
+
+        system_prompt = (
+            "Du bist ein präziser kulinarischer Übersetzer für Cookidoo-Rezepte und "
+            "deutsche Flaschenpost-Einkaufslisten. Übersetze `title`, `categories` und "
+            "alle `ingredients` vollständig ins Deutsche.\n"
+            "WICHTIGE REGELN FÜR ZUTATEN:\n"
+            "1. `name`: Gib den sauberen deutschen Zutatennamen im Nominativ zurück "
+            "(z. B. polnisch 'mąki pszennej' -> 'Weizenmehl', 'wody' -> 'Wasser', "
+            "'soli' -> 'Salz', 'cebuli' -> 'Zwiebeln', 'sera żółtego' -> 'Gouda', "
+            "'szynki parmeńskiej' -> 'Parmaschinken', 'pieprzu czarnego, mielonego' -> "
+            "'Schwarzer Pfeffer', 'szczypiorku, świeżego' -> 'Schnittlauch'; spanisch "
+            "'de cebolla' -> 'Zwiebeln', 'de azúcar' -> 'Zucker', 'de harina de fuerza' -> "
+            "'Weizenmehl Type 550'). Entferne Präpositionen wie 'de ' und Genitiv-Endungen vollständig!\n"
+            "2. `description`: Behalte alle Zahlen und Mengenangaben exakt bei, übersetze aber "
+            "fremdsprachige Einheiten und kurze Mengenzusätze ins Deutsche (z. B. "
+            "'0.5 łyżeczki' -> '0.5 TL', '2 łyżki' -> '2 EL', '2 szczypty' -> '2 Prisen', "
+            "'8 - 10 plastrów' -> '8 - 10 Scheiben', '1 cucharadita' -> '1 TL', "
+            "'1 cucharada' -> '1 EL').\n"
+            "3. `preparation`: Übersetze Zubereitungshinweise ins Deutsche (oder lasse '' leer).\n"
+            "4. Gib genau dieselbe Anzahl Zutaten mit passendem `idx` zurück.\n"
+            "Antworte AUSSCHLIESSLICH mit gültigem JSON im Format:\n"
+            '{"title": "...", "categories": ["..."], "ingredients": [{"idx": 0, "name": "...", "description": "...", "preparation": "..."}]}'
+        )
+        payload = {
+            "title": orig_title,
+            "categories": orig_cats,
+            "ingredients": compact_ings,
+        }
+
+        res = await self._chat_json(system_prompt, payload, timeout_seconds=30.0)
+        if not res:
+            return recipe
+
+        new_title = str(res.get("title") or "").strip() or orig_title
+        raw_cats = res.get("categories")
+        new_cats = (
+            [str(c).strip() for c in raw_cats if str(c).strip()]
+            if isinstance(raw_cats, list)
+            else orig_cats
+        )
+        if not new_cats:
+            new_cats = orig_cats
+
+        translated_by_idx: dict[int, dict[str, str]] = {}
+        res_ings = res.get("ingredients")
+        if isinstance(res_ings, list):
+            for pos, item in enumerate(res_ings):
+                if not isinstance(item, dict):
+                    continue
+                raw_idx = item.get("idx")
+                try:
+                    idx_val = int(raw_idx) if raw_idx is not None else pos
+                except (TypeError, ValueError):
+                    idx_val = pos
+                t_name = str(item.get("name") or "").strip()
+                t_desc = str(item.get("description") or "").strip()
+                t_prep = str(item.get("preparation") or "").strip()
+                if t_name:
+                    translated_by_idx[idx_val] = {
+                        "name": t_name,
+                        "description": t_desc,
+                        "preparation": t_prep,
+                    }
+
+        updated_ings: list[dict[str, str]] = []
+        for idx, orig in enumerate(compact_ings):
+            tr = translated_by_idx.get(idx)
+            if tr:
+                updated_ings.append(
+                    {
+                        "name": tr["name"],
+                        "description": tr["description"] or orig["description"],
+                        "preparation": tr["preparation"],
+                    }
+                )
+            else:
+                updated_ings.append(
+                    {
+                        "name": orig["name"],
+                        "description": orig["description"],
+                        "preparation": orig["preparation"],
+                    }
+                )
+
+        if compact_ings and not translated_by_idx:
+            return recipe
+
+        updated = dict(recipe)
+        updated["title"] = new_title
+        updated["categories"] = new_cats
+        updated["ingredients"] = updated_ings
+        updated["translated_to"] = "de"
+        if orig_title:
+            updated["original_title"] = orig_title
+        return updated
+
+    async def async_translate_recipes_batch(
+        self,
+        recipes: list[dict[str, Any]],
+        *,
+        concurrency: int = 3,
+    ) -> list[dict[str, Any]]:
+        """Translate all non-German recipes in a list concurrently."""
+        if not recipes or not self.is_configured:
+            return recipes
+
+        indices_to_translate = [
+            idx for idx, rec in enumerate(recipes) if recipe_needs_translation(rec)
+        ]
+        if not indices_to_translate:
+            return recipes
+
+        sem = asyncio.Semaphore(max(1, concurrency))
+        out = list(recipes)
+
+        async def _translate_idx(idx: int) -> tuple[int, dict[str, Any]]:
+            async with sem:
+                try:
+                    translated = await self.async_translate_recipe_to_german(out[idx])
+                    return idx, translated
+                except Exception as err:
+                    _LOGGER.debug(
+                        "Recipe translation skipped for %s: %s",
+                        out[idx].get("recipe_id"),
+                        err,
+                    )
+                    return idx, out[idx]
+
+        results = await asyncio.gather(*(_translate_idx(i) for i in indices_to_translate))
+        for idx, translated in results:
+            out[idx] = translated
+        return out
 
     async def async_expand_search_queries(
         self,

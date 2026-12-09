@@ -52,10 +52,11 @@ from .cookidoo_client import (
     CookidooMealplannerConnectionError,
     async_create_cookidoo_client,
 )
-from .llm_helper import LocalLlmHelper
+from .llm_helper import LocalLlmHelper, recipe_needs_translation
 from .normalizer import format_amount_display, format_flaschenpost_item
 from .planner import (
     _recipe_contains_disliked,
+    _slot_recipe_summary,
     compute_target_week_start,
     filter_candidates,
     format_week_label,
@@ -268,6 +269,119 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     terms.add(str(item["product"]).lower())
         return terms
 
+    async def _async_translate_recipes_if_needed(
+        self,
+        recipes: list[dict[str, Any]],
+        *,
+        check_cache: bool = True,
+    ) -> dict[str, dict[str, Any]]:
+        """Translate non-German recipes via LLM and persist translations to caches."""
+        if not recipes or not self.llm.is_configured:
+            return {}
+
+        translated_map: dict[str, dict[str, Any]] = {}
+        to_translate: dict[str, dict[str, Any]] = {}
+
+        for rec in recipes:
+            rid = str(rec.get("recipe_id") or "").strip()
+            if not rid or not recipe_needs_translation(rec):
+                continue
+            if check_cache:
+                cached = self.store.recipe_detail_cache.get(rid) or self.store.favorites_pool.get(rid)
+                if cached and cached.get("translated_to") == "de" and cached.get("ingredients"):
+                    merged = dict(cached)
+                    if rec.get("is_favorite") or rec.get("collections"):
+                        merged["is_favorite"] = True
+                        merged["collections"] = list(
+                            dict.fromkeys(
+                                [*(cached.get("collections") or []), *(rec.get("collections") or [])]
+                            )
+                        )
+                    translated_map[rid] = merged
+                    continue
+            if rid not in to_translate:
+                to_translate[rid] = rec
+
+        cache_dirty = False
+        data_dirty = False
+
+        if to_translate:
+            batch_in = list(to_translate.values())
+            batch_out = await self.llm.async_translate_recipes_batch(
+                batch_in, concurrency=3
+            )
+            for tr in batch_out:
+                rid = str(tr.get("recipe_id") or "").strip()
+                if not rid or tr.get("translated_to") != "de":
+                    continue
+                translated_map[rid] = tr
+                self.store.put_cached_detail(tr)
+                cache_dirty = True
+                if rid in self.store.favorites_pool:
+                    fav_copy = dict(tr)
+                    fav_copy["is_favorite"] = True
+                    fav_copy["collections"] = list(
+                        dict.fromkeys(
+                            [
+                                *(self.store.favorites_pool[rid].get("collections") or []),
+                                *(tr.get("collections") or []),
+                            ]
+                        )
+                    )
+                    self.store.favorites_pool[rid] = fav_copy
+                    data_dirty = True
+
+        if cache_dirty:
+            await self.store.async_save_detail_cache()
+        if data_dirty:
+            await self.store.async_save_data()
+
+        return translated_map
+
+    async def _async_translate_draft_slots_if_needed(
+        self, draft: dict[str, Any], *, refresh_and_save: bool = True
+    ) -> bool:
+        """Translate any non-German recipes currently placed in draft slots."""
+        if not draft or not self.llm.is_configured:
+            return False
+
+        needing: list[dict[str, Any]] = []
+        for slot in draft.get("slots") or []:
+            rec = slot.get("recipe")
+            if rec and recipe_needs_translation(rec):
+                needing.append(rec)
+        if not needing:
+            return False
+
+        translated_map = await self._async_translate_recipes_if_needed(needing)
+        if not translated_map:
+            return False
+
+        changed = False
+        for slot in draft.get("slots") or []:
+            rec = slot.get("recipe")
+            if not rec:
+                continue
+            rid = str(rec.get("recipe_id") or "")
+            tr = translated_map.get(rid)
+            if tr and tr.get("translated_to") == "de":
+                slot["recipe"] = _slot_recipe_summary(tr)
+                changed = True
+
+        if changed and refresh_and_save:
+            refresh_draft_metadata(
+                draft,
+                self.store.recipe_pool,
+                self.store.taste_profile,
+                self.store.pantry_config,
+                self.store.cooking_history,
+                ingredient_cache=self.store.ingredient_cache,
+                out_of_stock_terms=self._out_of_stock_terms(),
+            )
+            await self._async_enrich_uncached_ingredients_with_llm(draft)
+            await self.store.async_save_data()
+        return changed
+
     async def _async_update_data(self) -> dict[str, Any]:
         """Periodic daily refresh of Cookidoo favorites & initial draft bootstrap."""
         should_sync = True
@@ -295,6 +409,16 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     err,
                 )
 
+        if self.store.current_week_draft is not None and self.llm.is_configured:
+            try:
+                changed = await self._async_translate_draft_slots_if_needed(
+                    self.store.current_week_draft
+                )
+                if changed:
+                    self._schedule_stock_check()
+            except Exception as err:
+                _LOGGER.debug("Draft translation check skipped: %s", err)
+
         if self.store.current_week_draft is None:
             try:
                 await self.async_generate_week(notify=False)
@@ -316,12 +440,34 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     existing_pool=self.store.favorites_pool,
                     force_refresh_details=force,
                 )
+                if self.llm.is_configured and synced_favs:
+                    translated_map = await self._async_translate_recipes_if_needed(
+                        list(synced_favs.values()), check_cache=not force
+                    )
+                    for rid, tr in translated_map.items():
+                        if rid in synced_favs:
+                            merged = dict(tr)
+                            merged["is_favorite"] = True
+                            merged["collections"] = list(
+                                dict.fromkeys(
+                                    [
+                                        *(synced_favs[rid].get("collections") or []),
+                                        *(tr.get("collections") or []),
+                                    ]
+                                )
+                            )
+                            synced_favs[rid] = merged
+
                 self.store.favorites_pool = synced_favs
                 for rec in synced_favs.values():
                     if rec.get("ingredients"):
                         self.store.put_cached_detail(rec)
                 self.store.last_synced = dt_util.utcnow().isoformat()
                 if self.store.current_week_draft:
+                    if self.llm.is_configured:
+                        await self._async_translate_draft_slots_if_needed(
+                            self.store.current_week_draft, refresh_and_save=False
+                        )
                     refresh_draft_metadata(
                         self.store.current_week_draft,
                         self.store.recipe_pool,
@@ -577,6 +723,14 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 if rid not in candidate_pool:
                     candidate_pool[rid] = dict(cached)
 
+        if self.llm.is_configured and candidate_pool:
+            translated_map = await self._async_translate_recipes_if_needed(
+                list(candidate_pool.values())
+            )
+            for rid, tr in translated_map.items():
+                if rid in candidate_pool:
+                    candidate_pool[rid] = tr
+
         return candidate_pool
 
     def _schedule_reserve_replenishment(self) -> None:
@@ -637,6 +791,10 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 existing = (
                     None if ignore_existing_locks else self.store.current_week_draft
                 )
+                if existing and self.llm.is_configured:
+                    await self._async_translate_draft_slots_if_needed(
+                        existing, refresh_and_save=False
+                    )
                 week_start = target_week_start or (
                     date.fromisoformat(existing["week_start"])
                     if existing and existing.get("week_start")
@@ -704,6 +862,20 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     llm_synergy_notes=llm_notes,
                     out_of_stock_terms=out_of_stock,
                 )
+                if self.llm.is_configured:
+                    await self._async_translate_draft_slots_if_needed(
+                        draft, refresh_and_save=False
+                    )
+                    refresh_draft_metadata(
+                        draft,
+                        self.store.recipe_pool,
+                        self.store.taste_profile,
+                        self.store.pantry_config,
+                        self.store.cooking_history,
+                        ingredient_cache=self.store.ingredient_cache,
+                        llm_synergy_notes=llm_notes,
+                        out_of_stock_terms=out_of_stock,
+                    )
                 await self._async_enrich_uncached_ingredients_with_llm(draft)
                 self.store.current_week_draft = draft
                 await self.store.async_save_data()
@@ -733,11 +905,13 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             if not cached or not cached.get("ingredients"):
                 hint = self._recent_search_hits.get(recipe_id)
                 is_fav = recipe_id in self.store.favorites_pool
-                fetched = await self.cookidoo_client.async_get_recipe_details(
+                cached = await self.cookidoo_client.async_get_recipe_details(
                     recipe_id, catalog_hint=hint, is_favorite=is_fav
                 )
-                self.store.put_cached_detail(fetched)
+                self.store.put_cached_detail(cached)
                 await self.store.async_save_detail_cache()
+            if cached and self.llm.is_configured and recipe_needs_translation(cached):
+                await self._async_translate_recipes_if_needed([cached])
 
         pool = self.store.recipe_pool
         swap_slot_recipe(
@@ -752,6 +926,8 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             recipe_id=recipe_id,
             out_of_stock_terms=self._out_of_stock_terms(),
         )
+        if self.llm.is_configured:
+            await self._async_translate_draft_slots_if_needed(draft)
         await self.store.async_save_data()
         self._schedule_stock_check()
 
@@ -892,6 +1068,14 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 "is_loved": rid in loved_ids,
                 "is_favorite": rid in favorites_ids or rid in loved_ids,
             }
+            cached = (
+                self.store.recipe_detail_cache.get(rid)
+                or self.store.favorites_pool.get(rid)
+            )
+            if cached and cached.get("translated_to") == "de" and cached.get("title"):
+                enriched["title"] = cached["title"]
+                if cached.get("original_title"):
+                    enriched["original_title"] = cached["original_title"]
             self._recent_search_hits[rid] = enriched
             hits_out.append(enriched)
 
@@ -998,6 +1182,8 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 mode="smart",
                 out_of_stock_terms=self._out_of_stock_terms(),
             )
+            if self.llm.is_configured:
+                await self._async_translate_draft_slots_if_needed(draft)
             await self.store.async_save_data()
             self._schedule_stock_check()
             self.async_set_updated_data(self.build_status_summary())
@@ -1067,6 +1253,8 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     )
                     swapped_any = True
             if swapped_any:
+                if self.llm.is_configured:
+                    await self._async_translate_draft_slots_if_needed(draft)
                 self._schedule_stock_check()
 
         await self.store.async_save_data()

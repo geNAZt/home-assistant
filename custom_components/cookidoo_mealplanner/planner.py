@@ -359,7 +359,7 @@ def _slot_recipe_summary(recipe: dict[str, Any]) -> dict[str, Any]:
     """Return normalized recipe dict stored in a draft slot."""
     is_fav = bool(recipe.get("is_favorite") or recipe.get("collections"))
     source = str(recipe.get("source") or ("favorite" if is_fav else "catalog"))
-    return {
+    summary: dict[str, Any] = {
         "recipe_id": recipe["recipe_id"],
         "title": recipe["title"],
         "image_url": recipe.get("image_url"),
@@ -379,6 +379,11 @@ def _slot_recipe_summary(recipe: dict[str, Any]) -> dict[str, Any]:
         "discovery_badge": "Euer Favorit" if is_fav else "Neu entdeckt",
         "is_custom": bool(recipe.get("is_custom", False)),
     }
+    if recipe.get("translated_to"):
+        summary["translated_to"] = str(recipe["translated_to"])
+    if recipe.get("original_title"):
+        summary["original_title"] = str(recipe["original_title"])
+    return summary
 
 
 def compute_slot_synergy_badges(
