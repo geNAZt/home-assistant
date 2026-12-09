@@ -14,6 +14,7 @@ from .const import (
     WEEKDAY_META,
     WEEKDAYS,
 )
+from .flaschenpost_catalog import FlaschenpostCatalogIndex
 from .normalizer import (
     aggregate_week_ingredients,
     parse_ingredient_entry,
@@ -344,6 +345,9 @@ def score_recipe_for_slot(
     synergy_cache: dict[str, set[str]],
     *,
     out_of_stock_terms: set[str] | None = None,
+    flaschenpost_catalog_index: FlaschenpostCatalogIndex | None = None,
+    ingredient_cache: dict[str, dict[str, Any]] | None = None,
+    availability_cache: dict[str, tuple[list[str], int | None]] | None = None,
     jitter: float = 0.0,
 ) -> float:
     """Compute composite preference + synergy + rating + discovery + time-fit score from configurable weights."""
@@ -436,10 +440,27 @@ def score_recipe_for_slot(
         cand_fresh = extract_fresh_synergy_ingredients(recipe, taste_profile, pantry_config)
         synergy_cache[rid] = cand_fresh
 
-    if out_of_stock_terms and oos_w > 0:
-        cand_lower = {c.lower() for c in cand_fresh}
-        if cand_lower & out_of_stock_terms:
-            score -= 25.0 * (oos_w / 50.0)
+    if oos_w > 0:
+        if flaschenpost_catalog_index is not None and flaschenpost_catalog_index.is_populated:
+            cached_av = availability_cache.get(rid) if availability_cache is not None else None
+            if cached_av is None:
+                cached_av = flaschenpost_catalog_index.check_recipe_availability(
+                    recipe,
+                    taste_profile=taste_profile,
+                    pantry_config=pantry_config,
+                    ingredient_cache=ingredient_cache,
+                    out_of_stock_terms=out_of_stock_terms,
+                )
+                if availability_cache is not None:
+                    availability_cache[rid] = cached_av
+            unavail_list, _pct = cached_av
+            if unavail_list:
+                score -= min(100.0, 25.0 * len(unavail_list)) * (oos_w / 50.0)
+        elif out_of_stock_terms:
+            cand_lower = {c.lower() for c in cand_fresh}
+            overlap = cand_lower & out_of_stock_terms
+            if overlap:
+                score -= 25.0 * len(overlap) * (oos_w / 50.0)
 
     # Fresh-ingredient synergy & diversity with already selected recipes
     if selected_recipes:
@@ -597,6 +618,9 @@ def build_alternatives_queue(
     synergy_cache: dict[str, set[str]],
     *,
     out_of_stock_terms: set[str] | None = None,
+    flaschenpost_catalog_index: FlaschenpostCatalogIndex | None = None,
+    ingredient_cache: dict[str, dict[str, Any]] | None = None,
+    availability_cache: dict[str, tuple[list[str], int | None]] | None = None,
     exclude_ids: set[str] | None = None,
     boost_ids: set[str] | None = None,
     limit: int = 12,
@@ -621,6 +645,9 @@ def build_alternatives_queue(
                 recent_ids,
                 synergy_cache,
                 out_of_stock_terms=out_of_stock_terms,
+                flaschenpost_catalog_index=flaschenpost_catalog_index,
+                ingredient_cache=ingredient_cache,
+                availability_cache=availability_cache,
                 jitter=2.0,
             )
             + (40.0 if r["recipe_id"] in boost else 0.0),
@@ -700,9 +727,10 @@ def refresh_draft_metadata(
     taste_profile: dict[str, Any],
     pantry_config: dict[str, list[str]],
     cooking_history: list[dict[str, Any]],
-    ingredient_cache: dict[str, dict[str, str]] | None = None,
+    ingredient_cache: dict[str, dict[str, Any]] | None = None,
     llm_synergy_notes: dict[str, str] | None = None,
     out_of_stock_terms: set[str] | None = None,
+    flaschenpost_catalog_index: FlaschenpostCatalogIndex | None = None,
     extra_cooldown_ids: set[str] | None = None,
     force_refresh_suggestions_day: str | None = None,
     exclude_suggestion_ids: set[str] | None = None,
@@ -711,10 +739,14 @@ def refresh_draft_metadata(
     """Recompute aggregated shopping lists, synergy badges, substitutions, alternatives, and 5 suggestions/day."""
     slots = draft.get("slots") or []
     prev_checked: dict[str, bool] = {}
+    prev_items_map: dict[str, dict[str, Any]] = {}
     for bucket_name in ("to_buy", "pantry_check", "ignored"):
         for item in draft.get(bucket_name) or []:
-            if "item_key" in item and "checked" in item:
-                prev_checked[str(item["item_key"])] = bool(item["checked"])
+            if "item_key" in item:
+                ik = str(item["item_key"])
+                prev_items_map[ik] = item
+                if "checked" in item:
+                    prev_checked[ik] = bool(item["checked"])
 
     agg = aggregate_week_ingredients(
         slots,
@@ -722,6 +754,7 @@ def refresh_draft_metadata(
         pantry_config=pantry_config,
         ingredient_cache=ingredient_cache,
         previous_checked_map=prev_checked,
+        previous_items_map=prev_items_map,
     )
     synergies = compute_slot_synergy_badges(
         slots, taste_profile, pantry_config, llm_synergy_notes=llm_synergy_notes
@@ -736,11 +769,40 @@ def refresh_draft_metadata(
         if s.get("recipe") and s["recipe"].get("recipe_id")
     }
     synergy_cache: dict[str, set[str]] = {}
+    availability_cache: dict[str, tuple[list[str], int | None]] = {}
+    effective_oos = set(out_of_stock_terms or set())
+    confirmed_in_stock: set[str] = set()
+    for bucket_name in ("to_buy", "pantry_check"):
+        for it in agg.get(bucket_name) or []:
+            if it.get("stock_status") == "not_found":
+                if it.get("canonical_name"):
+                    effective_oos.add(str(it["canonical_name"]).lower())
+                if it.get("product"):
+                    effective_oos.add(str(it["product"]).lower())
+            elif it.get("stock_status") == "in_stock":
+                if it.get("canonical_name"):
+                    confirmed_in_stock.add(str(it["canonical_name"]).lower())
+
+    avail_checker = flaschenpost_catalog_index or FlaschenpostCatalogIndex()
 
     for slot in slots:
         dk = str(slot["day_key"])
         slot["synergy_badge"] = synergies.get(dk)
         slot["substitutions"] = agg["slot_substitutions"].get(dk, [])
+        if slot.get("recipe"):
+            unavail, avail_pct = avail_checker.check_recipe_availability(
+                slot["recipe"],
+                taste_profile=taste_profile,
+                pantry_config=pantry_config,
+                ingredient_cache=ingredient_cache,
+                out_of_stock_terms=effective_oos,
+            )
+            unavail = [u for u in unavail if u.lower() not in confirmed_in_stock]
+            slot["unavailable_ingredients"] = unavail
+            slot["available_ingredients_pct"] = avail_pct
+        else:
+            slot["unavailable_ingredients"] = []
+            slot["available_ingredients_pct"] = None
         other_recipes = [
             s["recipe"]
             for s in slots
@@ -759,7 +821,10 @@ def refresh_draft_metadata(
             taste_profile,
             pantry_config,
             synergy_cache,
-            out_of_stock_terms=out_of_stock_terms,
+            out_of_stock_terms=effective_oos,
+            flaschenpost_catalog_index=flaschenpost_catalog_index,
+            ingredient_cache=ingredient_cache,
+            availability_cache=availability_cache,
             exclude_ids=exclude_suggestion_ids if is_force_day else None,
             boost_ids=boost_recipe_ids if is_force_day else None,
         )
@@ -787,11 +852,12 @@ def generate_week_plan(
     pantry_config: dict[str, list[str]],
     cooking_history: list[dict[str, Any]],
     existing_draft: dict[str, Any] | None = None,
-    ingredient_cache: dict[str, dict[str, str]] | None = None,
+    ingredient_cache: dict[str, dict[str, Any]] | None = None,
     target_week_start: date | None = None,
     llm_selected_ids: list[str] | None = None,
     llm_synergy_notes: dict[str, str] | None = None,
     out_of_stock_terms: set[str] | None = None,
+    flaschenpost_catalog_index: FlaschenpostCatalogIndex | None = None,
     extra_cooldown_ids: set[str] | None = None,
     boost_recipe_ids: set[str] | None = None,
 ) -> dict[str, Any]:
@@ -821,6 +887,7 @@ def generate_week_plan(
     selected_recipes: list[dict[str, Any]] = []
     used_ids: set[str] = set()
     synergy_cache: dict[str, set[str]] = {}
+    availability_cache: dict[str, tuple[list[str], int | None]] = {}
 
     # Pass 1: Keep locked slots first so unlocked slots synergize with them
     locked_map: dict[str, dict[str, Any]] = {}
@@ -919,6 +986,9 @@ def generate_week_plan(
                             effective_recent,
                             synergy_cache,
                             out_of_stock_terms=out_of_stock_terms,
+                            flaschenpost_catalog_index=flaschenpost_catalog_index,
+                            ingredient_cache=ingredient_cache,
+                            availability_cache=availability_cache,
                             jitter=4.0,
                         ),
                         r,
@@ -977,6 +1047,7 @@ def generate_week_plan(
         ingredient_cache=ingredient_cache,
         llm_synergy_notes=llm_synergy_notes,
         out_of_stock_terms=out_of_stock_terms,
+        flaschenpost_catalog_index=flaschenpost_catalog_index,
         extra_cooldown_ids=extra_cooldown_ids,
     )
 
@@ -989,11 +1060,12 @@ def swap_slot_recipe(
     taste_profile: dict[str, Any],
     pantry_config: dict[str, list[str]],
     cooking_history: list[dict[str, Any]],
-    ingredient_cache: dict[str, dict[str, str]] | None = None,
+    ingredient_cache: dict[str, dict[str, Any]] | None = None,
     mode: str = "smart",
     recipe_id: str | None = None,
     keep_suggestions: bool = True,
     out_of_stock_terms: set[str] | None = None,
+    flaschenpost_catalog_index: FlaschenpostCatalogIndex | None = None,
     extra_cooldown_ids: set[str] | None = None,
     boost_recipe_ids: set[str] | None = None,
 ) -> dict[str, Any]:
@@ -1040,6 +1112,7 @@ def swap_slot_recipe(
                     s["recipe"] for s in slots if s.get("recipe") and s["day_key"] != day_key
                 ]
                 synergy_cache: dict[str, set[str]] = {}
+                availability_cache_sw: dict[str, tuple[list[str], int | None]] = {}
                 fresh_pool.sort(
                     key=lambda r: score_recipe_for_slot(
                         r,
@@ -1050,6 +1123,9 @@ def swap_slot_recipe(
                         set(extra_cooldown_ids or set()),
                         synergy_cache,
                         out_of_stock_terms=out_of_stock_terms,
+                        flaschenpost_catalog_index=flaschenpost_catalog_index,
+                        ingredient_cache=ingredient_cache,
+                        availability_cache=availability_cache_sw,
                         jitter=3.0,
                     ),
                     reverse=True,
@@ -1110,6 +1186,8 @@ def swap_slot_recipe(
                             effective_recent,
                             synergy_cache,
                             out_of_stock_terms=out_of_stock_terms,
+                            flaschenpost_catalog_index=flaschenpost_catalog_index,
+                            ingredient_cache=ingredient_cache,
                             jitter=3.0,
                         ),
                         r,
@@ -1131,6 +1209,7 @@ def swap_slot_recipe(
         cooking_history,
         ingredient_cache=ingredient_cache,
         out_of_stock_terms=out_of_stock_terms,
+        flaschenpost_catalog_index=flaschenpost_catalog_index,
         extra_cooldown_ids=extra_cooldown_ids,
         force_refresh_suggestions_day=force_refresh_day,
         exclude_suggestion_ids=existing_suggestion_ids if force_refresh_day else None,

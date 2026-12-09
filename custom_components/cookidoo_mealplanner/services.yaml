@@ -76,3 +76,18 @@ discover_catalog_batch:
       selector:
         config_entry:
           integration: cookidoo_mealplanner
+
+sync_flaschenpost_catalog:
+  name: Flaschenpost-Katalog synchronisieren
+  description: Lädt das lokale Flaschenpost-Lagersortiment für exakte SKU-Planung und Verfügbarkeitsprüfung in den Cache.
+  fields:
+    force:
+      name: Synchronisation erzwingen
+      default: true
+      selector:
+        boolean:
+    config_entry_id:
+      name: Integrationseintrag
+      selector:
+        config_entry:
+          integration: cookidoo_mealplanner

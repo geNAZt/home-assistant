@@ -22,6 +22,7 @@ from .const import (
     SERVICE_COMMIT_WEEK,
     SERVICE_DISCOVER_CATALOG_BATCH,
     SERVICE_GENERATE_WEEK,
+    SERVICE_SYNC_FLASCHENPOST_CATALOG,
     SERVICE_SYNC_RECIPES,
 )
 from .coordinator import CookidooMealplannerCoordinator
@@ -177,6 +178,13 @@ def _async_register_services(hass: HomeAssistant) -> None:
             "crawl_state": res.get("crawl_state") or {},
         }
 
+    async def handle_sync_flaschenpost_catalog(call: ServiceCall) -> ServiceResponse:
+        coord = _resolve_coordinator(hass, call.data.get("config_entry_id"))
+        return await coord.async_sync_flaschenpost_catalog(
+            force=bool(call.data.get("force", True)),
+            notify=True,
+        )
+
     hass.services.async_register(
         DOMAIN,
         SERVICE_GENERATE_WEEK,
@@ -232,6 +240,19 @@ def _async_register_services(hass: HomeAssistant) -> None:
         supports_response=SupportsResponse.OPTIONAL,
     )
 
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_SYNC_FLASCHENPOST_CATALOG,
+        handle_sync_flaschenpost_catalog,
+        schema=vol.Schema(
+            {
+                vol.Optional("config_entry_id"): cv.string,
+                vol.Optional("force", default=True): cv.boolean,
+            }
+        ),
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+
 
 async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
     """Set up static frontend assets during HA startup."""
@@ -278,6 +299,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 SERVICE_COMMIT_WEEK,
                 SERVICE_SYNC_RECIPES,
                 SERVICE_DISCOVER_CATALOG_BATCH,
+                SERVICE_SYNC_FLASCHENPOST_CATALOG,
             ):
                 hass.services.async_remove(DOMAIN, svc)
     return unload_ok

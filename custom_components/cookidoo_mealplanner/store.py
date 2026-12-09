@@ -17,6 +17,7 @@ from .const import (
     RECIPE_DETAIL_CACHE_MAX_SIZE,
     STORAGE_KEY_DATA,
     STORAGE_KEY_DETAIL_CACHE,
+    STORAGE_KEY_FLASCHENPOST_CATALOG,
     STORAGE_KEY_INGREDIENT_CACHE,
     STORAGE_VERSION,
 )
@@ -44,6 +45,17 @@ def _default_crawl_state() -> dict[str, Any]:
     }
 
 
+def _default_flaschenpost_catalog() -> dict[str, Any]:
+    """Return initial Flaschenpost warehouse catalog cache schema."""
+    return {
+        "warehouse_id": None,
+        "synced_at": None,
+        "categories": [],
+        "subcategories_synced": 0,
+        "products": {},
+    }
+
+
 def _default_data() -> dict[str, Any]:
     """Return initial store schema."""
     return {
@@ -61,22 +73,26 @@ def _default_data() -> dict[str, Any]:
 
 
 class CookidooMealplannerStore:
-    """Manages HA .storage persistence for favorites, detail LRU cache, profile, crawler, multi-week drafts, and ingredients."""
+    """Manages HA .storage persistence for favorites, detail LRU cache, profile, crawler, Flaschenpost catalog, multi-week drafts, and ingredients."""
 
     def __init__(self, hass: HomeAssistant, entry_id: str) -> None:
         """Initialize stores scoped cleanly for Home Assistant."""
         self._data_store: Store[dict[str, Any]] = Store(
             hass, STORAGE_VERSION, f"{STORAGE_KEY_DATA}.{entry_id}"
         )
-        self._cache_store: Store[dict[str, dict[str, str]]] = Store(
+        self._cache_store: Store[dict[str, dict[str, Any]]] = Store(
             hass, STORAGE_VERSION, STORAGE_KEY_INGREDIENT_CACHE
         )
         self._detail_cache_store: Store[dict[str, Any]] = Store(
             hass, STORAGE_VERSION, STORAGE_KEY_DETAIL_CACHE
         )
+        self._fp_catalog_store: Store[dict[str, Any]] = Store(
+            hass, STORAGE_VERSION, STORAGE_KEY_FLASCHENPOST_CATALOG
+        )
         self.data: dict[str, Any] = _default_data()
-        self.ingredient_cache: dict[str, dict[str, str]] = {}
+        self.ingredient_cache: dict[str, dict[str, Any]] = {}
         self.recipe_detail_cache: OrderedDict[str, dict[str, Any]] = OrderedDict()
+        self.flaschenpost_catalog: dict[str, Any] = _default_flaschenpost_catalog()
 
     async def async_load(self) -> None:
         """Load persisted data from .storage."""
@@ -148,6 +164,16 @@ class CookidooMealplannerStore:
                     if isinstance(val, dict):
                         self.recipe_detail_cache[rid] = dict(val)
 
+        loaded_fp_cat = await self._fp_catalog_store.async_load()
+        if isinstance(loaded_fp_cat, dict):
+            cat_merged = _default_flaschenpost_catalog()
+            for key in ("warehouse_id", "synced_at", "categories", "subcategories_synced", "products"):
+                if key in loaded_fp_cat and loaded_fp_cat[key] is not None:
+                    cat_merged[key] = loaded_fp_cat[key]
+            if not isinstance(cat_merged.get("products"), dict):
+                cat_merged["products"] = {}
+            self.flaschenpost_catalog = cat_merged
+
     async def async_save_data(self) -> None:
         """Persist main mealplanner store."""
         self.prune_old_drafts()
@@ -165,6 +191,10 @@ class CookidooMealplannerStore:
             "items": dict(self.recipe_detail_cache),
         }
         await self._detail_cache_store.async_save(payload)
+
+    async def async_save_flaschenpost_catalog(self) -> None:
+        """Persist synced Flaschenpost warehouse catalog."""
+        await self._fp_catalog_store.async_save(self.flaschenpost_catalog)
 
     def get_cached_detail(self, recipe_id: str) -> dict[str, Any] | None:
         """Return cached recipe details and mark as recently used."""

@@ -8,13 +8,14 @@ DOMAIN = "cookidoo_mealplanner"
 
 FRONTEND_URL = "/cookidoo_mealplanner"
 CARD_JS_NAME = "cookidoo-mealplanner-card.js"
-CARD_VERSION = "1.3.0"
+CARD_VERSION = "1.4.0"
 
 # Storage
 STORAGE_VERSION = 1
 STORAGE_KEY_DATA = f"{DOMAIN}.data"
 STORAGE_KEY_INGREDIENT_CACHE = f"{DOMAIN}.ingredient_cache"
 STORAGE_KEY_DETAIL_CACHE = f"{DOMAIN}.recipe_detail_cache"
+STORAGE_KEY_FLASCHENPOST_CATALOG = f"{DOMAIN}.flaschenpost_catalog"
 RECIPE_DETAIL_CACHE_MAX_SIZE = 25000
 
 # Config & Options keys
@@ -47,6 +48,7 @@ DEFAULT_MIN_RATING = 4.3
 
 # Sync intervals
 SYNC_INTERVAL = timedelta(hours=24)
+FLASCHENPOST_CATALOG_SYNC_INTERVAL = timedelta(hours=12)
 
 # Background catalog crawler defaults
 DEFAULT_CRAWLER_CONFIG: dict[str, object] = {
@@ -175,3 +177,4 @@ SERVICE_GENERATE_WEEK = "generate_week"
 SERVICE_COMMIT_WEEK = "commit_week"
 SERVICE_SYNC_RECIPES = "sync_recipes"
 SERVICE_DISCOVER_CATALOG_BATCH = "discover_catalog_batch"
+SERVICE_SYNC_FLASCHENPOST_CATALOG = "sync_flaschenpost_catalog"

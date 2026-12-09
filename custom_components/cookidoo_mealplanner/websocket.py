@@ -43,7 +43,7 @@ async def ws_get_state(
     connection: websocket_api.ActiveConnection,
     msg: dict[str, Any],
 ) -> None:
-    """Return full state: draft, profile, pantry, crawler, pool_stats, history."""
+    """Return full state: draft, profile, pantry, crawler, pool_stats, history, flaschenpost_catalog."""
     try:
         coord = _resolve_coordinator(hass, msg.get("config_entry_id"))
         connection.send_result(msg["id"], coord.get_full_ui_state())
@@ -467,6 +467,13 @@ async def ws_update_profile(
         vol.Optional("product"): str,
         vol.Optional("amount"): vol.Coerce(float),
         vol.Optional("unit"): str,
+        vol.Optional("article_id"): vol.Any(None, vol.Coerce(int)),
+        vol.Optional("stock_product_name"): vol.Any(None, str),
+        vol.Optional("price_eur"): vol.Any(None, vol.Coerce(float)),
+        vol.Optional("package_desc"): vol.Any(None, str),
+        vol.Optional("categories"): [str],
+        vol.Optional("clear_sku", default=False): bool,
+        vol.Optional("not_available"): vol.Any(None, bool),
         vol.Optional("config_entry_id"): str,
     }
 )
@@ -476,7 +483,7 @@ async def ws_update_ingredient_mapping(
     connection: websocket_api.ActiveConnection,
     msg: dict[str, Any],
 ) -> None:
-    """Toggle checked status or tweak Flaschenpost query mapping & persist to cache."""
+    """Toggle checked status, pin/clear Flaschenpost SKU, or tweak query mapping & persist to cache."""
     try:
         coord = _resolve_coordinator(hass, msg.get("config_entry_id"))
         await coord.async_update_ingredient_mapping(
@@ -487,12 +494,112 @@ async def ws_update_ingredient_mapping(
             product=msg.get("product"),
             amount=msg.get("amount"),
             unit=msg.get("unit"),
+            article_id=msg.get("article_id"),
+            stock_product_name=msg.get("stock_product_name"),
+            price_eur=msg.get("price_eur"),
+            package_desc=msg.get("package_desc"),
+            categories=msg.get("categories"),
+            clear_sku=bool(msg.get("clear_sku", False)),
+            not_available=msg.get("not_available"),
         )
         connection.send_result(msg["id"], coord.get_full_ui_state())
     except Exception as err:
         _LOGGER.exception(
             "Error in cookidoo_mealplanner/update_ingredient_mapping: %s", err
         )
+        connection.send_error(msg["id"], "error", str(err))
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "cookidoo_mealplanner/search_flaschenpost_skus",
+        vol.Optional("query", default=""): str,
+        vol.Optional("item_key"): vol.Any(None, str),
+        vol.Optional("amount"): vol.Any(None, vol.Coerce(float)),
+        vol.Optional("unit"): vol.Any(None, str),
+        vol.Optional("category"): vol.Any(None, str),
+        vol.Optional("limit", default=20): vol.Coerce(int),
+        vol.Optional("config_entry_id"): str,
+    }
+)
+@websocket_api.async_response
+async def ws_search_flaschenpost_skus(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Search synced local Flaschenpost warehouse catalog + live warehouse for exact SKU picker."""
+    try:
+        coord = _resolve_coordinator(hass, msg.get("config_entry_id"))
+        res = await coord.async_search_flaschenpost_skus(
+            query=str(msg.get("query") or ""),
+            item_key=msg.get("item_key"),
+            amount=msg.get("amount"),
+            unit=msg.get("unit"),
+            category=msg.get("category"),
+            limit=int(msg.get("limit", 20)),
+        )
+        connection.send_result(msg["id"], res)
+    except Exception as err:
+        _LOGGER.exception(
+            "Error in cookidoo_mealplanner/search_flaschenpost_skus: %s", err
+        )
+        connection.send_error(msg["id"], "error", str(err))
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "cookidoo_mealplanner/sync_flaschenpost_catalog",
+        vol.Optional("force", default=True): bool,
+        vol.Optional("config_entry_id"): str,
+    }
+)
+@websocket_api.async_response
+async def ws_sync_flaschenpost_catalog(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Sync Flaschenpost warehouse food catalog into persistent storage."""
+    try:
+        coord = _resolve_coordinator(hass, msg.get("config_entry_id"))
+        summary = await coord.async_sync_flaschenpost_catalog(
+            force=bool(msg.get("force", True)),
+            notify=True,
+        )
+        connection.send_result(
+            msg["id"],
+            {
+                "catalog": summary,
+                "state": coord.get_full_ui_state(),
+            },
+        )
+    except Exception as err:
+        _LOGGER.exception(
+            "Error in cookidoo_mealplanner/sync_flaschenpost_catalog: %s", err
+        )
+        connection.send_error(msg["id"], "error", str(err))
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "cookidoo_mealplanner/recheck_stock",
+        vol.Optional("config_entry_id"): str,
+    }
+)
+@websocket_api.async_response
+async def ws_recheck_stock(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Re-run strict Flaschenpost SKU resolution & pack planning for the active week."""
+    try:
+        coord = _resolve_coordinator(hass, msg.get("config_entry_id"))
+        state = await coord.async_recheck_stock()
+        connection.send_result(msg["id"], state)
+    except Exception as err:
+        _LOGGER.exception("Error in cookidoo_mealplanner/recheck_stock: %s", err)
         connection.send_error(msg["id"], "error", str(err))
 
 
@@ -576,6 +683,9 @@ def async_register_websocket_commands(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_rate_recipe)
     websocket_api.async_register_command(hass, ws_update_profile)
     websocket_api.async_register_command(hass, ws_update_ingredient_mapping)
+    websocket_api.async_register_command(hass, ws_search_flaschenpost_skus)
+    websocket_api.async_register_command(hass, ws_sync_flaschenpost_catalog)
+    websocket_api.async_register_command(hass, ws_recheck_stock)
     websocket_api.async_register_command(hass, ws_sync_recipes)
     websocket_api.async_register_command(hass, ws_commit_week)
     hass.data[f"{DOMAIN}_ws_registered"] = True

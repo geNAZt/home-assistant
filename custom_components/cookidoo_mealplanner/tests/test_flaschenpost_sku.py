@@ -1,0 +1,681 @@
+"""Unit tests for v1.4.0 Flaschenpost catalog sync, strict SKU resolution, pack planning, and interactive SKU picker."""
+
+from __future__ import annotations
+
+import asyncio
+from copy import deepcopy
+from datetime import date, datetime, timezone
+import importlib.util
+from pathlib import Path
+import sys
+import types
+import unittest
+
+from tests import load_component_modules
+
+PACKAGE_NAME = "cookidoo_mealplanner"
+PACKAGE_DIR = Path(__file__).resolve().parent.parent
+
+
+def _ensure_stubs() -> None:
+    """Install minimal Home Assistant, aiohttp, and cookidoo_api stubs if absent."""
+    from tests.test_features_v12 import _ensure_ha_storage_stubs
+
+    _ensure_ha_storage_stubs()
+
+
+def _load_mod(name: str, filename: str) -> types.ModuleType:
+    full_name = f"{PACKAGE_NAME}.{name}"
+    if full_name in sys.modules:
+        return sys.modules[full_name]
+    _ensure_stubs()
+    spec = importlib.util.spec_from_file_location(full_name, PACKAGE_DIR / filename)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[full_name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+const, normalizer, planner = load_component_modules()
+fp_catalog = _load_mod("flaschenpost_catalog", "flaschenpost_catalog.py")
+llm_helper = _load_mod("llm_helper", "llm_helper.py")
+store_mod = _load_mod("store", "store.py")
+catalog_search = _load_mod("catalog_search", "catalog_search.py")
+_load_mod("cookidoo_client", "cookidoo_client.py")
+coordinator_mod = _load_mod("coordinator", "coordinator.py")
+
+
+def _sample_catalog_products() -> dict[str, dict]:
+    """Return realistic German Flaschenpost warehouse catalog products including false-positive traps."""
+    prods = [
+        # Traps for Sojasprossen
+        {
+            "article_id": 1001,
+            "name": "Alpro Soja Pudding Vanille",
+            "description": "4 × 125 g Becher",
+            "categories": ["Joghurt & Desserts", "Vegane Desserts"],
+            "is_available": True,
+            "price_eur": 2.49,
+            "package_weight_g": 500.0,
+        },
+        {
+            "article_id": 1002,
+            "name": "Taifun Tofu Natur",
+            "description": "200 g Packung",
+            "categories": ["Kühlregal", "Tofu & Fleischalternativen"],
+            "is_available": True,
+            "price_eur": 2.29,
+            "package_weight_g": 200.0,
+        },
+        # True culinary match for Sojasprossen via synonym
+        {
+            "article_id": 2001,
+            "name": "Frische Mungobohnensprossen",
+            "description": "125 g Schale",
+            "categories": ["Obst & Gemüse", "Salat & Kräuter", "Sprossen"],
+            "is_available": True,
+            "price_eur": 1.49,
+            "package_weight_g": 125.0,
+        },
+        # Trap vs True match for Hähnchenbrustfilet
+        {
+            "article_id": 1003,
+            "name": "Gutfried Hähnchenbrust Aufschnitt",
+            "description": "100 g Packung",
+            "categories": ["Wurst & Aufschnitt"],
+            "is_available": True,
+            "price_eur": 1.99,
+            "package_weight_g": 100.0,
+        },
+        {
+            "article_id": 1004,
+            "name": "Hähnchenbrust-Fertiggericht mit Reis",
+            "description": "400 g Schale",
+            "categories": ["Fertiggerichte"],
+            "is_available": True,
+            "price_eur": 4.99,
+            "package_weight_g": 400.0,
+        },
+        {
+            "article_id": 2002,
+            "name": "Wiesenhof Frisches Hähnchenbrustfilet",
+            "description": "400 g Packung",
+            "categories": ["Fleisch & Fisch", "Geflügel"],
+            "is_available": True,
+            "price_eur": 5.49,
+            "package_weight_g": 400.0,
+        },
+        # Trap vs True match for Zimt
+        {
+            "article_id": 1005,
+            "name": "Müller Milchreis Zimt",
+            "description": "200 g Becher",
+            "categories": ["Joghurt & Desserts"],
+            "is_available": True,
+            "price_eur": 0.99,
+            "package_weight_g": 200.0,
+        },
+        {
+            "article_id": 1006,
+            "name": "Frische Zimtschnecken",
+            "description": "2 Stück",
+            "categories": ["Backwaren", "Süßgebäck"],
+            "is_available": True,
+            "price_eur": 2.49,
+            "package_weight_g": 180.0,
+        },
+        {
+            "article_id": 2003,
+            "name": "Ostmann Ceylon Zimt gemahlen",
+            "description": "40 g Dose",
+            "categories": ["Kochen & Vorrat", "Gewürze"],
+            "is_available": True,
+            "price_eur": 2.19,
+            "package_weight_g": 40.0,
+        },
+        # Traps for exotic spices NOT stocked (should return None)
+        {
+            "article_id": 1007,
+            "name": "Fritz-Limo Honigmelone Limette",
+            "description": "330 ml Flasche",
+            "categories": ["Getränke", "Limonaden"],
+            "is_available": True,
+            "price_eur": 1.39,
+            "package_volume_ml": 330.0,
+        },
+        {
+            "article_id": 1008,
+            "name": "Lindt Schokolade Limette",
+            "description": "100 g Tafel",
+            "categories": ["Süßigkeiten & Snacks", "Schokolade"],
+            "is_available": True,
+            "price_eur": 2.79,
+            "package_weight_g": 100.0,
+        },
+        {
+            "article_id": 1009,
+            "name": "Fleur de Sel Meersalz",
+            "description": "125 g Dose",
+            "categories": ["Kochen & Vorrat", "Gewürze"],
+            "is_available": True,
+            "price_eur": 3.49,
+            "package_weight_g": 125.0,
+        },
+        {
+            "article_id": 1010,
+            "name": "Ostmann Cayennepfeffer gemahlen",
+            "description": "35 g Streuer",
+            "categories": ["Kochen & Vorrat", "Gewürze"],
+            "is_available": True,
+            "price_eur": 2.29,
+            "package_weight_g": 35.0,
+        },
+        # Multi-pack & tier discount test item: Zucchini 250g/Stück
+        {
+            "article_id": 2004,
+            "name": "Bio Zucchini",
+            "description": "200 g Stück",
+            "categories": ["Obst & Gemüse", "Gemüse"],
+            "is_available": True,
+            "price_eur": 1.20,
+            "package_weight_g": 200.0,
+            "price_tiers": [{"min_quantity": 3, "unit_price_eur": 0.90}],
+        },
+    ]
+    return {str(p["article_id"]): fp_catalog.compact_catalog_product(p) for p in prods}
+
+
+class _FakeFpHass:
+    """Minimal Hass stub supporting services, data['flaschenpost'], and async tasks."""
+
+    def __init__(self, *, live_search_results: list[dict] | None = None, fp_client=None) -> None:
+        self.tasks: list[asyncio.Task] = []
+        self._cron_registrations: list[dict] = []
+        self._cron_unsubs: list = []
+        self.data: dict = {}
+        if fp_client is not None:
+            self.data["flaschenpost"] = {"fp_entry": types.SimpleNamespace(client=fp_client)}
+        self.service_calls: list[tuple[str, str, dict]] = []
+        self._live_results = live_search_results or []
+
+        async def _async_call(domain, service, data, blocking=True, return_response=False):
+            self.service_calls.append((domain, service, dict(data)))
+            if domain == "flaschenpost" and service == "search_products":
+                return {"results": list(self._live_results)}
+            if domain == "flaschenpost" and service == "get_categories":
+                return {"categories": []}
+            return {}
+
+        self.services = types.SimpleNamespace(
+            has_service=lambda dom, srv: (
+                dom == "flaschenpost"
+                and srv in ("search_products", "get_categories", "save_shopping_list")
+            ),
+            async_call=_async_call,
+        )
+
+    def async_create_task(self, coro, name: str | None = None):
+        task = asyncio.create_task(coro)
+        self.tasks.append(task)
+        return task
+
+
+class TestFlaschenpostSku(unittest.TestCase):
+    """Comprehensive tests for Flaschenpost SKU resolution, catalog sync, planner, and coordinator."""
+
+    def test_false_positive_rejections_and_synonym_resolution(self) -> None:
+        idx = fp_catalog.FlaschenpostCatalogIndex(
+            {
+                "warehouse_id": 42,
+                "synced_at": datetime.now(timezone.utc).isoformat(),
+                "products": _sample_catalog_products(),
+            }
+        )
+        self.assertTrue(idx.is_populated)
+
+        # 1. Sojasprossen resolves to Mungobohnensprossen (#2001), NEVER Pudding (#1001) or Tofu (#1002)
+        best_soja, _ = idx.resolve_ingredient("Sojasprossen", amount=125, unit="g")
+        self.assertIsNotNone(best_soja)
+        assert best_soja is not None
+        self.assertEqual(best_soja["article_id"], 2001)
+
+        # 2. Hähnchenbrustfilet picks fresh poultry (#2002), NEVER Aufschnitt (#1003) or Fertiggericht (#1004)
+        best_chicken, _ = idx.resolve_ingredient("Hähnchenbrustfilet", amount=400, unit="g")
+        self.assertIsNotNone(best_chicken)
+        assert best_chicken is not None
+        self.assertEqual(best_chicken["article_id"], 2002)
+
+        # 3. Zimt picks Spice (#2003), NEVER Milchreis (#1005) or Zimtschnecken (#1006)
+        best_zimt, _ = idx.resolve_ingredient("Zimt", amount=5, unit="g")
+        self.assertIsNotNone(best_zimt)
+        assert best_zimt is not None
+        self.assertEqual(best_zimt["article_id"], 2003)
+
+        # 4. Kaffir-Limettenblätter rejects Limettenlimonade (#1007) & Schokolade (#1008) -> None
+        best_kaffir, ranked_kaffir = idx.resolve_ingredient("Kaffir-Limettenblätter", amount=2, unit="stk")
+        self.assertIsNone(best_kaffir)
+        self.assertEqual(ranked_kaffir, [])
+
+        # 5. Szechuanpfeffer rejects Fleur de Sel (#1009) & Cayennepfeffer (#1010) -> None
+        best_szechuan, ranked_szechuan = idx.resolve_ingredient("Szechuanpfeffer", amount=5, unit="g")
+        self.assertIsNone(best_szechuan)
+        self.assertEqual(ranked_szechuan, [])
+
+        # 6. Synonym query expansion includes Mungobohnensprossen
+        queries = fp_catalog.expand_search_queries("Sojasprossen")
+        self.assertIn("Mungobohnensprossen", queries)
+
+    def test_compute_pack_plan_multipack_and_tier_discount(self) -> None:
+        zucchini = _sample_catalog_products()["2004"]
+        # Need 500g with 200g unit -> ceil(500/200) = 3 packs, triggers tier price 0.90 €/pack -> 2.70 €
+        plan = fp_catalog.compute_pack_plan(zucchini, amount=500, unit="g")
+        self.assertEqual(plan["packs"], 3)
+        self.assertAlmostEqual(plan["unit_price_eur"], 0.90)
+        self.assertAlmostEqual(plan["line_total_eur"], 2.70)
+        self.assertTrue(plan["tier_applied"])
+        self.assertEqual(plan["delivered_display"], "3 × 200 g Stück (600g)")
+
+        # Need 200g -> 1 pack * 1.20€, tier 3 packs is 2.70€ > 1.20€ so sticks to 1 pack
+        plan_one = fp_catalog.compute_pack_plan(zucchini, amount=200, unit="g")
+        self.assertEqual(plan_one["packs"], 1)
+        self.assertAlmostEqual(plan_one["line_total_eur"], 1.20)
+        self.assertFalse(plan_one["tier_applied"])
+
+    def test_normalizer_article_id_and_not_available_aggregation(self) -> None:
+        # Trailing #<article_id> format matches flaschenpost/shopping_list.py expectation
+        formatted = normalizer.format_flaschenpost_item(
+            125.0, "g", "Obst & Gemüse", "Mungobohnensprossen", article_id=2001
+        )
+        self.assertTrue(formatted.endswith(" #2001"))
+        self.assertEqual(normalizer.format_flaschenpost_item(2, "stk", "Gemüse", "Zucchini", article_id=2004), "2 Gemüse::Zucchini #2004")
+
+        # Aggregating a recipe where ingredient_cache marks 'kaffir-limettenblätter' as not_available=True
+        # and 'zucchini' as pinned article_id=2004
+        slots = [
+            {
+                "day_key": "mon",
+                "day_label": "Montag",
+                "portions_override": 2,
+                "recipe": {
+                    "recipe_id": "r_thai",
+                    "title": "Thai-Pfanne",
+                    "portions": 2,
+                    "ingredients": [
+                        {"name": "Zucchini", "description": "500 g"},
+                        {"name": "Kaffir-Limettenblätter", "description": "2 Stück"},
+                    ],
+                },
+            }
+        ]
+        cache = {
+            "zucchini": {
+                "category": "Obst & Gemüse",
+                "product": "Bio Zucchini",
+                "article_id": 2004,
+                "stock_product_name": "Bio Zucchini",
+                "price_eur": 1.20,
+                "package_desc": "200 g Stück",
+            },
+            "kaffir-limettenblätter": {
+                "not_available": True,
+            },
+        }
+        agg = normalizer.aggregate_week_ingredients(
+            slots,
+            pantry_config={"always_ignore": [], "check_at_home": []},
+            taste_profile={"substitutions": {}, "default_portions": 2},
+            ingredient_cache=cache,
+        )
+        by_key = {it["canonical_name"]: it for it in agg["to_buy"]}
+        self.assertIn("Zucchini", by_key)
+        self.assertIn("Kaffir-Limettenblätter", by_key)
+
+        z_item = by_key["Zucchini"]
+        self.assertEqual(z_item["stock_article_id"], 2004)
+        self.assertTrue(z_item["flaschenpost_item"].endswith(" #2004"))
+        self.assertTrue(z_item["checked"])
+
+        k_item = by_key["Kaffir-Limettenblätter"]
+        self.assertEqual(k_item["stock_status"], "not_found")
+        self.assertFalse(k_item["checked"])
+
+    def test_planner_catalog_availability_penalty_and_warnings(self) -> None:
+        idx = fp_catalog.FlaschenpostCatalogIndex(
+            {
+                "warehouse_id": 42,
+                "synced_at": datetime.now(timezone.utc).isoformat(),
+                "products": _sample_catalog_products(),
+            }
+        )
+        pantry = deepcopy(const.DEFAULT_PANTRY_CONFIG)
+
+        rec_available = {
+            "recipe_id": "r_avail",
+            "title": "Hähnchen mit Zucchini",
+            "rating": 4.6,
+            "rating_count": 40,
+            "active_time_min": 20,
+            "categories": ["Geflügel"],
+            "ingredients": [
+                {"name": "Hähnchenbrustfilet", "description": "400 g"},
+                {"name": "Zucchini", "description": "200 g"},
+            ],
+        }
+        rec_missing = {
+            "recipe_id": "r_missing",
+            "title": "Asiatisches Spezialgericht",
+            "rating": 4.6,
+            "rating_count": 40,
+            "active_time_min": 20,
+            "categories": ["Geflügel"],
+            "ingredients": [
+                {"name": "Hähnchenbrustfilet", "description": "400 g"},
+                {"name": "Kaffir-Limettenblätter", "description": "2 Stück"},
+                {"name": "Szechuanpfeffer", "description": "5 g"},
+            ],
+        }
+
+        unavail, pct = idx.check_recipe_availability(
+            rec_missing,
+            taste_profile=const.DEFAULT_TASTE_PROFILE,
+            pantry_config=pantry,
+        )
+        self.assertEqual(unavail, ["Kaffir-Limettenblätter", "Szechuanpfeffer"])
+        self.assertLess(pct or 100, 50)
+
+        # With out_of_stock_penalty_weight=0 -> no penalty difference
+        prof_zero = {**deepcopy(const.DEFAULT_TASTE_PROFILE), "out_of_stock_penalty_weight": 0, "tag_weight": 0}
+        s_avail_0 = planner.score_recipe_for_slot(
+            rec_available, "mon", prof_zero, [], pantry, set(), {}, flaschenpost_catalog_index=idx
+        )
+        s_miss_0 = planner.score_recipe_for_slot(
+            rec_missing, "mon", prof_zero, [], pantry, set(), {}, flaschenpost_catalog_index=idx
+        )
+        self.assertEqual(s_avail_0, s_miss_0)
+
+        # With out_of_stock_penalty_weight=50 -> available recipe wins clearly
+        prof_50 = {**prof_zero, "out_of_stock_penalty_weight": 50}
+        s_avail_50 = planner.score_recipe_for_slot(
+            rec_available, "mon", prof_50, [], pantry, set(), {}, flaschenpost_catalog_index=idx
+        )
+        s_miss_50 = planner.score_recipe_for_slot(
+            rec_missing, "mon", prof_50, [], pantry, set(), {}, flaschenpost_catalog_index=idx
+        )
+        self.assertGreater(s_avail_50, s_miss_50)
+
+        # refresh_draft_metadata populates slot unavailable_ingredients
+        draft = {
+            "week_start": "2026-12-14",
+            "slots": [
+                {
+                    "day_key": "mon",
+                    "day_label": "Montag",
+                    "recipe": planner._slot_recipe_summary(rec_missing),
+                    "portions_override": 2,
+                    "suggestions": [],
+                    "alternatives_queue": [],
+                }
+            ],
+        }
+        planner.refresh_draft_metadata(
+            draft,
+            {"r_missing": rec_missing},
+            prof_50,
+            pantry,
+            [],
+            flaschenpost_catalog_index=idx,
+        )
+        self.assertEqual(
+            draft["slots"][0]["unavailable_ingredients"],
+            ["Kaffir-Limettenblätter", "Szechuanpfeffer"],
+        )
+
+    def test_coordinator_catalog_sync_stock_check_llm_and_sku_picker(self) -> None:
+        async def _run() -> None:
+            # 1. Mock Flaschenpost client tree (Food + Pet/Drogerie non-food skipped)
+            tree = [
+                {
+                    "name": "Obst & Gemüse",
+                    "subcategories": [
+                        {"name": "Gemüse", "external_id": "veg"},
+                        {"name": "Salat & Kräuter", "external_id": "salad"},
+                    ],
+                },
+                {
+                    "name": "Tierbedarf",
+                    "subcategories": [{"name": "Hundefutter", "external_id": "dog"}],
+                },
+            ]
+            searched_paths: list[str] = []
+            prods_by_sub = {
+                "Obst & Gemüse::Gemüse": [
+                    {
+                        "article_id": 2004,
+                        "name": "Bio Zucchini",
+                        "description": "200 g Stück",
+                        "categories": ["Obst & Gemüse", "Gemüse"],
+                        "is_available": True,
+                        "price_eur": 1.20,
+                        "package_weight_g": 200.0,
+                        "price_tiers": [{"min_quantity": 3, "unit_price_eur": 0.90}],
+                    }
+                ],
+                "Obst & Gemüse::Salat & Kräuter": [
+                    {
+                        "article_id": 2001,
+                        "name": "Frische Mungobohnensprossen",
+                        "description": "125 g Schale",
+                        "categories": ["Obst & Gemüse", "Salat & Kräuter"],
+                        "is_available": True,
+                        "price_eur": 1.49,
+                        "package_weight_g": 125.0,
+                    },
+                    {
+                        "article_id": 1001,
+                        "name": "Alpro Soja Pudding",
+                        "description": "500 g",
+                        "categories": ["Joghurt & Desserts"],
+                        "is_available": True,
+                        "price_eur": 2.49,
+                        "package_weight_g": 500.0,
+                    },
+                ],
+            }
+
+            async def fake_fp_get_categories():
+                return tree
+
+            async def fake_fp_search_products(*, query="", category="", limit=500, only_available=False):
+                searched_paths.append(category)
+                return prods_by_sub.get(category, [])
+
+            fp_client = types.SimpleNamespace(
+                _warehouse_id=77,
+                async_get_categories=fake_fp_get_categories,
+                async_search_products=fake_fp_search_products,
+            )
+
+            # Live fallback returns two close Curry-Paste candidates so LLM tie-breaker triggers!
+            live_fallback_hits = [
+                {
+                    "article_id": 3001,
+                    "name": "Thai Curry Paste Grün",
+                    "description": "100 g Glas",
+                    "categories": ["Kochen & Vorrat", "Saucen"],
+                    "is_available": True,
+                    "price_eur": 2.19,
+                    "package_weight_g": 100.0,
+                },
+                {
+                    "article_id": 3002,
+                    "name": "Thai Curry Paste Rot",
+                    "description": "100 g Glas",
+                    "categories": ["Kochen & Vorrat", "Saucen"],
+                    "is_available": True,
+                    "price_eur": 2.19,
+                    "package_weight_g": 100.0,
+                },
+            ]
+
+            hass = _FakeFpHass(live_search_results=live_fallback_hits, fp_client=fp_client)
+            entry = types.SimpleNamespace(
+                entry_id="entry_sku_test",
+                data={const.CONF_VERIFY_WAREHOUSE_STOCK: True},
+                options={},
+            )
+            st = store_mod.CookidooMealplannerStore(hass, "entry_sku_test")
+            await st.async_load()
+
+            recipe = {
+                "recipe_id": "r_wok",
+                "title": "Asia Wok",
+                "portions": 2,
+                "rating": 4.8,
+                "active_time_min": 20,
+                "categories": ["Hauptgerichte"],
+                "ingredients": [
+                    {"name": "Sojasprossen", "description": "125 g"},
+                    {"name": "Zucchini", "description": "500 g"},
+                    {"name": "Thai Curry Paste", "description": "50 g"},
+                    {"name": "Kaffir-Limettenblätter", "description": "2 Stück"},
+                ],
+            }
+            st.put_cached_detail(recipe)
+            draft = {
+                "week_start": "2026-12-14",
+                "week_label": "KW 51 (14.12.–20.12.)",
+                "status": "draft",
+                "slots": [
+                    {
+                        "day_key": "mon",
+                        "day_label": "Montag",
+                        "day_short": "Mo",
+                        "date": "2026-12-14",
+                        "recipe": planner._slot_recipe_summary(recipe),
+                        "locked": False,
+                        "portions_override": 2,
+                        "suggestions": [],
+                        "alternatives_queue": [],
+                    }
+                ],
+            }
+            st.set_week_draft(draft, select=True)
+
+            fake_client = types.SimpleNamespace(
+                cookidoo=object(),
+                session=object(),
+                async_ensure_logged_in=lambda: asyncio.sleep(0),
+            )
+            llm = llm_helper.LocalLlmHelper(
+                hass, base_url="http://localhost:11434/v1", api_key="", model="qwen3"
+            )
+            llm_tie_calls: list[dict] = []
+
+            async def fake_llm_select_sku(*, ingredient_name, amount_display, candidates):
+                llm_tie_calls.append({"ingredient": ingredient_name, "count": len(candidates)})
+                return {"article_id": 3002, "reason": "Best Thai paste match"}
+
+            llm.async_select_flaschenpost_sku = fake_llm_select_sku  # type: ignore[method-assign]
+
+            coord = coordinator_mod.CookidooMealplannerCoordinator(
+                hass, entry, st, fake_client, llm
+            )
+
+            # A. Sync Flaschenpost catalog (Tierbedarf skipped!)
+            summary = await coord.async_sync_flaschenpost_catalog(force=True, notify=False)
+            self.assertEqual(summary["warehouse_id"], 77)
+            self.assertEqual(summary["product_count"], 3)
+            self.assertEqual(sorted(searched_paths), ["Obst & Gemüse::Gemüse", "Obst & Gemüse::Salat & Kräuter"])
+
+            # Refresh draft so metadata is initialized, then run stock check
+            planner.refresh_draft_metadata(
+                st.current_week_draft,
+                st.recipe_pool,
+                st.taste_profile,
+                st.pantry_config,
+                [],
+                ingredient_cache=st.ingredient_cache,
+                flaschenpost_catalog_index=coord._fp_catalog_index(),
+            )
+
+            # B. Run stock check
+            await coord._async_run_stock_check()
+            by_name = {it["canonical_name"]: it for it in st.current_week_draft["to_buy"]}
+
+            # Sojasprossen -> #2001 (# not Alpro Soja Pudding!)
+            soja = by_name["Sojasprossen"]
+            self.assertEqual(soja["stock_status"], "in_stock")
+            self.assertEqual(soja["stock_article_id"], 2001)
+            self.assertTrue(soja["flaschenpost_item"].endswith(" #2001"))
+
+            # Zucchini -> #2004, 3 packs via tier discount
+            zuc = by_name["Zucchini"]
+            self.assertEqual(zuc["stock_article_id"], 2004)
+            self.assertEqual(zuc["stock_packs"], 3)
+            self.assertAlmostEqual(zuc["stock_line_total_eur"], 2.70)
+
+            # Thai Curry Paste -> live fallback + LLM tie-breaker chose #3002
+            paste = by_name["Thai Curry Paste"]
+            self.assertEqual(paste["stock_article_id"], 3002)
+            self.assertGreaterEqual(len(llm_tie_calls), 1)
+
+            # Kaffir-Limettenblätter -> not_found and auto-unchecked
+            kaffir = by_name["Kaffir-Limettenblätter"]
+            self.assertEqual(kaffir["stock_status"], "not_found")
+            self.assertFalse(kaffir["checked"])
+            self.assertIn("Kaffir-Limettenblätter", st.current_week_draft["slots"][0]["unavailable_ingredients"])
+
+            # C. Interactive search + pin SKU #3001 onto Thai Curry Paste
+            search_res = await coord.async_search_flaschenpost_skus(
+                query="Mungobohnensprossen",
+                item_key=soja["item_key"],
+            )
+            self.assertTrue(any(r["article_id"] == 2001 for r in search_res["results"]))
+
+            await coord.async_update_ingredient_mapping(
+                item_key=paste["item_key"],
+                article_id=3001,
+                stock_product_name="Thai Curry Paste Grün",
+                price_eur=2.19,
+                package_desc="100 g Glas",
+                categories=["Saucen"],
+                not_available=False,
+            )
+            updated_paste = next(
+                it for it in st.current_week_draft["to_buy"] if it["item_key"] == paste["item_key"]
+            )
+            self.assertEqual(updated_paste["stock_article_id"], 3001)
+            self.assertTrue(updated_paste["flaschenpost_item"].endswith(" #3001"))
+            self.assertEqual(
+                st.ingredient_cache[paste["canonical_name"].lower()]["article_id"],
+                3001,
+            )
+
+            # D. Clear SKU pin & Mark not available
+            await coord.async_update_ingredient_mapping(
+                item_key=zuc["item_key"],
+                not_available=True,
+            )
+            updated_zuc = next(
+                it for it in st.current_week_draft["to_buy"] if it["item_key"] == zuc["item_key"]
+            )
+            self.assertEqual(updated_zuc["stock_status"], "not_found")
+            self.assertFalse(updated_zuc["checked"])
+            self.assertTrue(st.ingredient_cache["zucchini"]["not_available"])
+            self.assertIn("Zucchini", st.current_week_draft["slots"][0]["unavailable_ingredients"])
+
+            await coord.async_update_ingredient_mapping(
+                item_key=zuc["item_key"],
+                clear_sku=True,
+            )
+            self.assertNotIn("article_id", st.ingredient_cache.get("zucchini", {}))
+            self.assertNotIn("not_available", st.ingredient_cache.get("zucchini", {}))
+
+            await coord.async_shutdown()
+
+        asyncio.run(_run())
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,7 +1,7 @@
 /**
  * Cookidoo Mealplanner - HelloFresh-style Weekly Meal Planner Card
  * Zero-build Vanilla ES Module Web Component for Home Assistant
- * Version: 1.3.0
+ * Version: 1.4.0
  */
 
 const WEEKDAY_PILLS = [
@@ -99,7 +99,8 @@ class CookidooMealplannerCard extends HTMLElement {
     // Modals
     this._pickerModal = null; // { dayKey, dayLabel, query, category, maxActiveTime, minRating, onlyFavorites, page, totalPages, totalHits, backend, results, loading }
     this._recipeModal = null; // { recipe, portions }
-    this._editItemModal = null; // { item_key, canonical_name, amount, unit, category, product }
+    this._editItemModal = null; // { item_key, canonical_name, amount, unit, category, product, skuQuery, skuResults, skuLoading }
+    this._skuSearchTimer = null;
 
     // Draft profile copy for Tab 3
     this._profileDraft = null;
@@ -129,7 +130,7 @@ class CookidooMealplannerCard extends HTMLElement {
 
     const statusEntity = hass?.states?.["sensor.cookidoo_mealplanner_status"];
     const statusStamp = statusEntity
-      ? `${statusEntity.state}|${statusEntity.last_updated}|${statusEntity.attributes?.to_buy_count}|${statusEntity.attributes?.recipe_pool_size}|${statusEntity.attributes?.translated_count}|${statusEntity.attributes?.crawl_last_batch_new}|${statusEntity.attributes?.crawl_completed_passes}|${statusEntity.attributes?.cron_enabled}`
+      ? `${statusEntity.state}|${statusEntity.last_updated}|${statusEntity.attributes?.to_buy_count}|${statusEntity.attributes?.recipe_pool_size}|${statusEntity.attributes?.translated_count}|${statusEntity.attributes?.crawl_last_batch_new}|${statusEntity.attributes?.crawl_completed_passes}|${statusEntity.attributes?.cron_enabled}|${statusEntity.attributes?.fp_catalog_product_count}|${statusEntity.attributes?.fp_catalog_syncing}`
       : null;
 
     if (firstSet) {
@@ -328,6 +329,130 @@ class CookidooMealplannerCard extends HTMLElement {
         this._pickerModal.loading = false;
         this._renderPickerFragments();
       }
+    }
+  }
+
+  _formatEur(val) {
+    if (val === null || val === undefined || val === "") return "";
+    const n = Number(val);
+    if (!Number.isFinite(n)) return "";
+    return `${n.toFixed(2).replace(".", ",")} €`;
+  }
+
+  _formatCatalogSyncTime(isoStr) {
+    if (!isoStr) return "Noch nicht synchronisiert";
+    try {
+      const dt = new Date(isoStr);
+      if (Number.isNaN(dt.getTime())) return String(isoStr);
+      return dt.toLocaleString("de-DE", {
+        day: "2-digit",
+        month: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+      });
+    } catch {
+      return String(isoStr);
+    }
+  }
+
+  async _runSkuSearch() {
+    if (!this._hass || !this._editItemModal) return;
+    const em = this._editItemModal;
+    const root = this.shadowRoot;
+    const inputEl = root?.getElementById("sku-search-input");
+    const q = (inputEl ? inputEl.value : em.skuQuery) || "";
+    em.skuQuery = q;
+    em.skuLoading = true;
+    this._renderSkuResultsFragment();
+    try {
+      const amountVal = Number(root?.getElementById("edit-item-amount")?.value ?? em.amount ?? 1);
+      const unitVal = root?.getElementById("edit-item-unit")?.value ?? em.unit ?? "";
+      const catVal = root?.getElementById("edit-item-category")?.value ?? em.category ?? "";
+      const resp = await this._hass.callWS({
+        type: "cookidoo_mealplanner/search_flaschenpost_skus",
+        query: q,
+        item_key: em.item_key,
+        amount: Number.isFinite(amountVal) ? amountVal : 1,
+        unit: unitVal,
+        category: catVal || null,
+        limit: 20,
+      });
+      if (this._editItemModal && this._editItemModal.item_key === em.item_key) {
+        this._editItemModal.skuResults = Array.isArray(resp?.results) ? resp.results : [];
+      }
+    } catch (err) {
+      this._showToast(`Flaschenpost-Suche fehlgeschlagen: ${err?.message || err}`, true);
+    } finally {
+      if (this._editItemModal && this._editItemModal.item_key === em.item_key) {
+        this._editItemModal.skuLoading = false;
+        this._renderSkuResultsFragment();
+      }
+    }
+  }
+
+  _renderSkuResultsHtml() {
+    const em = this._editItemModal;
+    if (!em) return "";
+    if (em.skuLoading) {
+      return `<div class="pool-meta" style="padding:10px 0;">⏳ Durchsuche Flaschenpost-Sortiment…</div>`;
+    }
+    const list = em.skuResults || [];
+    if (!list.length) {
+      return `<div class="pool-meta" style="padding:10px 0;">Keine passenden Flaschenpost-Artikel gefunden. Suchbegriff anpassen oder als „Nicht bei Flaschenpost“ markieren.</div>`;
+    }
+    const activeAid = em.stock_article_id !== null && em.stock_article_id !== undefined
+      ? Number(em.stock_article_id)
+      : null;
+    return `
+      <div class="sku-picker-list">
+        ${list
+          .map((cand, idx) => {
+            const aid = Number(cand.article_id);
+            const isSelected = activeAid !== null && Number.isFinite(aid) && aid === activeAid;
+            const avail = cand.is_available !== false;
+            const totalEur = this._formatEur(cand.line_total_eur ?? cand.price_eur);
+            const unitEur = this._formatEur(cand.price_eur);
+            const cats = Array.isArray(cand.categories) ? cand.categories.filter(Boolean).join(" › ") : "";
+            const img = cand.image_url;
+            return `
+              <button class="sku-option ${isSelected ? "selected" : ""} ${avail ? "" : "unavail"}"
+                      data-action="select-sku"
+                      data-sku-idx="${idx}"
+                      ${this._busy ? "disabled" : ""}>
+                ${
+                  img
+                    ? `<img class="sku-thumb" src="${esc(img)}" alt="" loading="lazy" />`
+                    : `<span class="sku-thumb" style="display:flex;align-items:center;justify-content:center;font-size:18px;">🛒</span>`
+                }
+                <div class="sku-option-main">
+                  <div class="sku-option-title">
+                    ${esc(cand.name || cand.stock_product_name || "Artikel")}
+                    ${Number.isFinite(aid) ? `<span class="fp-chip">#${aid}</span>` : ""}
+                  </div>
+                  <div class="sku-option-meta">
+                    ${cand.delivered_display ? `<span>${esc(cand.delivered_display)}</span>` : cand.description ? `<span>${esc(cand.description)}</span>` : ""}
+                    ${cats ? `<span>· ${esc(cats)}</span>` : ""}
+                  </div>
+                </div>
+                <div class="sku-option-right">
+                  ${totalEur ? `<span class="sku-price">${esc(totalEur)}</span>` : ""}
+                  ${unitEur && cand.packs > 1 ? `<span class="sku-option-meta">${esc(unitEur)}/Stk.</span>` : ""}
+                  <span class="sku-avail-badge ${avail ? "ok" : "no"}">${avail ? (isSelected ? "✓ Aktiv" : "✓ Wählen") : "Ausverkauft"}</span>
+                </div>
+              </button>
+            `;
+          })
+          .join("")}
+      </div>
+    `;
+  }
+
+  _renderSkuResultsFragment() {
+    const container = this.shadowRoot?.getElementById("sku-results-container");
+    if (container) {
+      container.innerHTML = this._renderSkuResultsHtml();
+    } else if (this._editItemModal) {
+      this._render();
     }
   }
 
@@ -931,6 +1056,160 @@ class CookidooMealplannerCard extends HTMLElement {
         background: var(--mp-amber-soft);
         padding: 4px 8px;
         border-radius: 8px;
+      }
+
+      .unavail-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        font-size: 11.5px;
+        font-weight: 600;
+        color: var(--mp-red);
+        background: var(--mp-red-soft);
+        padding: 4px 8px;
+        border-radius: 8px;
+        line-height: 1.3;
+      }
+
+      .fp-catalog-bar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        background: var(--mp-bg-subtle);
+        border: 1px solid var(--mp-border);
+        border-radius: 14px;
+        padding: 10px 14px;
+        margin-bottom: 14px;
+      }
+
+      .fp-catalog-info {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        font-size: 12.5px;
+      }
+
+      .sku-thumb {
+        width: 36px;
+        height: 36px;
+        border-radius: 8px;
+        object-fit: cover;
+        flex-shrink: 0;
+        border: 1px solid var(--mp-border);
+        background: var(--mp-bg-subtle);
+      }
+
+      .sku-plan-line {
+        font-size: 12px;
+        font-weight: 500;
+        color: var(--mp-text);
+      }
+
+      .sku-active-box {
+        background: var(--mp-bg-subtle);
+        border: 1px solid var(--mp-border);
+        border-radius: 12px;
+        padding: 10px 12px;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+
+      .sku-picker-list {
+        max-height: 280px;
+        overflow-y: auto;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        margin-top: 4px;
+      }
+
+      .sku-option {
+        appearance: none;
+        width: 100%;
+        text-align: left;
+        border: 1px solid var(--mp-border);
+        background: var(--mp-bg-subtle);
+        color: var(--mp-text);
+        border-radius: 11px;
+        padding: 8px 10px;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        cursor: pointer;
+        transition: border-color 0.14s ease, background 0.14s ease;
+      }
+
+      .sku-option:hover:not(:disabled) {
+        border-color: var(--mp-green);
+        background: var(--mp-card-bg);
+      }
+
+      .sku-option.selected {
+        border-color: var(--mp-green);
+        background: var(--mp-green-soft);
+      }
+
+      .sku-option.unavail {
+        opacity: 0.65;
+      }
+
+      .sku-option-main {
+        flex: 1;
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+      }
+
+      .sku-option-title {
+        font-size: 13px;
+        font-weight: 600;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px;
+      }
+
+      .sku-option-meta {
+        font-size: 11px;
+        color: var(--mp-muted);
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px;
+      }
+
+      .sku-option-right {
+        display: flex;
+        flex-direction: column;
+        align-items: flex-end;
+        gap: 2px;
+        flex-shrink: 0;
+      }
+
+      .sku-price {
+        font-size: 13px;
+        font-weight: 700;
+        color: var(--mp-text);
+      }
+
+      .sku-avail-badge {
+        font-size: 11px;
+        font-weight: 700;
+        padding: 2px 7px;
+        border-radius: 999px;
+      }
+
+      .sku-avail-badge.ok {
+        background: var(--mp-green-soft);
+        color: var(--mp-green);
+      }
+
+      .sku-avail-badge.no {
+        background: var(--mp-red-soft);
+        color: var(--mp-red);
       }
 
       /* 5-Suggestions Picker inside each Day Card */
@@ -1935,6 +2214,11 @@ class CookidooMealplannerCard extends HTMLElement {
                 ${subs
                   .map((s) => `<span class="sub-pill">🌾 ${esc(s)}</span>`)
                   .join("")}
+                ${
+                  (slot.unavailable_ingredients || []).length
+                    ? `<span class="unavail-pill">⚠️ Nicht bei Flaschenpost: ${esc(slot.unavailable_ingredients.join(", "))}</span>`
+                    : ""
+                }
               </div>
               ${
                 (slot.suggestions || []).length > 1
@@ -2035,30 +2319,49 @@ class CookidooMealplannerCard extends HTMLElement {
   _renderStockDot(item) {
     if (!this._state?.settings?.verify_warehouse_stock) return "";
     if (item.stock_status === "in_stock") {
-      const price =
-        item.stock_price_eur !== null && item.stock_price_eur !== undefined
-          ? ` ${Number(item.stock_price_eur).toFixed(2).replace(".", ",")} €`
-          : "";
-      return `<span class="stock-dot in_stock" title="${esc(item.stock_product_name || "Verfügbar")}">🟢 Lieferbar${price}</span>`;
+      const totalVal = item.stock_line_total_eur ?? item.stock_price_eur;
+      const totalStr = this._formatEur(totalVal);
+      const packs = Number(item.stock_packs || 1);
+      const aidLabel = item.stock_article_id ? `SKU #${item.stock_article_id}` : "Lieferbar";
+      const packsLabel = packs > 1 ? ` · ${packs}×` : "";
+      const priceLabel = totalStr ? ` · ${totalStr}` : "";
+      return `<span class="stock-dot in_stock" title="${esc(item.stock_product_name || "Verfügbar")}">🟢 ${esc(aidLabel)}${esc(packsLabel)}${esc(priceLabel)}</span>`;
     }
     if (item.stock_status === "not_found") {
-      return `<span class="stock-dot not_found" title="Im lokalen Flaschenpost-Lager nicht automatisch gefunden">🔴 Prüfen</span>`;
+      const suffix = !item.checked ? " (abgewählt)" : "";
+      return `<span class="stock-dot not_found" title="Im lokalen Flaschenpost-Lager nicht verfügbar – über ✏️ prüfen oder ersetzen">🔴 Nicht bei Flaschenpost${suffix}</span>`;
     }
-    return `<span class="stock-dot unchecked">🟡 Suche…</span>`;
+    return `<span class="stock-dot unchecked">🟡 Noch nicht geprüft</span>`;
   }
 
   _renderIngredientRow(item) {
+    const planParts = [];
+    if (item.stock_delivered_display) planParts.push(item.stock_delivered_display);
+    if (item.stock_product_name) {
+      planParts.push(
+        item.stock_article_id
+          ? `${item.stock_product_name} (#${item.stock_article_id})`
+          : item.stock_product_name
+      );
+    }
+    const planLine = planParts.join(" · ");
     return `
       <div class="shop-row">
         <label class="shop-row-left">
           <input class="shop-check" type="checkbox"
                  data-action="toggle-item" data-item-key="${esc(item.item_key)}"
                  ${item.checked ? "checked" : ""} />
+          ${
+            item.stock_image_url
+              ? `<img class="sku-thumb" src="${esc(item.stock_image_url)}" alt="" loading="lazy" />`
+              : ""
+          }
           <div class="shop-main">
             <div class="shop-title ${item.checked ? "" : "unchecked"}">
               <span>${item.display_amount ? `${esc(item.display_amount)} ` : ""}${esc(item.canonical_name)}</span>
               ${item.substitution ? `<span class="sub-pill">🌾 ${esc(item.substitution)}</span>` : ""}
             </div>
+            ${planLine ? `<div class="sku-plan-line">${esc(planLine)}</div>` : ""}
             <div class="shop-sub">
               <span class="fp-chip">${esc(item.flaschenpost_item)}</span>
               ${(item.source_days || []).length ? `<span>(${esc(item.source_days.join(", "))})</span>` : ""}
@@ -2066,7 +2369,7 @@ class CookidooMealplannerCard extends HTMLElement {
             </div>
           </div>
         </label>
-        <button class="btn btn-sm btn-icon" data-action="edit-item" data-item-key="${esc(item.item_key)}" title="Flaschenpost-Zuordnung bearbeiten">
+        <button class="btn btn-sm btn-icon" data-action="edit-item" data-item-key="${esc(item.item_key)}" title="Flaschenpost-SKU & Zuordnung wählen">
           ✏️
         </button>
       </div>
@@ -2091,6 +2394,16 @@ class CookidooMealplannerCard extends HTMLElement {
     const pantryCheck = draft.pantry_check || [];
     const ignored = draft.ignored || [];
     const checkedCount = this._countCheckedShopping();
+    const fpCatalog = this._state?.flaschenpost_catalog || {};
+    const fpProdCount = Number(fpCatalog.product_count || 0);
+    const fpSyncedLabel = this._formatCatalogSyncTime(fpCatalog.synced_at);
+    const fpSyncing = Boolean(fpCatalog.is_syncing);
+    const checkedTotalEur = [...toBuy, ...pantryCheck, ...ignored].reduce((sum, it) => {
+      if (!it.checked) return sum;
+      const val = it.stock_line_total_eur ?? it.stock_price_eur;
+      const n = Number(val);
+      return Number.isFinite(n) ? sum + n : sum;
+    }, 0);
 
     const progressHtml = this._commitProgress
       ? `
@@ -2120,6 +2433,21 @@ class CookidooMealplannerCard extends HTMLElement {
           </div>
         </div>
         <button class="btn" data-action="goto-week">← Zurück zur Woche</button>
+      </div>
+
+      <div class="fp-catalog-bar">
+        <div class="fp-catalog-info">
+          <strong>🏪 Flaschenpost-Katalog: ${fpProdCount} Artikel ${fpSyncing ? "· ⏳ Synchronisiert…" : ""}</strong>
+          <span class="pool-meta">Stand: ${esc(fpSyncedLabel)}${checkedTotalEur > 0 ? ` · Geschätzter Einkauf: ${esc(this._formatEur(checkedTotalEur))}` : ""}</span>
+        </div>
+        <div class="header-actions">
+          <button class="btn btn-sm" data-action="sync-fp-catalog" ${this._busy || fpSyncing ? "disabled" : ""}>
+            📦 Katalog laden
+          </button>
+          <button class="btn btn-sm" data-action="recheck-stock" ${this._busy ? "disabled" : ""}>
+            🔄 SKUs prüfen
+          </button>
+        </div>
       </div>
 
       <div class="shop-section">
@@ -2950,15 +3278,53 @@ class CookidooMealplannerCard extends HTMLElement {
 
     if (this._editItemModal) {
       const em = this._editItemModal;
+      const activeTotal = this._formatEur(em.stock_line_total_eur ?? em.stock_price_eur);
+      const activeBoxHtml =
+        em.stock_status === "in_stock" && em.stock_article_id
+          ? `
+            <div class="sku-active-box">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                <div>
+                  <strong>🟢 Aktive SKU #${esc(em.stock_article_id)}: ${esc(em.stock_product_name || em.product || em.canonical_name)}</strong>
+                  <div class="pool-meta">${em.stock_delivered_display ? `${esc(em.stock_delivered_display)}` : ""}${activeTotal ? ` · ${esc(activeTotal)}` : ""}</div>
+                </div>
+                <div class="header-actions">
+                  <button class="btn btn-sm" data-action="clear-sku-pin" ${this._busy ? "disabled" : ""}>🔄 Auto-Zuordnung</button>
+                  <button class="btn btn-sm" data-action="mark-not-available" ${this._busy ? "disabled" : ""}>🚫 Nicht bei Flaschenpost</button>
+                </div>
+              </div>
+            </div>
+          `
+          : em.stock_status === "not_found"
+          ? `
+            <div class="sku-active-box" style="border-color:rgba(220,38,38,0.35);background:var(--mp-red-soft);">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                <div>
+                  <strong style="color:var(--mp-red);">🔴 Aktuell nicht bei Flaschenpost gefunden / ausgeschlossen</strong>
+                  <div class="pool-meta">Wähle unten eine passende SKU aus oder aktiviere wieder die automatische Suche.</div>
+                </div>
+                <button class="btn btn-sm" data-action="clear-sku-pin" ${this._busy ? "disabled" : ""}>🔄 Auto-Zuordnung</button>
+              </div>
+            </div>
+          `
+          : `
+            <div class="sku-active-box">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                <span class="pool-meta">🟡 Noch keine SKU fixiert – wähle unten ein Produkt oder markiere als nicht verfügbar.</span>
+                <button class="btn btn-sm" data-action="mark-not-available" ${this._busy ? "disabled" : ""}>🚫 Nicht bei Flaschenpost</button>
+              </div>
+            </div>
+          `;
       return `
         <div class="modal-backdrop" data-action="close-modals">
-          <div class="modal" style="max-width:460px" data-stop-prop="1">
+          <div class="modal" style="max-width:580px" data-stop-prop="1">
             <div class="modal-header">
-              <h3>✏️ Flaschenpost-Artikel anpassen</h3>
+              <h3>✏️ Flaschenpost-SKU & Artikel anpassen</h3>
               <button class="btn btn-sm" data-action="close-modals">✕</button>
             </div>
             <div class="modal-body">
               <div class="field-label">Zutat: ${esc(em.canonical_name)}</div>
+              ${activeBoxHtml}
               <label class="field-label">Menge & Einheit</label>
               <div class="inline-add">
                 <input type="number" step="any" id="edit-item-amount" value="${esc(em.amount)}" style="width:110px" />
@@ -2968,13 +3334,21 @@ class CookidooMealplannerCard extends HTMLElement {
                   <option value="stk" ${em.unit === "stk" ? "selected" : ""}>Stück (count)</option>
                 </select>
               </div>
+              <label class="field-label">🔍 Exakte Flaschenpost-SKU suchen & dauerhaft verknüpfen</label>
+              <div class="inline-add">
+                <input type="text" id="sku-search-input" style="flex:1" value="${esc(em.skuQuery || "")}" placeholder="Produkt im Flaschenpost-Katalog suchen…" />
+                <button class="btn btn-sm" data-action="sku-search" ${this._busy ? "disabled" : ""}>🔍 Suchen</button>
+              </div>
+              <div id="sku-results-container">
+                ${this._renderSkuResultsHtml()}
+              </div>
               <label class="field-label">Flaschenpost Kategorie (optional)</label>
               <input type="text" id="edit-item-category" value="${esc(em.category || "")}" placeholder="z. B. Kochen & Vorrat" />
-              <label class="field-label">Flaschenpost Produktname (wird für künftige Wochen gemerkt)</label>
+              <label class="field-label">Flaschenpost Suchbegriff / Produktname (Fallback, wird gemerkt)</label>
               <input type="text" id="edit-item-product" value="${esc(em.product || "")}" placeholder="Produktname bei Flaschenpost" />
               <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:6px;">
                 <button class="btn" data-action="close-modals">Abbrechen</button>
-                <button class="btn btn-primary" data-action="save-edit-item">Speichern</button>
+                <button class="btn btn-primary" data-action="save-edit-item">Suchbegriff speichern</button>
               </div>
             </div>
           </div>
@@ -3107,6 +3481,14 @@ class CookidooMealplannerCard extends HTMLElement {
         return;
       }
 
+      if (target.id === "sku-search-input") {
+        if (!this._editItemModal) return;
+        this._editItemModal.skuQuery = target.value;
+        clearTimeout(this._skuSearchTimer);
+        this._skuSearchTimer = setTimeout(() => this._runSkuSearch(), 280);
+        return;
+      }
+
       if (target.id === "input-ai-hint") {
         if (this._profileDraft) {
           this._profileDraft.ai_hint = target.value;
@@ -3215,6 +3597,13 @@ class CookidooMealplannerCard extends HTMLElement {
         return;
       }
 
+      if (target.id === "sku-search-input") {
+        ev.preventDefault();
+        clearTimeout(this._skuSearchTimer);
+        this._runSkuSearch();
+        return;
+      }
+
       const act = enterActionMap[target.id];
       if (act) {
         ev.preventDefault();
@@ -3293,6 +3682,29 @@ class CookidooMealplannerCard extends HTMLElement {
         await this._callWsAction(
           { type: "cookidoo_mealplanner/sync_recipes" },
           "Cookidoo-Favoriten synchronisiert ✓"
+        );
+        break;
+      case "sync-fp-catalog": {
+        const resp = await this._callWsAction(
+          {
+            type: "cookidoo_mealplanner/sync_flaschenpost_catalog",
+            force: true,
+          },
+          null,
+          120000
+        );
+        if (resp?.catalog) {
+          this._showToast(
+            `Flaschenpost-Katalog geladen: ${resp.catalog.product_count || 0} Artikel ✓`
+          );
+        }
+        break;
+      }
+      case "recheck-stock":
+        await this._callWsAction(
+          { type: "cookidoo_mealplanner/recheck_stock" },
+          "Flaschenpost-SKUs & Preise aktualisiert ✓",
+          90000
         );
         break;
       case "toggle-day":
@@ -3510,9 +3922,79 @@ class CookidooMealplannerCard extends HTMLElement {
           if (found) break;
         }
         if (found) {
-          this._editItemModal = cloneObj(found);
+          this._editItemModal = {
+            ...cloneObj(found),
+            skuQuery: found.stock_product_name || found.product || found.canonical_name || "",
+            skuResults: cloneObj(found.stock_alternatives || []),
+            skuLoading: true,
+          };
           this._render();
+          await this._runSkuSearch();
         }
+        break;
+      }
+      case "sku-search":
+        await this._runSkuSearch();
+        break;
+      case "select-sku": {
+        const root = this.shadowRoot;
+        const em = this._editItemModal;
+        const idx = Number(el.dataset.skuIdx);
+        const cand = em?.skuResults?.[idx];
+        if (!em || !cand || !root) break;
+        const amount = Number(root.getElementById("edit-item-amount")?.value || em.amount);
+        const unit = root.getElementById("edit-item-unit")?.value || em.unit;
+        const payload = {
+          type: "cookidoo_mealplanner/update_ingredient_mapping",
+          item_key: em.item_key,
+          amount: Number.isFinite(amount) ? amount : em.amount,
+          unit,
+          article_id: Number(cand.article_id),
+          stock_product_name: String(cand.name || cand.stock_product_name || ""),
+          not_available: false,
+        };
+        if (cand.price_eur !== null && cand.price_eur !== undefined) {
+          payload.price_eur = Number(cand.price_eur);
+        }
+        if (cand.description) {
+          payload.package_desc = String(cand.description);
+        }
+        if (Array.isArray(cand.categories) && cand.categories.length) {
+          payload.categories = cand.categories.map((c) => String(c)).filter(Boolean);
+        }
+        this._editItemModal = null;
+        await this._callWsAction(
+          payload,
+          `SKU #${payload.article_id} (${payload.stock_product_name}) gemerkt ✓`
+        );
+        break;
+      }
+      case "clear-sku-pin": {
+        const em = this._editItemModal;
+        if (!em) break;
+        this._editItemModal = null;
+        await this._callWsAction(
+          {
+            type: "cookidoo_mealplanner/update_ingredient_mapping",
+            item_key: em.item_key,
+            clear_sku: true,
+          },
+          "Automatische SKU-Zuordnung aktiviert 🔄"
+        );
+        break;
+      }
+      case "mark-not-available": {
+        const em = this._editItemModal;
+        if (!em) break;
+        this._editItemModal = null;
+        await this._callWsAction(
+          {
+            type: "cookidoo_mealplanner/update_ingredient_mapping",
+            item_key: em.item_key,
+            not_available: true,
+          },
+          "Als „Nicht bei Flaschenpost“ markiert 🚫"
+        );
         break;
       }
       case "save-edit-item": {

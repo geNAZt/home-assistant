@@ -682,3 +682,75 @@ class LocalLlmHelper:
                 cat = ""
             cleaned[str(orig).strip().lower()] = {"category": cat, "product": prod}
         return cleaned
+
+    async def async_select_flaschenpost_sku(
+        self,
+        *,
+        ingredient_name: str,
+        amount_display: str,
+        candidates: list[dict[str, Any]],
+    ) -> dict[str, Any] | None:
+        """Ask optional LLM to pick the exact culinary Flaschenpost SKU or return None if none match."""
+        if not self.is_configured or not candidates or not ingredient_name.strip():
+            return None
+
+        compact_cands: list[dict[str, Any]] = []
+        valid_ids: set[int] = set()
+        for c in candidates[:12]:
+            aid = c.get("article_id")
+            if aid is None:
+                continue
+            try:
+                aid_int = int(aid)
+            except (TypeError, ValueError):
+                continue
+            valid_ids.add(aid_int)
+            compact_cands.append(
+                {
+                    "article_id": aid_int,
+                    "name": str(c.get("name") or ""),
+                    "brand": c.get("brand"),
+                    "categories": list(c.get("categories") or [])[:4],
+                    "description": c.get("description"),
+                    "delivered_display": c.get("delivered_display"),
+                    "price_eur": c.get("price_eur"),
+                    "is_available": bool(c.get("is_available", True)),
+                }
+            )
+
+        if not compact_cands:
+            return None
+
+        system_prompt = (
+            "Du wählst für eine deutsche Kochzutat exakt die passende Flaschenpost-SKU aus `candidates`.\n"
+            "STRENGE REGELN:\n"
+            "1. Wähle NUR ein Produkt, das kulinarisch wirklich derselben Zutat entspricht "
+            "(z. B. Mungobohnensprossen / Sojabohnenkeimlinge für 'Sojasprossen'; "
+            "rohes Hähnchenbrustfilet statt Wurst/Aufschnitt für 'Hähnchenbrustfilet').\n"
+            "2. Wähle NIEMALS unpassende Ersatzprodukte oder Fertigprodukte/Süßwaren "
+            "(z. B. KEIN Tofu/Sojapudding für Sojasprossen, KEIN Milchreis/Zimtschnecke für Zimt, "
+            "KEINE Limonade/Schokolade für Limettenblätter, KEIN Meersalz/Cayennepfeffer für Szechuanpfeffer).\n"
+            '3. Wenn KEIN Kandidat wirklich passt, gib `"article_id": null` zurück.\n'
+            'Antworte AUSSCHLIESSLICH mit JSON: {"article_id": <int oder null>, "reason": "<kurze Begründung>"}.'
+        )
+        payload = {
+            "ingredient_name": ingredient_name,
+            "amount_display": amount_display,
+            "candidates": compact_cands,
+        }
+
+        res = await self._chat_json(system_prompt, payload, timeout_seconds=15.0)
+        if not res:
+            return None
+        raw_aid = res.get("article_id")
+        reason = str(res.get("reason") or "").strip()
+        if raw_aid is None:
+            return {"article_id": None, "reason": reason}
+        try:
+            aid_int = int(raw_aid)
+        except (TypeError, ValueError):
+            return None
+        if aid_int not in valid_ids:
+            return None
+        return {"article_id": aid_int, "reason": reason}
+

@@ -400,6 +400,24 @@ BUILTIN_FLASCHENPOST_MAP: dict[str, tuple[str, str]] = {
     "cashewkerne": ("Snacks & Süßes", "Cashewkerne"),
     "pinienkerne": ("Snacks & Süßes", "Pinienkerne"),
     "walnüsse": ("Snacks & Süßes", "Walnüsse"),
+    "sojasprossen": ("Obst & Gemüse", "Mungobohnensprossen"),
+    "mungobohnensprossen": ("Obst & Gemüse", "Mungobohnensprossen"),
+    "sojabohnenkeimlinge": ("Obst & Gemüse", "Mungobohnensprossen"),
+    "edamame": ("Tiefkühl", "Edamame"),
+    "zitronengras": ("Obst & Gemüse", "Zitronengras"),
+    "kaffir-limettenblätter": ("Obst & Gemüse", "Kaffir-Limettenblätter"),
+    "sesamöl": ("Kochen & Vorrat", "Sesamöl"),
+    "olivenöl": ("Kochen & Vorrat", "Olivenöl"),
+    "rapsöl": ("Kochen & Vorrat", "Rapsöl"),
+    "sonnenblumenöl": ("Kochen & Vorrat", "Sonnenblumenöl"),
+    "reisessig": ("Kochen & Vorrat", "Reisessig"),
+    "balsamico": ("Kochen & Vorrat", "Balsamico"),
+    "zimt": ("Kochen & Vorrat", "Zimt"),
+    "szechuanpfeffer": ("Kochen & Vorrat", "Szechuanpfeffer"),
+    "fischsauce": ("Saucen", "Fischsauce"),
+    "teriyakisauce": ("Saucen", "Teriyakisauce"),
+    "limettensaft": ("Limo & Saft", "Limettensaft"),
+    "zitronensaft": ("Limo & Saft", "Zitronensaft"),
     # Backwaren
     "baguette": ("Backwaren", "Baguette"),
     "tortilla wraps": ("Backwaren", "Tortilla Wraps"),
@@ -552,6 +570,8 @@ class NormalizedIngredient:
     substitution: tuple[str, str] | None = None
     is_trace: bool = False
     el_equivalent: float = 0.0
+    article_id: int | None = None
+    not_available: bool = False
 
 
 def _replace_unicode_fractions(text: str) -> str:
@@ -733,16 +753,40 @@ def _matches_pantry_list(canonical_name: str, pantry_items: list[str]) -> bool:
     return False
 
 
+def resolve_flaschenpost_mapping(
+    canonical_name: str,
+    ingredient_cache: dict[str, dict[str, Any]] | None = None,
+) -> tuple[str | None, str, int | None, bool]:
+    """Resolve (category, product_name, pinned_article_id, not_available) using cache first."""
+    key = canonical_name.strip().lower()
+    if ingredient_cache and key in ingredient_cache:
+        cached = ingredient_cache[key]
+        cat = str(cached.get("category") or "").strip() or None
+        prod = str(cached.get("product") or "").strip() or canonical_name
+        raw_aid = cached.get("article_id")
+        aid: int | None = None
+        if raw_aid is not None and str(raw_aid).strip() != "":
+            try:
+                aid = int(raw_aid)
+            except (TypeError, ValueError):
+                aid = None
+        not_avail = bool(cached.get("not_available", False))
+        return cat, prod, aid, not_avail
+
+    cat, prod = resolve_flaschenpost_category(canonical_name, None)
+    return cat, prod, None, False
+
+
 def resolve_flaschenpost_category(
     canonical_name: str,
-    ingredient_cache: dict[str, dict[str, str]] | None = None,
+    ingredient_cache: dict[str, dict[str, Any]] | None = None,
 ) -> tuple[str | None, str]:
     """Resolve (category, product_name) using cache first, then built-in dictionary."""
     key = canonical_name.strip().lower()
     if ingredient_cache and key in ingredient_cache:
         cached = ingredient_cache[key]
-        cat = cached.get("category") or None
-        prod = cached.get("product") or canonical_name
+        cat = str(cached.get("category") or "").strip() or None
+        prod = str(cached.get("product") or "").strip() or canonical_name
         return cat, prod
 
     if key in BUILTIN_FLASCHENPOST_MAP:
@@ -778,7 +822,7 @@ def parse_ingredient_entry(
     scale_factor: float = 1.0,
     substitutions: dict[str, str] | None = None,
     pantry_config: dict[str, list[str]] | None = None,
-    ingredient_cache: dict[str, dict[str, str]] | None = None,
+    ingredient_cache: dict[str, dict[str, Any]] | None = None,
 ) -> NormalizedIngredient | None:
     """Parse, clean, scale, and normalize a single Cookidoo ingredient."""
     if isinstance(raw_item, str):
@@ -919,7 +963,9 @@ def parse_ingredient_entry(
     else:
         bucket = "to_buy"
 
-    category, product = resolve_flaschenpost_category(canonical, ingredient_cache)
+    category, product, pinned_aid, not_avail = resolve_flaschenpost_mapping(
+        canonical, ingredient_cache
+    )
 
     return NormalizedIngredient(
         raw_name=raw_display,
@@ -932,6 +978,8 @@ def parse_ingredient_entry(
         substitution=sub_applied,
         is_trace=is_trace,
         el_equivalent=el_equiv,
+        article_id=pinned_aid,
+        not_available=not_avail,
     )
 
 
@@ -965,13 +1013,16 @@ def format_flaschenpost_item(
     unit: str,
     category: str | None,
     product: str,
+    *,
+    article_id: int | None = None,
 ) -> str:
-    """Format item in exact `flaschenpost` shopping list syntax."""
+    """Format item in exact `flaschenpost` shopping list syntax (with optional #article_id SKU pin)."""
     amt_str = format_amount_display(amount, unit)
     target = f"{category}::{product}" if category else product
-    if amt_str:
-        return f"{amt_str} {target}"
-    return target
+    base = f"{amt_str} {target}" if amt_str else target
+    if article_id is not None:
+        return f"{base} #{int(article_id)}"
+    return base
 
 
 def aggregate_week_ingredients(
@@ -979,8 +1030,9 @@ def aggregate_week_ingredients(
     *,
     taste_profile: dict[str, Any],
     pantry_config: dict[str, list[str]],
-    ingredient_cache: dict[str, dict[str, str]] | None = None,
+    ingredient_cache: dict[str, dict[str, Any]] | None = None,
     previous_checked_map: dict[str, bool] | None = None,
+    previous_items_map: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Aggregate, scale, substitute, and classify ingredients across planned week slots.
 
@@ -1048,6 +1100,8 @@ def aggregate_week_ingredients(
                         "source_days": [],
                         "raw_sources": [],
                         "substitution": parsed.substitution,
+                        "article_id": parsed.article_id,
+                        "not_available": parsed.not_available,
                     },
                 )
                 t_entry["el_equiv"] += parsed.el_equivalent
@@ -1074,6 +1128,8 @@ def aggregate_week_ingredients(
                         if parsed.substitution
                         else None
                     ),
+                    "article_id": parsed.article_id,
+                    "not_available": parsed.not_available,
                 }
             entry = grouped[g_key]
             entry["amount"] = round(entry["amount"] + parsed.amount, 2)
@@ -1116,6 +1172,8 @@ def aggregate_week_ingredients(
                         if t_entry["substitution"]
                         else None
                     ),
+                    "article_id": t_entry.get("article_id"),
+                    "not_available": bool(t_entry.get("not_available", False)),
                 }
         else:
             # Keep in ignored accordion for transparency
@@ -1131,23 +1189,135 @@ def aggregate_week_ingredients(
                 "source_days": t_entry["source_days"],
                 "raw_sources": t_entry["raw_sources"],
                 "substitution": None,
+                "article_id": t_entry.get("article_id"),
+                "not_available": bool(t_entry.get("not_available", False)),
             }
 
     to_buy: list[dict[str, Any]] = []
     pantry_check: list[dict[str, Any]] = []
     ignored: list[dict[str, Any]] = []
 
+    prev_items = previous_items_map or {}
+    cache_map = ingredient_cache or {}
+
     for entry in sorted(grouped.values(), key=lambda x: x["canonical_name"].lower()):
         item_key = entry["item_key"]
+        prev_item = prev_items.get(item_key)
+        cache_entry = cache_map.get(entry["canonical_name"].lower())
+        if not isinstance(cache_entry, dict):
+            cache_entry = {}
+
+        amt_disp = format_amount_display(entry["amount"], entry["unit"])
+        default_checked = entry["pantry_bucket"] == "to_buy"
+        manual_checked = bool(prev_item.get("manual_checked")) if prev_item else False
+
+        stock_status = "unchecked"
+        chosen_aid: int | None = None
+        stock_price_eur: float | None = None
+        stock_product_name: str | None = None
+        stock_package_desc: str | None = None
+        stock_packs = 1
+        stock_line_total_eur: float | None = None
+        stock_delivered_display: str | None = None
+        stock_image_url: str | None = None
+        stock_product_url: str | None = None
+        stock_categories: list[str] = []
+        stock_alternatives: list[dict[str, Any]] = []
+        stock_pkg_weight_g: float | None = None
+        stock_pkg_volume_ml: float | None = None
+
+        if entry.get("not_available"):
+            stock_status = "not_found"
+            checked = prev_checked.get(item_key, False) if manual_checked else False
+        elif entry.get("article_id") is not None:
+            chosen_aid = int(entry["article_id"])
+            stock_status = "in_stock"
+            stock_product_name = (
+                cache_entry.get("stock_product_name")
+                or (prev_item or {}).get("stock_product_name")
+                or entry["product"]
+            )
+            stock_package_desc = (
+                cache_entry.get("package_desc")
+                or (prev_item or {}).get("stock_package_desc")
+            )
+            raw_price = (
+                cache_entry.get("price_eur")
+                if cache_entry.get("price_eur") is not None
+                else (prev_item or {}).get("stock_price_eur")
+            )
+            stock_price_eur = float(raw_price) if raw_price is not None else None
+            if prev_item and prev_item.get("stock_article_id") == chosen_aid:
+                stock_image_url = prev_item.get("stock_image_url")
+                stock_product_url = prev_item.get("stock_product_url")
+                stock_categories = list(prev_item.get("stock_categories") or [])
+                stock_alternatives = list(prev_item.get("stock_alternatives") or [])
+                stock_pkg_weight_g = prev_item.get("stock_package_weight_g")
+                stock_pkg_volume_ml = prev_item.get("stock_package_volume_ml")
+                stock_packs = int(prev_item.get("stock_packs") or 1)
+                stock_line_total_eur = prev_item.get("stock_line_total_eur")
+                stock_delivered_display = prev_item.get("stock_delivered_display")
+            if stock_pkg_weight_g is not None or stock_pkg_volume_ml is not None or stock_price_eur is not None:
+                from .flaschenpost_catalog import compute_pack_plan
+
+                pack_info = compute_pack_plan(
+                    {
+                        "price_eur": stock_price_eur,
+                        "description": stock_package_desc,
+                        "package_weight_g": stock_pkg_weight_g,
+                        "package_volume_ml": stock_pkg_volume_ml,
+                    },
+                    amount=entry["amount"],
+                    unit=entry["unit"],
+                )
+                stock_packs = int(pack_info.get("packs") or 1)
+                if stock_price_eur is not None:
+                    stock_line_total_eur = pack_info.get("line_total_eur")
+                if stock_package_desc or stock_pkg_weight_g or stock_pkg_volume_ml:
+                    stock_delivered_display = pack_info.get("delivered_display")
+            checked = prev_checked.get(item_key, default_checked)
+        elif prev_item and prev_item.get("stock_status") == "in_stock" and prev_item.get("stock_article_id") is not None:
+            chosen_aid = int(prev_item["stock_article_id"])
+            stock_status = "in_stock"
+            stock_price_eur = prev_item.get("stock_price_eur")
+            stock_product_name = prev_item.get("stock_product_name")
+            stock_package_desc = prev_item.get("stock_package_desc")
+            stock_image_url = prev_item.get("stock_image_url")
+            stock_product_url = prev_item.get("stock_product_url")
+            stock_categories = list(prev_item.get("stock_categories") or [])
+            stock_alternatives = list(prev_item.get("stock_alternatives") or [])
+            stock_pkg_weight_g = prev_item.get("stock_package_weight_g")
+            stock_pkg_volume_ml = prev_item.get("stock_package_volume_ml")
+            from .flaschenpost_catalog import compute_pack_plan
+
+            pack_info = compute_pack_plan(
+                {
+                    "price_eur": stock_price_eur,
+                    "description": stock_package_desc,
+                    "package_weight_g": stock_pkg_weight_g,
+                    "package_volume_ml": stock_pkg_volume_ml,
+                },
+                amount=entry["amount"],
+                unit=entry["unit"],
+            )
+            stock_packs = int(pack_info.get("packs") or 1)
+            if stock_price_eur is not None:
+                stock_line_total_eur = pack_info.get("line_total_eur")
+            stock_delivered_display = pack_info.get("delivered_display") or prev_item.get("stock_delivered_display")
+            checked = prev_checked.get(item_key, default_checked)
+        elif prev_item and prev_item.get("stock_status") == "not_found":
+            stock_status = "not_found"
+            checked = prev_checked.get(item_key, False) if manual_checked else False
+        else:
+            checked = prev_checked.get(item_key, default_checked)
+
         fp_string = format_flaschenpost_item(
             entry["amount"],
             entry["unit"],
             entry["category"],
             entry["product"],
+            article_id=chosen_aid,
         )
-        amt_disp = format_amount_display(entry["amount"], entry["unit"])
-        default_checked = entry["pantry_bucket"] == "to_buy"
-        checked = prev_checked.get(item_key, default_checked)
 
         item_obj = {
             "item_key": item_key,
@@ -1160,12 +1330,24 @@ def aggregate_week_ingredients(
             "flaschenpost_item": fp_string,
             "pantry_bucket": entry["pantry_bucket"],
             "checked": checked,
+            "manual_checked": manual_checked,
             "source_days": entry["source_days"],
             "raw_sources": entry["raw_sources"],
             "substitution": entry["substitution"],
-            "stock_status": "unchecked",
-            "stock_price_eur": None,
-            "stock_product_name": None,
+            "stock_status": stock_status,
+            "stock_article_id": chosen_aid,
+            "stock_price_eur": stock_price_eur,
+            "stock_product_name": stock_product_name,
+            "stock_package_desc": stock_package_desc,
+            "stock_packs": stock_packs,
+            "stock_line_total_eur": stock_line_total_eur,
+            "stock_delivered_display": stock_delivered_display,
+            "stock_package_weight_g": stock_pkg_weight_g,
+            "stock_package_volume_ml": stock_pkg_volume_ml,
+            "stock_image_url": stock_image_url,
+            "stock_product_url": stock_product_url,
+            "stock_categories": stock_categories,
+            "stock_alternatives": stock_alternatives,
         }
 
         if entry["pantry_bucket"] == "to_buy":
