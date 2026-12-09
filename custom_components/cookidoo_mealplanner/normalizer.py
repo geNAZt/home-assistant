@@ -1,0 +1,1183 @@
+"""German culinary unit normalization, substitution, and Flaschenpost formatting."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import math
+import re
+from typing import Any
+
+# Unicode fraction replacements
+_UNICODE_FRACTIONS: dict[str, float] = {
+    "½": 0.5,
+    "¼": 0.25,
+    "¾": 0.75,
+    "⅓": 1.0 / 3.0,
+    "⅔": 2.0 / 3.0,
+    "⅛": 0.125,
+    "⅜": 0.375,
+    "⅝": 0.625,
+    "⅞": 0.875,
+}
+
+# Known liquids that Cookidoo measures by weight (g) instead of volume (ml)
+LIQUID_GRAM_EQUIVALENTS: set[str] = {
+    "milch",
+    "vollmilch",
+    "fettarme milch",
+    "hafermilch",
+    "haferdrink",
+    "mandelmilch",
+    "mandeldrink",
+    "sojamilch",
+    "sahne",
+    "schlagsahne",
+    "kochsahne",
+    "hafersahne",
+    "kokosmilch",
+    "kokoscreme",
+    "buttermilch",
+    "kefir",
+    "passierte tomaten",
+    "sojasauce",
+    "glutenfreie sojasauce",
+    "tamari",
+    "worcestersauce",
+    "fischsauce",
+    "teriyakisauce",
+    "gemüsebrühe",
+    "hühnerbrühe",
+    "rinderbrühe",
+    "brühe",
+    "fond",
+    "gemüsefond",
+    "weißwein",
+    "rotwein",
+    "apfelsaft",
+    "orangensaft",
+    "zitronensaft",
+    "limettensaft",
+    "essig",
+    "balsamico",
+    "weißweinessig",
+    "apfelessig",
+    "reisessig",
+    "ahornsirup",
+    "wasser",
+}
+
+# Produce sold by weight on Flaschenpost when recipes specify piece count
+PIECE_TO_GRAMS: dict[str, tuple[float, str]] = {
+    "zwiebel": (80.0, "Zwiebeln"),
+    "zwiebeln": (80.0, "Zwiebeln"),
+    "rote zwiebel": (80.0, "Rote Zwiebeln"),
+    "rote zwiebeln": (80.0, "Rote Zwiebeln"),
+    "gemüsezwiebel": (200.0, "Zwiebeln"),
+    "schalotte": (35.0, "Schalotten"),
+    "schalotten": (35.0, "Schalotten"),
+    "karotte": (100.0, "Karotten"),
+    "karotten": (100.0, "Karotten"),
+    "möhre": (100.0, "Karotten"),
+    "möhren": (100.0, "Karotten"),
+    "paprika": (180.0, "Paprika"),
+    "paprikaschote": (180.0, "Paprika"),
+    "paprikaschoten": (180.0, "Paprika"),
+    "rote paprika": (180.0, "Paprika"),
+    "gelbe paprika": (180.0, "Paprika"),
+    "grüne paprika": (180.0, "Paprika"),
+    "zucchini": (250.0, "Zucchini"),
+    "kartoffel": (120.0, "Kartoffeln"),
+    "kartoffeln": (120.0, "Kartoffeln"),
+    "süßkartoffel": (250.0, "Süßkartoffeln"),
+    "süßkartoffeln": (250.0, "Süßkartoffeln"),
+    "tomate": (110.0, "Tomaten"),
+    "tomaten": (110.0, "Tomaten"),
+    "rispentomate": (110.0, "Rispentomaten"),
+    "rispentomaten": (110.0, "Rispentomaten"),
+    "apfel": (150.0, "Äpfel"),
+    "äpfel": (150.0, "Äpfel"),
+    "banane": (120.0, "Bananen"),
+    "bananen": (120.0, "Bananen"),
+    "champignon": (25.0, "Champignons"),
+    "champignons": (25.0, "Champignons"),
+}
+
+# Items sold per piece or bunch (aggregated as integer count)
+COUNT_ITEMS: dict[str, str] = {
+    "petersilie": "Petersilie",
+    "schnittlauch": "Schnittlauch",
+    "koriander": "Koriander",
+    "basilikum": "Basilikum",
+    "dill": "Dill",
+    "minze": "Minze",
+    "rosmarin": "Rosmarin",
+    "limette": "Limetten",
+    "limetten": "Limetten",
+    "zitrone": "Zitronen",
+    "zitronen": "Zitronen",
+    "orange": "Orangen",
+    "orangen": "Orangen",
+    "avocado": "Avocados",
+    "avocados": "Avocados",
+    "gurke": "Salatgurke",
+    "gurken": "Salatgurke",
+    "salatgurke": "Salatgurke",
+    "salatgurken": "Salatgurke",
+    "frühlingszwiebel": "Frühlingszwiebeln",
+    "frühlingszwiebeln": "Frühlingszwiebeln",
+    "lauchzwiebel": "Frühlingszwiebeln",
+    "lauchzwiebeln": "Frühlingszwiebeln",
+    "ei": "Eier",
+    "eier": "Eier",
+    "brokkoli": "Brokkoli",
+    "blumenkohl": "Blumenkohl",
+    "eisbergsalat": "Eisbergsalat",
+    "romanasalat": "Romanasalat",
+    "aubergine": "Aubergine",
+    "auberginen": "Aubergine",
+    "lauch": "Lauch",
+    "porree": "Lauch",
+    "fenchel": "Fenchel",
+    "knoblauch": "Knoblauch",
+    "knoblauchzehe": "Knoblauch",
+    "knoblauchzehen": "Knoblauch",
+    "chili": "Chili",
+    "chilischote": "Chili",
+    "chilischoten": "Chili",
+    "baguette": "Baguette",
+    "tortilla": "Tortilla Wraps",
+    "tortillas": "Tortilla Wraps",
+    "wrap": "Tortilla Wraps",
+    "wraps": "Tortilla Wraps",
+}
+
+# Default pack size when a recipe says "1 Dose X" or "1 Becher Y" without "(400 g)"
+CONTAINER_DEFAULTS: dict[str, tuple[float, str]] = {
+    "kokosmilch": (400.0, "ml"),
+    "stückige tomaten": (400.0, "g"),
+    "gehackte tomaten": (400.0, "g"),
+    "passierte tomaten": (500.0, "ml"),
+    "kichererbsen": (240.0, "g"),
+    "kidneybohnen": (250.0, "g"),
+    "mais": (285.0, "g"),
+    "sahne": (200.0, "ml"),
+    "schlagsahne": (200.0, "ml"),
+    "crème fraîche": (150.0, "g"),
+    "schmand": (200.0, "g"),
+    "saure sahne": (200.0, "g"),
+    "joghurt": (150.0, "g"),
+    "naturjoghurt": (500.0, "g"),
+    "mozzarella": (125.0, "g"),
+    "feta": (150.0, "g"),
+    "hirtenkäse": (150.0, "g"),
+    "frischkäse": (175.0, "g"),
+    "ricotta": (250.0, "g"),
+    "mascarpone": (250.0, "g"),
+    "gnocchi": (500.0, "g"),
+    "blätterteig": (275.0, "g"),
+    "pizzateig": (400.0, "g"),
+}
+
+# Canonical aliases so variants aggregate together cleanly
+CANONICAL_ALIASES: dict[str, str] = {
+    "sahne": "Schlagsahne",
+    "süße sahne": "Schlagsahne",
+    "schlagsahne": "Schlagsahne",
+    "creme fraiche": "Crème fraîche",
+    "crème fraiche": "Crème fraîche",
+    "creme fraîche": "Crème fraîche",
+    "crème fraîche": "Crème fraîche",
+    "zwiebel": "Zwiebeln",
+    "zwiebeln": "Zwiebeln",
+    "rote zwiebel": "Rote Zwiebeln",
+    "rote zwiebeln": "Rote Zwiebeln",
+    "knoblauchzehe": "Knoblauch",
+    "knoblauchzehen": "Knoblauch",
+    "knoblauch": "Knoblauch",
+    "karotte": "Karotten",
+    "karotten": "Karotten",
+    "möhre": "Karotten",
+    "möhren": "Karotten",
+    "kartoffel": "Kartoffeln",
+    "kartoffeln": "Kartoffeln",
+    "vorwiegend festkochende kartoffeln": "Kartoffeln",
+    "festkochende kartoffeln": "Kartoffeln",
+    "mehligkochende kartoffeln": "Kartoffeln",
+    "tomate": "Tomaten",
+    "tomaten": "Tomaten",
+    "cherrytomate": "Cherrytomaten",
+    "cherrytomaten": "Cherrytomaten",
+    "kirschtomate": "Cherrytomaten",
+    "kirschtomaten": "Cherrytomaten",
+    "stückige tomaten": "Stückige Tomaten",
+    "gehackte tomaten": "Gehackte Tomaten",
+    "passierte tomaten": "Passierte Tomaten",
+    "paprika": "Paprika",
+    "paprikaschote": "Paprika",
+    "paprikaschoten": "Paprika",
+    "frühlingszwiebel": "Frühlingszwiebeln",
+    "frühlingszwiebeln": "Frühlingszwiebeln",
+    "lauchzwiebel": "Frühlingszwiebeln",
+    "lauchzwiebeln": "Frühlingszwiebeln",
+    "ei": "Eier",
+    "eier": "Eier",
+    "limette": "Limetten",
+    "limetten": "Limetten",
+    "zitrone": "Zitronen",
+    "zitronen": "Zitronen",
+    "gurke": "Salatgurke",
+    "salatgurke": "Salatgurke",
+    "avocado": "Avocados",
+    "avocados": "Avocados",
+    "champignon": "Champignons",
+    "champignons": "Champignons",
+    "hähnchenbrust": "Hähnchenbrustfilet",
+    "hähnchenbrustfilet": "Hähnchenbrustfilet",
+    "hähnchenfilet": "Hähnchenbrustfilet",
+    "putenbrust": "Putenbrust",
+    "putenschnitzel": "Putenschnitzel",
+    "rinderhack": "Rinderhackfleisch",
+    "rinderhackfleisch": "Rinderhackfleisch",
+    "hackfleisch": "Hackfleisch",
+    "gemischtes hackfleisch": "Hackfleisch gemischt",
+    "basmatireis": "Basmatireis",
+    "jasminreis": "Jasminreis",
+    "reis": "Reis",
+    "parmesan": "Parmesan",
+    "parmigiano": "Parmesan",
+    "emmentaler": "Emmentaler",
+    "gouda": "Gouda",
+    "mozzarella": "Mozzarella",
+    "feta": "Feta",
+    "hirtenkäse": "Hirtenkäse",
+    "tomatenmark": "Tomatenmark",
+    "petersilie": "Petersilie",
+    "koriander": "Koriander",
+    "schnittlauch": "Schnittlauch",
+    "basilikum": "Basilikum",
+    "ingwer": "Ingwer",
+    "babyspinat": "Babyspinat",
+    "spinat": "Spinat",
+    "weißkohl": "Weißkohl",
+    "rotkohl": "Rotkohl",
+    "spitzkohl": "Spitzkohl",
+    "lachsfilet": "Lachsfilet",
+    "lachs": "Lachsfilet",
+    "garnelen": "Garnelen",
+    "tofu": "Tofu",
+    "kichererbsen": "Kichererbsen",
+    "kidneybohnen": "Kidneybohnen",
+    "rote linsen": "Rote Linsen",
+    "linsen": "Linsen",
+    "kokosmilch": "Kokosmilch",
+    "currypaste": "Currypaste",
+    "rote currypaste": "Rote Currypaste",
+    "grüne currypaste": "Grüne Currypaste",
+}
+
+# Built-in German ingredient -> Flaschenpost Category::Product dictionary
+BUILTIN_FLASCHENPOST_MAP: dict[str, tuple[str, str]] = {
+    # Obst & Gemüse
+    "zwiebeln": ("Obst & Gemüse", "Zwiebeln"),
+    "rote zwiebeln": ("Obst & Gemüse", "Rote Zwiebeln"),
+    "schalotten": ("Obst & Gemüse", "Schalotten"),
+    "knoblauch": ("Obst & Gemüse", "Knoblauch"),
+    "karotten": ("Obst & Gemüse", "Karotten"),
+    "kartoffeln": ("Obst & Gemüse", "Kartoffeln"),
+    "süßkartoffeln": ("Obst & Gemüse", "Süßkartoffeln"),
+    "paprika": ("Obst & Gemüse", "Paprika"),
+    "zucchini": ("Obst & Gemüse", "Zucchini"),
+    "tomaten": ("Obst & Gemüse", "Tomaten"),
+    "rispentomaten": ("Obst & Gemüse", "Rispentomaten"),
+    "cherrytomaten": ("Obst & Gemüse", "Cherrytomaten"),
+    "salatgurke": ("Obst & Gemüse", "Salatgurke"),
+    "frühlingszwiebeln": ("Obst & Gemüse", "Frühlingszwiebeln"),
+    "champignons": ("Obst & Gemüse", "Champignons"),
+    "brokkoli": ("Obst & Gemüse", "Brokkoli"),
+    "blumenkohl": ("Obst & Gemüse", "Blumenkohl"),
+    "aubergine": ("Obst & Gemüse", "Aubergine"),
+    "lauch": ("Obst & Gemüse", "Lauch"),
+    "fenchel": ("Obst & Gemüse", "Fenchel"),
+    "babyspinat": ("Obst & Gemüse", "Babyspinat"),
+    "spinat": ("Obst & Gemüse", "Spinat"),
+    "weißkohl": ("Obst & Gemüse", "Weißkohl"),
+    "spitzkohl": ("Obst & Gemüse", "Spitzkohl"),
+    "rotkohl": ("Obst & Gemüse", "Rotkohl"),
+    "ingwer": ("Obst & Gemüse", "Ingwer"),
+    "chili": ("Obst & Gemüse", "Chili"),
+    "avocados": ("Obst & Gemüse", "Avocado"),
+    "limetten": ("Obst & Gemüse", "Limetten"),
+    "zitronen": ("Obst & Gemüse", "Zitronen"),
+    "äpfel": ("Obst & Gemüse", "Äpfel"),
+    "bananen": ("Obst & Gemüse", "Bananen"),
+    "petersilie": ("Obst & Gemüse", "Petersilie"),
+    "koriander": ("Obst & Gemüse", "Koriander"),
+    "schnittlauch": ("Obst & Gemüse", "Schnittlauch"),
+    "basilikum": ("Obst & Gemüse", "Basilikum"),
+    "dill": ("Obst & Gemüse", "Dill"),
+    "minze": ("Obst & Gemüse", "Minze"),
+    "rosmarin": ("Obst & Gemüse", "Rosmarin"),
+    "eisbergsalat": ("Obst & Gemüse", "Eisbergsalat"),
+    "rucola": ("Obst & Gemüse", "Rucola"),
+    # Eier & Molkerei
+    "eier": ("Eier & Molkerei", "Eier"),
+    "milch": ("Eier & Molkerei", "Milch"),
+    "vollmilch": ("Eier & Molkerei", "Vollmilch"),
+    "hafermilch": ("Eier & Molkerei", "Haferdrink"),
+    "butter": ("Eier & Molkerei", "Butter"),
+    "schlagsahne": ("Eier & Molkerei", "Schlagsahne"),
+    "kochsahne": ("Eier & Molkerei", "Kochsahne"),
+    "crème fraîche": ("Eier & Molkerei", "Crème fraîche"),
+    "schmand": ("Eier & Molkerei", "Schmand"),
+    "saure sahne": ("Eier & Molkerei", "Saure Sahne"),
+    "naturjoghurt": ("Eier & Molkerei", "Naturjoghurt"),
+    "joghurt": ("Eier & Molkerei", "Joghurt"),
+    "griechischer joghurt": ("Eier & Molkerei", "Griechischer Joghurt"),
+    "quark": ("Eier & Molkerei", "Speisequark"),
+    "magerquark": ("Eier & Molkerei", "Magerquark"),
+    "buttermilch": ("Eier & Molkerei", "Buttermilch"),
+    "mascarpone": ("Eier & Molkerei", "Mascarpone"),
+    # Käse
+    "mozzarella": ("Käse", "Mozzarella"),
+    "feta": ("Käse", "Feta"),
+    "hirtenkäse": ("Käse", "Hirtenkäse"),
+    "parmesan": ("Käse", "Parmesan"),
+    "frischkäse": ("Käse", "Frischkäse"),
+    "gouda": ("Käse", "Gouda"),
+    "emmentaler": ("Käse", "Emmentaler"),
+    "cheddar": ("Käse", "Cheddar"),
+    "ricotta": ("Käse", "Ricotta"),
+    "halloumi": ("Käse", "Halloumi"),
+    # Fleisch & Fisch
+    "hähnchenbrustfilet": ("Fleisch & Fisch", "Hähnchenbrustfilet"),
+    "putenbrust": ("Fleisch & Fisch", "Putenbrust"),
+    "putenschnitzel": ("Fleisch & Fisch", "Putenschnitzel"),
+    "rinderhackfleisch": ("Fleisch & Fisch", "Rinderhackfleisch"),
+    "hackfleisch": ("Fleisch & Fisch", "Hackfleisch"),
+    "hackfleisch gemischt": ("Fleisch & Fisch", "Hackfleisch gemischt"),
+    "lachsfilet": ("Fleisch & Fisch", "Lachsfilet"),
+    "garnelen": ("Fleisch & Fisch", "Garnelen"),
+    "speck": ("Fleisch & Fisch", "Speckwürfel"),
+    "schinkenwürfel": ("Fleisch & Fisch", "Schinkenwürfel"),
+    "tofu": ("Fleisch & Fisch", "Tofu"),
+    # Kochen & Vorrat
+    "kokosmilch": ("Kochen & Vorrat", "Kokosmilch"),
+    "stückige tomaten": ("Kochen & Vorrat", "Stückige Tomaten"),
+    "gehackte tomaten": ("Kochen & Vorrat", "Gehackte Tomaten"),
+    "passierte tomaten": ("Kochen & Vorrat", "Passierte Tomaten"),
+    "tomatenmark": ("Kochen & Vorrat", "Tomatenmark"),
+    "basmatireis": ("Reis & Getreide", "Basmatireis"),
+    "jasminreis": ("Reis & Getreide", "Jasminreis"),
+    "reis": ("Reis & Getreide", "Reis"),
+    "risottoreis": ("Reis & Getreide", "Risottoreis"),
+    "milchreis": ("Reis & Getreide", "Milchreis"),
+    "couscous": ("Reis & Getreide", "Couscous"),
+    "quinoa": ("Reis & Getreide", "Quinoa"),
+    "rote linsen": ("Reis & Getreide", "Rote Linsen"),
+    "linsen": ("Reis & Getreide", "Linsen"),
+    "haferflocken": ("Kochen & Vorrat", "Haferflocken"),
+    "kichererbsen": ("Obst- & Gemüsekonserven", "Kichererbsen"),
+    "kidneybohnen": ("Obst- & Gemüsekonserven", "Kidneybohnen"),
+    "mais": ("Obst- & Gemüsekonserven", "Mais"),
+    "glutenfreie spaghetti": ("Nudeln & Kartoffelprodukte", "Glutenfreie Spaghetti"),
+    "glutenfreie nudeln": ("Nudeln & Kartoffelprodukte", "Glutenfreie Nudeln"),
+    "glutenfreies mehl": ("Backen & Dessert", "Glutenfreies Mehl"),
+    "glutenfreies paniermehl": ("Kochen & Vorrat", "Glutenfreies Paniermehl"),
+    "glutenfreie sojasauce": ("Saucen", "Glutenfreie Sojasauce"),
+    "sojasauce": ("Saucen", "Sojasauce"),
+    "spaghetti": ("Nudeln & Kartoffelprodukte", "Spaghetti"),
+    "penne": ("Nudeln & Kartoffelprodukte", "Penne"),
+    "nudeln": ("Nudeln & Kartoffelprodukte", "Nudeln"),
+    "gnocchi": ("Frisch & Fertig", "Gnocchi"),
+    "rote currypaste": ("Saucen", "Rote Currypaste"),
+    "grüne currypaste": ("Saucen", "Grüne Currypaste"),
+    "currypaste": ("Saucen", "Currypaste"),
+    "pesto": ("Saucen", "Pesto"),
+    "senf": ("Saucen", "Senf"),
+    "honig": ("Kochen & Vorrat", "Honig"),
+    "erdnussbutter": ("Kochen & Vorrat", "Erdnussbutter"),
+    "mandeln": ("Snacks & Süßes", "Mandeln"),
+    "cashewkerne": ("Snacks & Süßes", "Cashewkerne"),
+    "pinienkerne": ("Snacks & Süßes", "Pinienkerne"),
+    "walnüsse": ("Snacks & Süßes", "Walnüsse"),
+    # Backwaren
+    "baguette": ("Backwaren", "Baguette"),
+    "tortilla wraps": ("Backwaren", "Tortilla Wraps"),
+    "toast": ("Backwaren", "Toast"),
+    # Tiefkühl
+    "tk erbsen": ("Tiefkühl", "Erbsen"),
+    "erbsen": ("Tiefkühl", "Erbsen"),
+}
+
+_UNIT_MAP: dict[str, str] = {
+    "g": "g",
+    "gr": "g",
+    "gramm": "g",
+    "kg": "kg",
+    "kilo": "kg",
+    "kilogramm": "kg",
+    "ml": "ml",
+    "milliliter": "ml",
+    "l": "l",
+    "ltr": "l",
+    "liter": "l",
+    "el": "el",
+    "esslöffel": "el",
+    "tl": "tl",
+    "teelöffel": "tl",
+    "prise": "prise",
+    "prisen": "prise",
+    "msp": "msp",
+    "messerspitze": "msp",
+    "spritzer": "spritzer",
+    "schuss": "schuss",
+    "tropfen": "tropfen",
+    "stück": "stk",
+    "stck": "stk",
+    "stk": "stk",
+    "st": "stk",
+    "zehe": "zehe",
+    "zehen": "zehe",
+    "bund": "bund",
+    "bünde": "bund",
+    "zweig": "zweig",
+    "zweige": "zweig",
+    "stiel": "stiel",
+    "stiele": "stiel",
+    "blatt": "blatt",
+    "blätter": "blatt",
+    "dose": "dose",
+    "dosen": "dose",
+    "packung": "packung",
+    "packungen": "packung",
+    "pck": "packung",
+    "pkg": "packung",
+    "päckchen": "packung",
+    "becher": "becher",
+    "glas": "glas",
+    "gläser": "glas",
+    "flasche": "flasche",
+    "flaschen": "flasche",
+    "tüte": "tüte",
+    "tüten": "tüte",
+    "kopf": "kopf",
+    "köpfe": "kopf",
+    "stange": "stange",
+    "stangen": "stange",
+    "scheibe": "scheibe",
+    "scheiben": "scheibe",
+    "handvoll": "handvoll",
+    "x": "stk",
+}
+
+_TRACE_UNITS = {"tl", "el", "prise", "msp", "spritzer", "schuss", "tropfen"}
+_CONTAINER_UNITS = {"dose", "packung", "becher", "glas", "flasche", "tüte"}
+
+_NOISE_ADJECTIVES = {
+    "frisch",
+    "frische",
+    "frischer",
+    "frisches",
+    "klein",
+    "kleine",
+    "kleiner",
+    "kleines",
+    "groß",
+    "große",
+    "großer",
+    "großes",
+    "mittelgroß",
+    "mittelgroße",
+    "mittelgroßer",
+    "kalt",
+    "kalte",
+    "kaltes",
+    "warm",
+    "warme",
+    "warmes",
+    "heiß",
+    "heiße",
+    "heißes",
+    "lauwarm",
+    "lauwarme",
+    "lauwarmes",
+    "weich",
+    "weiche",
+    "weiches",
+    "gekühlt",
+    "gekühlte",
+    "gekühltes",
+    "zimmerwarm",
+    "zimmerwarme",
+    "etwas",
+    "wenig",
+    "reichlich",
+    "nach geschmack",
+    "zum garnieren",
+    "zum braten",
+    "zum bestreuen",
+    "optional",
+    "ca.",
+    "ca",
+    "etwa",
+    "bio",
+}
+
+_PAREN_WEIGHT_RE = re.compile(
+    r"\((?:[^()]*?\b)?(?:ca\.?\s*)?(?:je\s*)?"
+    r"(?P<amt>\d+(?:[.,]\d+)?)\s*(?P<unit>kg|g|gr|gramm|ml|l|liter)\b[^()]*\)",
+    re.IGNORECASE,
+)
+_DESC_QTY_UNIT_RE = re.compile(
+    r"^\s*(?:ca\.?\s*)?(?P<qty>(?:\d+(?:[.,]\d+)?(?:\s*[-–]\s*\d+(?:[.,]\d+)?)?"
+    r"(?:\s+\d+/\d+)?|\d+/\d+|[½¼¾⅓⅔⅛⅜⅝⅞]))\s*(?P<unit>[a-zA-ZäöüÄÖÜß.]+)?\s*(?P<rest>.*)$"
+)
+_LEADING_QTY_RE = re.compile(
+    r"^\s*(?:ca\.?\s*)?(?P<qty>(?:\d+(?:[.,]\d+)?(?:\s*[-–]\s*\d+(?:[.,]\d+)?)?"
+    r"(?:\s+\d+/\d+)?|\d+/\d+|[½¼¾⅓⅔⅛⅜⅝⅞]))\s*(?P<unit>[a-zA-ZäöüÄÖÜß.]+)?\s+(?P<name>.+)$"
+)
+
+
+@dataclass
+class NormalizedIngredient:
+    """Single normalized ingredient occurrence from one recipe."""
+
+    raw_name: str
+    canonical_name: str
+    amount: float
+    unit: str  # "g", "ml", "stk", "trace"
+    pantry_bucket: str  # "to_buy", "pantry_check", "always_ignore"
+    category: str | None
+    product: str
+    substitution: tuple[str, str] | None = None
+    is_trace: bool = False
+    el_equivalent: float = 0.0
+
+
+def _replace_unicode_fractions(text: str) -> str:
+    """Replace unicode fraction chars in text with decimal representations."""
+    out = text
+    for char, val in _UNICODE_FRACTIONS.items():
+        # Handle "1 ½" -> "1.5"
+        out = re.sub(
+            rf"(\d+)\s*{re.escape(char)}",
+            lambda m, v=val: str(float(m.group(1)) + v),
+            out,
+        )
+        out = out.replace(char, str(val))
+    return out
+
+
+def _parse_number(raw: str | None) -> float | None:
+    """Parse number, fraction, range, or German decimal into float."""
+    if not raw:
+        return None
+    cleaned = _replace_unicode_fractions(raw.strip()).replace(",", ".")
+    # Range e.g. "1 - 2" or "150-200"
+    range_match = re.match(r"^(\d+(?:\.\d+)?)\s*[-–]\s*(\d+(?:\.\d+)?)$", cleaned)
+    if range_match:
+        low = float(range_match.group(1))
+        high = float(range_match.group(2))
+        return round((low + high) / 2.0, 2)
+    # Mixed fraction e.g. "1 1/2"
+    mixed_match = re.match(r"^(\d+)\s+(\d+)/(\d+)$", cleaned)
+    if mixed_match:
+        denom = float(mixed_match.group(3))
+        if denom > 0:
+            return float(mixed_match.group(1)) + float(mixed_match.group(2)) / denom
+    # Simple fraction "1/2"
+    frac_match = re.match(r"^(\d+)/(\d+)$", cleaned)
+    if frac_match:
+        denom = float(frac_match.group(2))
+        if denom > 0:
+            return float(frac_match.group(1)) / denom
+    try:
+        return float(cleaned)
+    except ValueError:
+        return None
+
+
+def _normalize_unit(raw_unit: str | None) -> str:
+    """Normalize German culinary unit tokens."""
+    if not raw_unit:
+        return ""
+    u = raw_unit.strip().lower().rstrip(".")
+    return _UNIT_MAP.get(u, u)
+
+
+def clean_ingredient_name(name: str) -> str:
+    """Strip preparation notes, parenthetical hints, and noise adjectives."""
+    text = (name or "").strip()
+    if not text:
+        return ""
+
+    # Remove everything after first comma (e.g. "Zwiebeln, halbiert")
+    if "," in text:
+        text = text.split(",", 1)[0].strip()
+
+    # Remove parenthetical info (e.g. "(Dose)", "(ca. 400 g)", "(in Stücken)")
+    text = re.sub(r"\([^)]*\)", " ", text)
+    text = re.sub(r"\s{2,}", " ", text).strip()
+
+    # Strip trailing qualifiers after " - " or " oder "
+    text = re.sub(r"\s+oder\s+.*$", "", text, flags=re.IGNORECASE).strip()
+
+    # Strip leading noise adjectives word by word
+    words = text.split()
+    while len(words) > 1 and words[0].lower().rstrip(".,") in _NOISE_ADJECTIVES:
+        words.pop(0)
+    while len(words) > 1 and words[-1].lower().rstrip(".,") in _NOISE_ADJECTIVES:
+        words.pop()
+
+    cleaned = " ".join(words).strip(" -–,.")
+    return cleaned
+
+
+def canonicalize_ingredient_name(cleaned_name: str) -> str:
+    """Map cleaned German ingredient string to canonical aggregation form."""
+    if not cleaned_name:
+        return ""
+    lower = cleaned_name.lower().strip()
+    if lower in CANONICAL_ALIASES:
+        return CANONICAL_ALIASES[lower]
+    # Check suffix/pattern normalizations for common compound variants
+    if "weizenmehl" in lower:
+        return "Weizenmehl"
+    if "gemüsebrühe" in lower and "paste" in lower:
+        return "Gewürzpaste für Gemüsebrühe"
+    if "salz" in lower and "pfeffer" in lower:
+        return "Salz und Pfeffer"
+    # Title-preserve original capitalization for clean display
+    return cleaned_name[0].upper() + cleaned_name[1:] if len(cleaned_name) > 1 else cleaned_name.upper()
+
+
+_NATURALLY_GF_EXCLUSIONS: dict[str, tuple[str, ...]] = {
+    "mehl": (
+        "mandelmehl",
+        "kokosmehl",
+        "reismehl",
+        "buchweizenmehl",
+        "maismehl",
+        "kichererbsenmehl",
+        "kartoffelmehl",
+        "kastanienmehl",
+        "sojamehl",
+        "hafermehl",
+    ),
+    "nudeln": ("glasnudeln", "reisnudeln", "sobanudeln", "zucchininudeln"),
+}
+
+_SAFE_PANTRY_COMPOUNDS: dict[str, set[str]] = {
+    "reis": {"basmatireis", "jasminreis", "langkornreis", "naturreis", "parboiled reis", "vollkornreis"},
+    "milch": {"vollmilch", "frischmilch", "h-milch", "fettarme milch", "kuhmilch"},
+    "essig": {"weißweinessig", "rotweinessig", "apfelessig", "branntweinessig"},
+}
+
+
+def apply_substitutions(
+    name: str,
+    substitutions: dict[str, str] | None,
+) -> tuple[str, tuple[str, str] | None]:
+    """Apply configured household substitutions (e.g. gluten-free swaps).
+
+    Returns (possibly_substituted_name, (original_key, replacement) | None).
+    """
+    if not name or not substitutions:
+        return name, None
+
+    lower_name = name.lower()
+    # Sort longer keys first so "Weizenmehl" matches before "Mehl"
+    for key, replacement in sorted(
+        substitutions.items(), key=lambda kv: len(kv[0]), reverse=True
+    ):
+        key_clean = key.strip()
+        rep_clean = replacement.strip()
+        if not key_clean or not rep_clean:
+            continue
+        if rep_clean.lower() in lower_name:
+            return name, None
+        key_lower = key_clean.lower()
+        if any(excl in lower_name for excl in _NATURALLY_GF_EXCLUSIONS.get(key_lower, ())):
+            continue
+        # Exact, word-level, or compound match (e.g. "Dinkelmehl" for "Mehl")
+        if lower_name == key_lower or re.search(
+            rf"(?<![a-zäöüß]){re.escape(key_lower)}(?![a-zäöüß])", lower_name
+        ) or (len(key_lower) >= 4 and key_lower in lower_name):
+            return rep_clean, (key_clean, rep_clean)
+
+    return name, None
+
+
+def _matches_pantry_list(canonical_name: str, pantry_items: list[str]) -> bool:
+    """Check if an ingredient matches any configured pantry entry."""
+    lower = canonical_name.lower().strip()
+    if not lower:
+        return False
+
+    # Special case: "Salz und Pfeffer"
+    if lower in ("salz und pfeffer", "salz & pfeffer"):
+        lower_set = {x.lower().strip() for x in pantry_items}
+        if "salz" in lower_set or "pfeffer" in lower_set:
+            return True
+
+    for entry in pantry_items:
+        e_lower = entry.strip().lower()
+        if not e_lower:
+            continue
+        if lower == e_lower:
+            return True
+        if re.search(rf"(?<![a-zäöüß]){re.escape(e_lower)}(?![a-zäöüß])", lower):
+            return True
+        if lower in _SAFE_PANTRY_COMPOUNDS.get(e_lower, set()):
+            return True
+    return False
+
+
+def resolve_flaschenpost_category(
+    canonical_name: str,
+    ingredient_cache: dict[str, dict[str, str]] | None = None,
+) -> tuple[str | None, str]:
+    """Resolve (category, product_name) using cache first, then built-in dictionary."""
+    key = canonical_name.strip().lower()
+    if ingredient_cache and key in ingredient_cache:
+        cached = ingredient_cache[key]
+        cat = cached.get("category") or None
+        prod = cached.get("product") or canonical_name
+        return cat, prod
+
+    if key in BUILTIN_FLASCHENPOST_MAP:
+        return BUILTIN_FLASCHENPOST_MAP[key]
+
+    # Substring fallback on built-in map keys (longest match first)
+    for map_key, (cat, prod) in sorted(
+        BUILTIN_FLASCHENPOST_MAP.items(), key=lambda kv: len(kv[0]), reverse=True
+    ):
+        if len(map_key) >= 4 and re.search(
+            rf"(?<![a-zäöüß]){re.escape(map_key)}(?![a-zäöüß])", key
+        ):
+            return cat, canonical_name
+
+    # Heuristic fallback by German keywords
+    if any(w in key for w in ("käse", "mozzarella", "parmesan", "feta", "gouda")):
+        return "Käse", canonical_name
+    if any(w in key for w in ("hähnchen", "pute", "rind", "schwein", "lachs", "fisch", "wurst", "hack")):
+        return "Fleisch & Fisch", canonical_name
+    if any(w in key for w in ("milch", "joghurt", "quark", "sahne", "butter")):
+        return "Eier & Molkerei", canonical_name
+    if any(w in key for w in ("nudeln", "spaghetti", "penne", "fusilli", "tagliatelle")):
+        return "Nudeln & Kartoffelprodukte", canonical_name
+    if any(w in key for w in ("reis", "linsen", "couscous", "quinoa", "bulgur")):
+        return "Reis & Getreide", canonical_name
+
+    return None, canonical_name
+
+
+def parse_ingredient_entry(
+    raw_item: dict[str, Any] | str,
+    *,
+    scale_factor: float = 1.0,
+    substitutions: dict[str, str] | None = None,
+    pantry_config: dict[str, list[str]] | None = None,
+    ingredient_cache: dict[str, dict[str, str]] | None = None,
+) -> NormalizedIngredient | None:
+    """Parse, clean, scale, and normalize a single Cookidoo ingredient."""
+    if isinstance(raw_item, str):
+        raw_text = raw_item.strip()
+        if not raw_text:
+            return None
+        match = _LEADING_QTY_RE.match(raw_text)
+        if match:
+            qty_str = match.group("qty")
+            unit_raw = match.group("unit")
+            name_raw = match.group("name")
+            # If unit_raw wasn't an actual unit (e.g. "2 rote Paprika"), push it back into name
+            norm_u = _normalize_unit(unit_raw)
+            if unit_raw and norm_u not in _UNIT_MAP.values():
+                name_raw = f"{unit_raw} {name_raw}"
+                unit_raw = ""
+        else:
+            qty_str = ""
+            unit_raw = ""
+            name_raw = raw_text
+        raw_display = raw_text
+    else:
+        name_raw = str(raw_item.get("name") or "").strip()
+        desc_raw = str(raw_item.get("description") or "").strip()
+        if not name_raw:
+            return None
+        raw_display = f"{desc_raw} {name_raw}".strip() if desc_raw else name_raw
+        qty_str = ""
+        unit_raw = ""
+        if desc_raw:
+            m_desc = _DESC_QTY_UNIT_RE.match(desc_raw)
+            if m_desc:
+                qty_str = m_desc.group("qty") or ""
+                unit_raw = m_desc.group("unit") or ""
+                rest = (m_desc.group("rest") or "").strip()
+                if rest and not unit_raw:
+                    unit_raw = rest
+
+    # Extract embedded weight/volume from "(400 g)" in either name or description
+    combined_for_paren = (
+        raw_item if isinstance(raw_item, str)
+        else f"{raw_item.get('description', '')} {raw_item.get('name', '')}"
+    )
+    paren_match = _PAREN_WEIGHT_RE.search(combined_for_paren)
+
+    qty = _parse_number(qty_str)
+    unit = _normalize_unit(unit_raw)
+
+    # Check if paren weight gives us exact g/ml for a container like "1 Dose (400 g)"
+    if paren_match and (unit in _CONTAINER_UNITS or unit == "" or unit == "stk"):
+        p_amt = _parse_number(paren_match.group("amt"))
+        p_unit = _normalize_unit(paren_match.group("unit"))
+        if p_amt is not None and p_unit in ("g", "kg", "ml", "l"):
+            multiplier = qty if (qty is not None and unit in _CONTAINER_UNITS) else 1.0
+            qty = p_amt * multiplier
+            unit = p_unit
+
+    cleaned = clean_ingredient_name(name_raw)
+    if not cleaned:
+        return None
+
+    # Apply household substitutions (e.g. Gluten-Free) before canonicalization
+    substituted_name, sub_applied = apply_substitutions(cleaned, substitutions)
+    canonical = canonicalize_ingredient_name(substituted_name)
+    lower_canon = canonical.lower()
+
+    # Handle trace units (TL, EL, Prise, Messerspitze)
+    is_trace = False
+    el_equiv = 0.0
+    if unit in _TRACE_UNITS:
+        is_trace = True
+        base_qty = (qty if qty is not None else 1.0) * scale_factor
+        if unit == "el":
+            el_equiv = base_qty
+        elif unit == "tl":
+            el_equiv = base_qty / 3.0
+        # Keep amount/unit for potential threshold promotion (e.g. >= 4 EL Tomatenmark)
+        final_amount = round(base_qty, 2)
+        final_unit = "trace"
+    else:
+        base_qty = (qty if qty is not None else 1.0) * scale_factor
+
+        # Container default fallback if no explicit weight was found
+        if unit in _CONTAINER_UNITS:
+            if lower_canon in CONTAINER_DEFAULTS:
+                def_amt, def_unit = CONTAINER_DEFAULTS[lower_canon]
+                base_qty = base_qty * def_amt
+                unit = def_unit
+            else:
+                unit = "stk"
+
+        # Normalize kg -> g, l -> ml
+        if unit == "kg":
+            base_qty *= 1000.0
+            unit = "g"
+        elif unit == "l":
+            base_qty *= 1000.0
+            unit = "ml"
+
+        # Convert Cookidoo liquid weights (g) to ml
+        if unit == "g" and lower_canon in LIQUID_GRAM_EQUIVALENTS:
+            unit = "ml"
+
+        # Piece heuristics
+        if unit in ("", "stk", "zehe", "bund", "zweig", "stiel", "kopf", "stange", "scheibe", "handvoll"):
+            if lower_canon in COUNT_ITEMS:
+                canonical = COUNT_ITEMS[lower_canon]
+                lower_canon = canonical.lower()
+                final_amount = float(max(1, math.ceil(base_qty)))
+                final_unit = "stk"
+            elif lower_canon in PIECE_TO_GRAMS and unit in ("", "stk"):
+                grams_per_piece, canon_plural = PIECE_TO_GRAMS[lower_canon]
+                canonical = canon_plural
+                lower_canon = canonical.lower()
+                final_amount = round(base_qty * grams_per_piece, 1)
+                final_unit = "g"
+            else:
+                final_amount = float(max(1, math.ceil(base_qty)))
+                final_unit = "stk"
+        elif unit in ("g", "ml"):
+            final_amount = round(base_qty, 1)
+            final_unit = unit
+        else:
+            final_amount = float(max(1, math.ceil(base_qty)))
+            final_unit = "stk"
+
+    # Pantry classification
+    pantry_cfg = pantry_config or {}
+    always_ignore = pantry_cfg.get("always_ignore", [])
+    check_at_home = pantry_cfg.get("check_at_home", [])
+
+    if _matches_pantry_list(canonical, always_ignore):
+        bucket = "always_ignore"
+    elif is_trace:
+        bucket = "always_ignore"
+    elif _matches_pantry_list(canonical, check_at_home):
+        bucket = "pantry_check"
+    else:
+        bucket = "to_buy"
+
+    category, product = resolve_flaschenpost_category(canonical, ingredient_cache)
+
+    return NormalizedIngredient(
+        raw_name=raw_display,
+        canonical_name=canonical,
+        amount=final_amount,
+        unit=final_unit,
+        pantry_bucket=bucket,
+        category=category,
+        product=product,
+        substitution=sub_applied,
+        is_trace=is_trace,
+        el_equivalent=el_equiv,
+    )
+
+
+def _format_number_de(val: float) -> str:
+    """Format number in German style without unnecessary trailing zeros."""
+    if abs(val - round(val)) < 1e-6:
+        return str(round(val))
+    formatted = f"{val:.2f}".rstrip("0").rstrip(".")
+    return formatted.replace(".", ",")
+
+
+def format_amount_display(amount: float, unit: str) -> str:
+    """Format aggregated amount + unit for display and Flaschenpost item syntax."""
+    if unit == "g":
+        if amount >= 1000.0:
+            kg = round(amount / 1000.0, 2)
+            return f"{_format_number_de(kg)}kg"
+        return f"{round(amount)}g"
+    if unit == "ml":
+        if amount >= 1000.0:
+            liters = round(amount / 1000.0, 2)
+            return f"{_format_number_de(liters)}L"
+        return f"{round(amount)}ml"
+    if unit == "stk":
+        return str(max(1, round(amount)))
+    return ""
+
+
+def format_flaschenpost_item(
+    amount: float,
+    unit: str,
+    category: str | None,
+    product: str,
+) -> str:
+    """Format item in exact `flaschenpost` shopping list syntax."""
+    amt_str = format_amount_display(amount, unit)
+    target = f"{category}::{product}" if category else product
+    if amt_str:
+        return f"{amt_str} {target}"
+    return target
+
+
+def aggregate_week_ingredients(
+    slots: list[dict[str, Any]],
+    *,
+    taste_profile: dict[str, Any],
+    pantry_config: dict[str, list[str]],
+    ingredient_cache: dict[str, dict[str, str]] | None = None,
+    previous_checked_map: dict[str, bool] | None = None,
+) -> dict[str, Any]:
+    """Aggregate, scale, substitute, and classify ingredients across planned week slots.
+
+    Returns:
+      {
+        "to_buy": [...],
+        "pantry_check": [...],
+        "ignored": [...],
+        "slot_substitutions": {day_key: ["Nudeln → GF Nudeln", ...]}
+      }
+    """
+    substitutions = dict(taste_profile.get("substitutions") or {})
+    default_portions = int(taste_profile.get("default_portions") or 2)
+    prev_checked = previous_checked_map or {}
+
+    # Keyed by (canonical_lower, unit) so same ingredient in g + stk stays distinct unless merged
+    grouped: dict[tuple[str, str], dict[str, Any]] = {}
+    trace_totals: dict[str, dict[str, Any]] = {}
+    slot_substitutions: dict[str, list[str]] = {}
+
+    for slot in slots:
+        recipe = slot.get("recipe")
+        if not recipe:
+            continue
+        day_key = str(slot.get("day_key") or "")
+        day_short = str(slot.get("day_short") or day_key.upper())
+        recipe_portions = int(recipe.get("portions") or default_portions or 2)
+        target_portions = int(slot.get("portions_override") or default_portions or 2)
+        scale_factor = (
+            float(target_portions) / float(recipe_portions)
+            if recipe_portions > 0
+            else 1.0
+        )
+
+        day_subs: list[str] = []
+        for raw_ing in recipe.get("ingredients") or []:
+            parsed = parse_ingredient_entry(
+                raw_ing,
+                scale_factor=scale_factor,
+                substitutions=substitutions,
+                pantry_config=pantry_config,
+                ingredient_cache=ingredient_cache,
+            )
+            if parsed is None:
+                continue
+
+            if parsed.substitution:
+                orig_k, rep_v = parsed.substitution
+                label = f"{orig_k} → {rep_v}"
+                if label not in day_subs:
+                    day_subs.append(label)
+
+            canon_key = parsed.canonical_name.lower()
+
+            if parsed.is_trace:
+                # Track trace amounts separately so e.g. >= 4 EL Tomatenmark promotes to 1 item
+                t_entry = trace_totals.setdefault(
+                    canon_key,
+                    {
+                        "canonical_name": parsed.canonical_name,
+                        "el_equiv": 0.0,
+                        "pantry_bucket": parsed.pantry_bucket,
+                        "category": parsed.category,
+                        "product": parsed.product,
+                        "source_days": [],
+                        "raw_sources": [],
+                        "substitution": parsed.substitution,
+                    },
+                )
+                t_entry["el_equiv"] += parsed.el_equivalent
+                if day_short and day_short not in t_entry["source_days"]:
+                    t_entry["source_days"].append(day_short)
+                if parsed.raw_name not in t_entry["raw_sources"]:
+                    t_entry["raw_sources"].append(parsed.raw_name)
+                continue
+
+            g_key = (canon_key, parsed.unit)
+            if g_key not in grouped:
+                grouped[g_key] = {
+                    "item_key": f"{canon_key}::{parsed.unit}",
+                    "canonical_name": parsed.canonical_name,
+                    "amount": 0.0,
+                    "unit": parsed.unit,
+                    "pantry_bucket": parsed.pantry_bucket,
+                    "category": parsed.category,
+                    "product": parsed.product,
+                    "source_days": [],
+                    "raw_sources": [],
+                    "substitution": (
+                        f"{parsed.substitution[0]} → {parsed.substitution[1]}"
+                        if parsed.substitution
+                        else None
+                    ),
+                }
+            entry = grouped[g_key]
+            entry["amount"] = round(entry["amount"] + parsed.amount, 2)
+            if day_short and day_short not in entry["source_days"]:
+                entry["source_days"].append(day_short)
+            if parsed.raw_name not in entry["raw_sources"]:
+                entry["raw_sources"].append(parsed.raw_name)
+
+        if day_subs:
+            slot_substitutions[day_key] = day_subs
+
+    # Promote trace ingredients that exceed threshold (e.g. >= 4 EL Tomatenmark)
+    always_ignore_list = pantry_config.get("always_ignore", [])
+    check_home_list = pantry_config.get("check_at_home", [])
+    for canon_key, t_entry in trace_totals.items():
+        if t_entry["el_equiv"] >= 4.0 and not _matches_pantry_list(
+            t_entry["canonical_name"], always_ignore_list
+        ):
+            bucket = (
+                "pantry_check"
+                if _matches_pantry_list(t_entry["canonical_name"], check_home_list)
+                else "to_buy"
+            )
+            g_key = (canon_key, "stk")
+            if g_key in grouped:
+                grouped[g_key]["amount"] += 1.0
+            else:
+                grouped[g_key] = {
+                    "item_key": f"{canon_key}::stk",
+                    "canonical_name": t_entry["canonical_name"],
+                    "amount": 1.0,
+                    "unit": "stk",
+                    "pantry_bucket": bucket,
+                    "category": t_entry["category"],
+                    "product": t_entry["product"],
+                    "source_days": t_entry["source_days"],
+                    "raw_sources": t_entry["raw_sources"],
+                    "substitution": (
+                        f"{t_entry['substitution'][0]} → {t_entry['substitution'][1]}"
+                        if t_entry["substitution"]
+                        else None
+                    ),
+                }
+        else:
+            # Keep in ignored accordion for transparency
+            g_key = (canon_key, "trace")
+            grouped[g_key] = {
+                "item_key": f"{canon_key}::trace",
+                "canonical_name": t_entry["canonical_name"],
+                "amount": 0.0,
+                "unit": "trace",
+                "pantry_bucket": "always_ignore",
+                "category": t_entry["category"],
+                "product": t_entry["product"],
+                "source_days": t_entry["source_days"],
+                "raw_sources": t_entry["raw_sources"],
+                "substitution": None,
+            }
+
+    to_buy: list[dict[str, Any]] = []
+    pantry_check: list[dict[str, Any]] = []
+    ignored: list[dict[str, Any]] = []
+
+    for entry in sorted(grouped.values(), key=lambda x: x["canonical_name"].lower()):
+        item_key = entry["item_key"]
+        fp_string = format_flaschenpost_item(
+            entry["amount"],
+            entry["unit"],
+            entry["category"],
+            entry["product"],
+        )
+        amt_disp = format_amount_display(entry["amount"], entry["unit"])
+        default_checked = entry["pantry_bucket"] == "to_buy"
+        checked = prev_checked.get(item_key, default_checked)
+
+        item_obj = {
+            "item_key": item_key,
+            "canonical_name": entry["canonical_name"],
+            "amount": entry["amount"],
+            "unit": entry["unit"],
+            "display_amount": amt_disp,
+            "category": entry["category"],
+            "product": entry["product"],
+            "flaschenpost_item": fp_string,
+            "pantry_bucket": entry["pantry_bucket"],
+            "checked": checked,
+            "source_days": entry["source_days"],
+            "raw_sources": entry["raw_sources"],
+            "substitution": entry["substitution"],
+            "stock_status": "unchecked",
+            "stock_price_eur": None,
+            "stock_product_name": None,
+        }
+
+        if entry["pantry_bucket"] == "to_buy":
+            to_buy.append(item_obj)
+        elif entry["pantry_bucket"] == "pantry_check":
+            pantry_check.append(item_obj)
+        else:
+            ignored.append(item_obj)
+
+    return {
+        "to_buy": to_buy,
+        "pantry_check": pantry_check,
+        "ignored": ignored,
+        "slot_substitutions": slot_substitutions,
+    }

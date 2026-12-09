@@ -1,0 +1,55 @@
+generate_week:
+  name: Wochenplan generieren
+  description: Erstellt einen neuen Wochenplan-Entwurf (behält gesperrte/gepinnte Tage bei).
+  fields:
+    target_week_start:
+      name: Wochenstart (Montag)
+      description: Optionales Startdatum im Format YYYY-MM-DD (Standard ist die nächste bzw. aktuelle Woche).
+      example: "2026-12-14"
+      selector:
+        text:
+    ignore_existing_locks:
+      name: Gesperrte Tage überschreiben
+      default: false
+      selector:
+        boolean:
+    config_entry_id:
+      name: Integrationseintrag
+      selector:
+        config_entry:
+          integration: cookidoo_mealplanner
+
+commit_week:
+  name: Woche planen & an Flaschenpost senden
+  description: Überträgt den aktuellen Wochenplan in den Cookidoo-Kalender und speichert die Einkaufsliste in Flaschenpost.
+  fields:
+    add_to_cart:
+      name: Direkt in den Flaschenpost-Warenkorb legen
+      description: Fügt die Liste "Mealplan" (optional zusammen mit "Every week") direkt in den Warenkorb ein.
+      selector:
+        boolean:
+    clear_calendar:
+      name: Bestehende Cookidoo-Tageseinträge ersetzen
+      default: true
+      selector:
+        boolean:
+    config_entry_id:
+      name: Integrationseintrag
+      selector:
+        config_entry:
+          integration: cookidoo_mealplanner
+
+sync_recipes:
+  name: Cookidoo-Rezepte synchronisieren
+  description: Lädt alle gespeicherten Cookidoo-Kollektionen, Listen und eigene Rezepte neu.
+  fields:
+    force:
+      name: Alle Rezeptdetails neu laden
+      default: false
+      selector:
+        boolean:
+    config_entry_id:
+      name: Integrationseintrag
+      selector:
+        config_entry:
+          integration: cookidoo_mealplanner

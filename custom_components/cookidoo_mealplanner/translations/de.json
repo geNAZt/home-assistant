@@ -1,0 +1,78 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Cookidoo-Konto verbinden",
+        "description": "Melde dich mit deinen Cookidoo-Zugangsdaten an. Anmeldung und Zugriff auf die Cookidoo-Vollkatalog-Suche werden automatisch geprüft.",
+        "data": {
+          "email": "E-Mail-Adresse",
+          "password": "Passwort",
+          "country": "Land (z. B. de)",
+          "language": "Sprache (z. B. de-DE)"
+        }
+      },
+      "flaschenpost": {
+        "title": "Flaschenpost-Anbindung",
+        "description": "Lege fest, auf welche Flaschenpost-Einkaufsliste die Wochenzutaten gespeichert werden sollen.",
+        "data": {
+          "target_list_name": "Ziel-Einkaufsliste in Flaschenpost",
+          "every_week_list_name": "Wiederkehrende Liste (z. B. Every week)",
+          "verify_warehouse_stock": "Live-Verfügbarkeit im lokalen Flaschenpost-Lager prüfen",
+          "auto_add_to_cart": "Standardmäßig direkt mit 'Every week' in den Warenkorb legen",
+          "clear_calendar_on_commit": "Vorhandene Cookidoo-Tageseinträge beim Planen ersetzen"
+        }
+      },
+      "llm": {
+        "title": "Optionales lokales KI-Modell (OpenAI-kompatibel)",
+        "description": "Optional: URL zu lokalem llama.cpp / Ollama / LiteLLM Endpunkt für smarte Suchanfragen, Menü-Synergien und Zutaten-Normalisierung. Leer lassen für deterministischen Modus.",
+        "data": {
+          "llm_base_url": "API Base URL (z. B. http://192.168.1.50:11434/v1)",
+          "llm_api_key": "API Key (optional)",
+          "llm_model": "Modellname (z. B. qwen2.5:14b)",
+          "test_connection": "Verbindung jetzt testen"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Cookidoo erneut anmelden",
+        "description": "Die Cookidoo-Sitzung ist abgelaufen. Bitte Zugangsdaten erneut bestätigen.",
+        "data": {
+          "email": "E-Mail-Adresse",
+          "password": "Passwort"
+        }
+      }
+    },
+    "error": {
+      "invalid_auth": "Ungültige Cookidoo-Zugangsdaten.",
+      "cannot_connect": "Verbindung zu Cookidoo fehlgeschlagen.",
+      "cannot_connect_search": "Cookidoo-Anmeldung erfolgreich, aber die Katalog-Suche ist derzeit nicht erreichbar.",
+      "cannot_connect_llm": "LLM-Endpunkt nicht erreichbar oder hat kein gültiges JSON geliefert.",
+      "unknown": "Unerwarteter Fehler bei der Einrichtung."
+    },
+    "abort": {
+      "already_configured": "Dieses Cookidoo-Konto ist bereits eingerichtet.",
+      "reauth_successful": "Cookidoo-Anmeldung erfolgreich aktualisiert."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Cookidoo Mealplanner Einstellungen",
+        "description": "Flaschenpost-Ziel und optionalen LLM-Endpunkt anpassen.",
+        "data": {
+          "target_list_name": "Ziel-Einkaufsliste in Flaschenpost",
+          "every_week_list_name": "Wiederkehrende Liste (z. B. Every week)",
+          "verify_warehouse_stock": "Live-Verfügbarkeit im lokalen Flaschenpost-Lager prüfen",
+          "auto_add_to_cart": "Standardmäßig direkt in den Warenkorb legen",
+          "clear_calendar_on_commit": "Vorhandene Cookidoo-Tageseinträge beim Planen ersetzen",
+          "llm_base_url": "LLM API Base URL (optional)",
+          "llm_api_key": "LLM API Key (optional)",
+          "llm_model": "LLM Modellname",
+          "test_connection": "LLM-Verbindung beim Speichern testen"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect_llm": "LLM-Endpunkt nicht erreichbar oder hat kein gültiges JSON geliefert."
+    }
+  }
+}

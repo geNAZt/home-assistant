@@ -1,0 +1,1398 @@
+"""DataUpdateCoordinator and orchestration for Cookidoo Mealplanner."""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import date, datetime, timedelta
+import logging
+from typing import Any
+
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
+from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.util import dt as dt_util
+
+from .catalog_search import CATEGORY_FILTER_MAP, CookidooCatalogSearchClient
+from .const import (
+    CONF_AUTO_ADD_TO_CART,
+    CONF_CLEAR_CALENDAR_ON_COMMIT,
+    CONF_COUNTRY,
+    CONF_EMAIL,
+    CONF_EVERY_WEEK_LIST_NAME,
+    CONF_LANGUAGE,
+    CONF_LLM_API_KEY,
+    CONF_LLM_BASE_URL,
+    CONF_LLM_MODEL,
+    CONF_PASSWORD,
+    CONF_TARGET_LIST_NAME,
+    CONF_TOKEN,
+    CONF_VERIFY_WAREHOUSE_STOCK,
+    DEFAULT_AUTO_ADD_TO_CART,
+    DEFAULT_CLEAR_CALENDAR_ON_COMMIT,
+    DEFAULT_COUNTRY,
+    DEFAULT_DISCOVERY_RATIO,
+    DEFAULT_EVERY_WEEK_LIST_NAME,
+    DEFAULT_LANGUAGE,
+    DEFAULT_MIN_RATING,
+    DEFAULT_TARGET_LIST_NAME,
+    DEFAULT_VERIFY_WAREHOUSE_STOCK,
+    DOMAIN,
+    STATUS_COMMITTED,
+    STATUS_DRAFT_READY,
+    STATUS_EMPTY,
+    STATUS_GENERATING,
+    SYNC_INTERVAL,
+    WEEKDAY_META,
+    WEEKDAYS,
+)
+from .cookidoo_client import (
+    CookidooMealplannerAuthError,
+    CookidooMealplannerClient,
+    CookidooMealplannerConnectionError,
+    async_create_cookidoo_client,
+)
+from .llm_helper import LocalLlmHelper
+from .normalizer import format_amount_display, format_flaschenpost_item
+from .planner import (
+    _recipe_contains_disliked,
+    compute_target_week_start,
+    filter_candidates,
+    format_week_label,
+    generate_week_plan,
+    get_cooldown_recipe_ids,
+    refresh_draft_metadata,
+    score_recipe_for_slot,
+    swap_slot_recipe,
+)
+from .store import CookidooMealplannerStore
+
+_LOGGER = logging.getLogger(__name__)
+
+
+class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
+    """Coordinates Cookidoo full-catalog search, draft planning, LLM assistance, and Flaschenpost export."""
+
+    config_entry: ConfigEntry
+
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        entry: ConfigEntry,
+        store: CookidooMealplannerStore,
+        cookidoo_client: CookidooMealplannerClient,
+        llm: LocalLlmHelper,
+    ) -> None:
+        """Initialize the coordinator."""
+        super().__init__(
+            hass,
+            _LOGGER,
+            name=DOMAIN,
+            update_interval=SYNC_INTERVAL,
+            config_entry=entry,
+        )
+        self.store = store
+        self.cookidoo_client = cookidoo_client
+        self.catalog_search = CookidooCatalogSearchClient(
+            cookidoo_client.cookidoo, cookidoo_client.session
+        )
+        self.llm = llm
+        self.is_generating = False
+        self.is_syncing = False
+        self._flaschenpost_categories: list[str] = []
+        self._stock_task: asyncio.Task[None] | None = None
+        self._replenish_task: asyncio.Task[None] | None = None
+        self._sync_lock = asyncio.Lock()
+        self._generate_lock = asyncio.Lock()
+        self._recent_search_hits: dict[str, dict[str, Any]] = {}
+
+    @classmethod
+    async def async_create(
+        cls, hass: HomeAssistant, entry: ConfigEntry
+    ) -> CookidooMealplannerCoordinator:
+        """Build coordinator, restore storage, and configure Cookidoo + LLM clients."""
+        store = CookidooMealplannerStore(hass, entry.entry_id)
+        await store.async_load()
+
+        @callback
+        def _on_token_update(token_dict: dict[str, Any]) -> None:
+            hass.config_entries.async_update_entry(
+                entry, data={**entry.data, CONF_TOKEN: token_dict}
+            )
+
+        raw_cookidoo, session = await async_create_cookidoo_client(
+            hass,
+            email=entry.data[CONF_EMAIL],
+            password=entry.data[CONF_PASSWORD],
+            country=entry.data.get(CONF_COUNTRY, DEFAULT_COUNTRY),
+            language=entry.data.get(CONF_LANGUAGE, DEFAULT_LANGUAGE),
+            token_data=entry.data.get(CONF_TOKEN),
+            on_token_update=_on_token_update,
+        )
+        client = CookidooMealplannerClient(raw_cookidoo, session)
+        llm = cls._build_llm(hass, entry)
+        return cls(hass, entry, store, client, llm)
+
+    @staticmethod
+    def _build_llm(hass: HomeAssistant, entry: ConfigEntry) -> LocalLlmHelper:
+        """Construct LocalLlmHelper from options or data."""
+        cfg = {**entry.data, **entry.options}
+        return LocalLlmHelper(
+            hass,
+            base_url=str(cfg.get(CONF_LLM_BASE_URL) or ""),
+            api_key=str(cfg.get(CONF_LLM_API_KEY) or ""),
+            model=str(cfg.get(CONF_LLM_MODEL) or ""),
+        )
+
+    def refresh_settings_from_entry(self) -> None:
+        """Refresh LLM client when options change."""
+        self.llm = self._build_llm(self.hass, self.config_entry)
+        self.async_set_updated_data(self.build_status_summary())
+
+    @property
+    def target_list_name(self) -> str:
+        """Return target Flaschenpost shopping list name."""
+        cfg = {**self.config_entry.data, **self.config_entry.options}
+        return str(cfg.get(CONF_TARGET_LIST_NAME) or DEFAULT_TARGET_LIST_NAME)
+
+    @property
+    def every_week_list_name(self) -> str:
+        """Return recurring Flaschenpost shopping list name to merge if auto-cart is enabled."""
+        cfg = {**self.config_entry.data, **self.config_entry.options}
+        return str(cfg.get(CONF_EVERY_WEEK_LIST_NAME) or DEFAULT_EVERY_WEEK_LIST_NAME)
+
+    @property
+    def verify_warehouse_stock(self) -> bool:
+        """Return True if live Flaschenpost stock checks are enabled."""
+        cfg = {**self.config_entry.data, **self.config_entry.options}
+        return bool(cfg.get(CONF_VERIFY_WAREHOUSE_STOCK, DEFAULT_VERIFY_WAREHOUSE_STOCK))
+
+    @property
+    def default_auto_add_to_cart(self) -> bool:
+        """Return default setting for merging into Flaschenpost cart on commit."""
+        cfg = {**self.config_entry.data, **self.config_entry.options}
+        return bool(cfg.get(CONF_AUTO_ADD_TO_CART, DEFAULT_AUTO_ADD_TO_CART))
+
+    @property
+    def clear_calendar_on_commit(self) -> bool:
+        """Return whether existing Cookidoo calendar meals on target days are replaced."""
+        cfg = {**self.config_entry.data, **self.config_entry.options}
+        return bool(cfg.get(CONF_CLEAR_CALENDAR_ON_COMMIT, DEFAULT_CLEAR_CALENDAR_ON_COMMIT))
+
+    def get_status(self) -> str:
+        """Return current status string for sensor."""
+        if self.is_generating or self.is_syncing:
+            return STATUS_GENERATING
+        draft = self.store.current_week_draft
+        if not draft or not any(s.get("recipe") for s in (draft.get("slots") or [])):
+            return STATUS_EMPTY
+        if draft.get("status") == "committed":
+            return STATUS_COMMITTED
+        return STATUS_DRAFT_READY
+
+    def build_status_summary(self) -> dict[str, Any]:
+        """Build lightweight status & attributes dict for HA sensor (never stores big pools)."""
+        draft = self.store.current_week_draft or {}
+        slots = draft.get("slots") or []
+        planned_count = sum(1 for s in slots if s.get("recipe"))
+        return {
+            "status": self.get_status(),
+            "week_label": draft.get("week_label") or "",
+            "week_start": draft.get("week_start") or "",
+            "planned_count": planned_count,
+            "to_buy_count": len(draft.get("to_buy") or []),
+            "recipe_pool_size": len(self.store.recipe_pool),
+            "target_flaschenpost_list": self.target_list_name,
+            "last_synced": self.store.last_synced,
+            "committed_at": draft.get("committed_at"),
+        }
+
+    def get_full_ui_state(self) -> dict[str, Any]:
+        """Return complete state payload for WebSocket API & Lovelace card."""
+        pool = self.store.recipe_pool
+        banned_ids = [
+            str(x) for x in (self.store.taste_profile.get("banned_recipe_ids") or [])
+        ]
+        banned_recipes = [
+            {
+                "recipe_id": rid,
+                "title": pool[rid]["title"] if rid in pool else rid,
+                "image_url": pool[rid].get("image_url") if rid in pool else None,
+            }
+            for rid in banned_ids
+        ]
+
+        all_tags: set[str] = set()
+        for rec in pool.values():
+            all_tags.update(str(c) for c in (rec.get("categories") or []) if c)
+            all_tags.update(str(c) for c in (rec.get("collections") or []) if c)
+
+        return {
+            "status": self.get_status(),
+            "draft": self.store.current_week_draft,
+            "profile": self.store.taste_profile,
+            "pantry": self.store.pantry_config,
+            "pool_stats": {
+                "total": len(pool),
+                "favorites_count": len(self.store.favorites_pool),
+                "cache_count": len(self.store.recipe_detail_cache),
+                "last_synced": self.store.last_synced,
+                "available_tags": sorted(all_tags)[:40],
+                "banned_recipes": banned_recipes,
+            },
+            "history": self.store.cooking_history[-25:],
+            "settings": {
+                "target_list_name": self.target_list_name,
+                "every_week_list_name": self.every_week_list_name,
+                "verify_warehouse_stock": self.verify_warehouse_stock,
+                "default_auto_add_to_cart": self.default_auto_add_to_cart,
+                "clear_calendar_on_commit": self.clear_calendar_on_commit,
+                "llm_enabled": self.llm.is_configured,
+                "flaschenpost_available": self.hass.services.has_service(
+                    "flaschenpost", "save_shopping_list"
+                ),
+            },
+        }
+
+    def _out_of_stock_terms(self) -> set[str]:
+        """Return lowercase product/ingredient names marked out-of-stock in current draft."""
+        draft = self.store.current_week_draft
+        if not draft:
+            return set()
+        terms: set[str] = set()
+        for item in draft.get("to_buy") or []:
+            if item.get("stock_status") == "not_found":
+                if item.get("canonical_name"):
+                    terms.add(str(item["canonical_name"]).lower())
+                if item.get("product"):
+                    terms.add(str(item["product"]).lower())
+        return terms
+
+    async def _async_update_data(self) -> dict[str, Any]:
+        """Periodic daily refresh of Cookidoo favorites & initial draft bootstrap."""
+        should_sync = True
+        if self.store.last_synced and self.store.favorites_pool:
+            try:
+                last_dt = datetime.fromisoformat(self.store.last_synced)
+                if (dt_util.utcnow() - last_dt).total_seconds() < 12 * 3600:
+                    should_sync = False
+            except ValueError:
+                pass
+
+        if should_sync:
+            try:
+                await self.async_sync_recipes(force=False, notify=False)
+            except CookidooMealplannerAuthError as err:
+                raise ConfigEntryAuthFailed(
+                    "Cookidoo-Anmeldung abgelaufen oder ungültig"
+                ) from err
+            except CookidooMealplannerConnectionError as err:
+                if not self.store.recipe_pool:
+                    raise UpdateFailed(f"Cookidoo nicht erreichbar: {err}") from err
+                _LOGGER.warning(
+                    "Cookidoo favorites sync failed during background refresh (keeping %d cached recipes): %s",
+                    len(self.store.recipe_pool),
+                    err,
+                )
+
+        if self.store.current_week_draft is None:
+            try:
+                await self.async_generate_week(notify=False)
+            except Exception as err:
+                _LOGGER.warning("Initial automatic week generation deferred: %s", err)
+
+        return self.build_status_summary()
+
+    async def async_sync_recipes(
+        self, *, force: bool = False, notify: bool = True
+    ) -> dict[str, Any]:
+        """Sync managed collections, custom collections, and created recipes (Favorites Boost)."""
+        async with self._sync_lock:
+            self.is_syncing = True
+            if notify:
+                self.async_set_updated_data(self.build_status_summary())
+            try:
+                synced_favs = await self.cookidoo_client.async_sync_recipe_pool(
+                    existing_pool=self.store.favorites_pool,
+                    force_refresh_details=force,
+                )
+                self.store.favorites_pool = synced_favs
+                for rec in synced_favs.values():
+                    if rec.get("ingredients"):
+                        self.store.put_cached_detail(rec)
+                self.store.last_synced = dt_util.utcnow().isoformat()
+                if self.store.current_week_draft:
+                    refresh_draft_metadata(
+                        self.store.current_week_draft,
+                        self.store.recipe_pool,
+                        self.store.taste_profile,
+                        self.store.pantry_config,
+                        self.store.cooking_history,
+                        ingredient_cache=self.store.ingredient_cache,
+                        out_of_stock_terms=self._out_of_stock_terms(),
+                    )
+                await self.store.async_save_data()
+                await self.store.async_save_detail_cache()
+            finally:
+                self.is_syncing = False
+                if notify:
+                    self.async_set_updated_data(self.build_status_summary())
+        return {
+            "pool_size": len(self.store.recipe_pool),
+            "favorites_count": len(self.store.favorites_pool),
+            "last_synced": self.store.last_synced,
+        }
+
+    async def _async_fetch_flaschenpost_categories(self) -> list[str]:
+        """Fetch top-level and subcategory names from flaschenpost integration."""
+        if self._flaschenpost_categories:
+            return self._flaschenpost_categories
+        if not self.hass.services.has_service("flaschenpost", "get_categories"):
+            return []
+        try:
+            resp = await self.hass.services.async_call(
+                "flaschenpost",
+                "get_categories",
+                {},
+                blocking=True,
+                return_response=True,
+            )
+            cats: list[str] = []
+            for cat in (resp or {}).get("categories") or []:
+                if isinstance(cat, dict) and cat.get("name"):
+                    cats.append(str(cat["name"]))
+                    for sub in cat.get("subcategories") or []:
+                        if isinstance(sub, dict) and sub.get("name"):
+                            cats.append(str(sub["name"]))
+            self._flaschenpost_categories = list(dict.fromkeys(cats))
+        except Exception as err:
+            _LOGGER.debug("Could not fetch flaschenpost categories: %s", err)
+        return self._flaschenpost_categories
+
+    async def _async_enrich_uncached_ingredients_with_llm(self, draft: dict[str, Any]) -> None:
+        """Use optional LLM in background to resolve uncategorized ingredients & cache them."""
+        if not self.llm.is_configured:
+            return
+        uncached: list[str] = []
+        for bucket in ("to_buy", "pantry_check"):
+            for item in draft.get(bucket) or []:
+                cname = str(item.get("canonical_name") or "")
+                key = cname.lower()
+                if (
+                    cname
+                    and not item.get("category")
+                    and key not in self.store.ingredient_cache
+                    and cname not in uncached
+                ):
+                    uncached.append(cname)
+        if not uncached:
+            return
+
+        categories = await self._async_fetch_flaschenpost_categories()
+        if not categories:
+            categories = [
+                "Obst & Gemüse",
+                "Eier & Molkerei",
+                "Käse",
+                "Fleisch & Fisch",
+                "Kochen & Vorrat",
+                "Reis & Getreide",
+                "Nudeln & Kartoffelprodukte",
+                "Saucen",
+                "Backwaren",
+                "Tiefkühl",
+                "Frisch & Fertig",
+            ]
+        resolved = await self.llm.async_normalize_ingredients(
+            uncached,
+            categories,
+            dict(self.store.taste_profile.get("substitutions") or {}),
+        )
+        if not resolved:
+            return
+        self.store.ingredient_cache.update(resolved)
+        await self.store.async_save_ingredient_cache()
+        refresh_draft_metadata(
+            draft,
+            self.store.recipe_pool,
+            self.store.taste_profile,
+            self.store.pantry_config,
+            self.store.cooking_history,
+            ingredient_cache=self.store.ingredient_cache,
+            out_of_stock_terms=self._out_of_stock_terms(),
+        )
+
+    def _schedule_stock_check(self) -> None:
+        """Schedule non-blocking live Flaschenpost warehouse stock verification."""
+        if not self.verify_warehouse_stock:
+            return
+        if not self.hass.services.has_service("flaschenpost", "search_products"):
+            return
+        if self._stock_task and not self._stock_task.done():
+            self._stock_task.cancel()
+        self._stock_task = self.hass.async_create_task(
+            self._async_run_stock_check(),
+            name="cookidoo_mealplanner_stock_check",
+        )
+
+    async def _async_run_stock_check(self) -> None:
+        """Verify availability & price estimate for draft items against Flaschenpost."""
+        draft = self.store.current_week_draft
+        if not draft:
+            return
+        sem = asyncio.Semaphore(4)
+        items = [
+            *(draft.get("to_buy") or []),
+            *(draft.get("pantry_check") or []),
+        ]
+
+        async def _check_one(item: dict[str, Any]) -> None:
+            query = str(item.get("product") or item.get("canonical_name") or "").strip()
+            if not query:
+                return
+            category = item.get("category")
+            async with sem:
+                try:
+                    payload: dict[str, Any] = {
+                        "query": query,
+                        "sort_by": "price",
+                        "only_available": True,
+                        "limit": 2,
+                    }
+                    if category:
+                        payload["category"] = category
+                    resp = await self.hass.services.async_call(
+                        "flaschenpost",
+                        "search_products",
+                        payload,
+                        blocking=True,
+                        return_response=True,
+                    )
+                    results = (resp or {}).get("results") or []
+                    if not results and category:
+                        payload.pop("category", None)
+                        resp = await self.hass.services.async_call(
+                            "flaschenpost",
+                            "search_products",
+                            payload,
+                            blocking=True,
+                            return_response=True,
+                        )
+                        results = (resp or {}).get("results") or []
+
+                    if results:
+                        best = results[0]
+                        item["stock_status"] = "in_stock"
+                        item["stock_price_eur"] = best.get("price_eur")
+                        item["stock_product_name"] = best.get("name")
+                    else:
+                        item["stock_status"] = "not_found"
+                        item["stock_price_eur"] = None
+                        item["stock_product_name"] = None
+                except Exception as err:
+                    _LOGGER.debug("Stock check failed for '%s': %s", query, err)
+                    item["stock_status"] = "unchecked"
+
+        await asyncio.gather(*(_check_one(it) for it in items))
+        await self.store.async_save_data()
+        self.async_set_updated_data(self.build_status_summary())
+
+    async def _async_build_weekly_candidate_pool(
+        self, taste_profile: dict[str, Any], *, target_hydrate_count: int = 38
+    ) -> dict[str, dict[str, Any]]:
+        """Sample full Cookidoo catalog in parallel, hydrate details, and blend favorites."""
+        await self.cookidoo_client.async_ensure_logged_in()
+
+        banned_ids = {str(x) for x in (taste_profile.get("banned_recipe_ids") or [])}
+        disliked = list(taste_profile.get("disliked_ingredients") or [])
+        raw_cooldown = taste_profile.get("cooldown_weeks")
+        cooldown_weeks = int(raw_cooldown if raw_cooldown is not None else 6)
+        recent_ids = get_cooldown_recipe_ids(
+            self.store.cooking_history, cooldown_weeks, dt_util.now().date()
+        )
+        raw_ratio = taste_profile.get("discovery_ratio")
+        discovery_ratio = int(
+            raw_ratio if raw_ratio is not None else DEFAULT_DISCOVERY_RATIO
+        )
+
+        # Optional LLM query expansion for richer semantic discovery
+        llm_queries: list[str] = []
+        if self.llm.is_configured:
+            try:
+                llm_queries = await self.llm.async_expand_search_queries(
+                    taste_profile, count=6
+                )
+            except Exception as err:
+                _LOGGER.debug("LLM query expansion skipped: %s", err)
+
+        catalog_hits: list[dict[str, Any]] = []
+        if discovery_ratio > 0:
+            try:
+                catalog_hits = await self.catalog_search.async_sample_weekly_candidates(
+                    taste_profile,
+                    llm_queries=llm_queries,
+                    per_query_hits=12,
+                )
+            except Exception as err:
+                _LOGGER.warning("Full-catalog sampling hit an error: %s", err)
+
+        # Pre-filter obvious banned/cooldown/title-disliked hits before hydrating full details
+        filtered_hits: list[dict[str, Any]] = []
+        for hit in catalog_hits:
+            rid = str(hit.get("recipe_id") or "")
+            if not rid or rid in banned_ids or rid in recent_ids:
+                continue
+            if _recipe_contains_disliked(hit, disliked):
+                continue
+            filtered_hits.append(hit)
+
+        favorites_ids = set(self.store.favorites_pool.keys())
+        hydrated_catalog: list[dict[str, Any]] = []
+        if filtered_hits:
+            hydrated_catalog = await self.cookidoo_client.async_fetch_recipe_details_batch(
+                filtered_hits[:target_hydrate_count],
+                self.store.get_cached_detail,
+                self.store.put_cached_detail,
+                favorites_ids=favorites_ids,
+                concurrency=5,
+            )
+            await self.store.async_save_detail_cache()
+
+        candidate_pool: dict[str, dict[str, Any]] = {}
+        for rec in hydrated_catalog:
+            candidate_pool[rec["recipe_id"]] = rec
+
+        # Include favorites pool unless user requested 100% brand-new catalog discoveries (or catalog was thin)
+        if discovery_ratio < 100 or len(candidate_pool) < 12:
+            for rid, fav in self.store.favorites_pool.items():
+                if rid not in candidate_pool:
+                    fav_copy = dict(fav)
+                    fav_copy["is_favorite"] = True
+                    fav_copy.setdefault("source", "favorite")
+                    candidate_pool[rid] = fav_copy
+
+        # Fallback to LRU detail cache if live catalog & favorites yielded too few dishes
+        if len(candidate_pool) < 8:
+            for rid, cached in self.store.recipe_detail_cache.items():
+                if rid not in candidate_pool:
+                    candidate_pool[rid] = dict(cached)
+
+        return candidate_pool
+
+    def _schedule_reserve_replenishment(self) -> None:
+        """Top up swap reserves in background without blocking the active swap."""
+        if self._replenish_task and not self._replenish_task.done():
+            return
+        self._replenish_task = self.hass.async_create_task(
+            self._async_replenish_reserves(),
+            name="cookidoo_mealplanner_replenish_reserves",
+        )
+
+    async def _async_replenish_reserves(self) -> None:
+        """Fetch & cache another batch of catalog hits and refresh slot alternatives queues."""
+        try:
+            extra_pool = await self._async_build_weekly_candidate_pool(
+                self.store.taste_profile, target_hydrate_count=18
+            )
+            draft = self.store.current_week_draft
+            if not draft or not extra_pool:
+                return
+            combined_pool = {**self.store.recipe_pool, **extra_pool}
+            refresh_draft_metadata(
+                draft,
+                combined_pool,
+                self.store.taste_profile,
+                self.store.pantry_config,
+                self.store.cooking_history,
+                ingredient_cache=self.store.ingredient_cache,
+                out_of_stock_terms=self._out_of_stock_terms(),
+            )
+            await self.store.async_save_data()
+            self.async_set_updated_data(self.build_status_summary())
+        except Exception as err:
+            _LOGGER.debug("Background reserve replenishment skipped: %s", err)
+
+    async def async_generate_week(
+        self,
+        *,
+        target_week_start: date | None = None,
+        ignore_existing_locks: bool = False,
+        notify: bool = True,
+    ) -> dict[str, Any]:
+        """Generate a new weekly meal plan draft from the full Cookidoo catalog."""
+        async with self._generate_lock:
+            self.is_generating = True
+            if notify:
+                self.async_set_updated_data(self.build_status_summary())
+            try:
+                candidate_pool = await self._async_build_weekly_candidate_pool(
+                    self.store.taste_profile, target_hydrate_count=40
+                )
+                combined_pool = {**self.store.recipe_pool, **candidate_pool}
+                if not combined_pool:
+                    raise HomeAssistantError(
+                        "Keine passenden Cookidoo-Rezepte gefunden. Bitte Suchfilter oder Profil prüfen."
+                    )
+
+                existing = (
+                    None if ignore_existing_locks else self.store.current_week_draft
+                )
+                week_start = target_week_start or (
+                    date.fromisoformat(existing["week_start"])
+                    if existing and existing.get("week_start")
+                    else compute_target_week_start(dt_util.now().date())
+                )
+
+                out_of_stock = self._out_of_stock_terms()
+                llm_ids: list[str] | None = None
+                llm_notes: dict[str, str] | None = None
+                if self.llm.is_configured:
+                    allowed, recent_ids = filter_candidates(
+                        candidate_pool or combined_pool,
+                        self.store.taste_profile,
+                        self.store.cooking_history,
+                        dt_util.now().date(),
+                    )
+                    locked_recipes = [
+                        s["recipe"]
+                        for s in ((existing or {}).get("slots") or [])
+                        if s.get("locked") and s.get("recipe")
+                    ]
+                    active_days = self.store.taste_profile.get("active_weekdays") or [
+                        "mon",
+                        "tue",
+                        "wed",
+                        "thu",
+                        "fri",
+                    ]
+                    needed = max(0, len(active_days) - len(locked_recipes))
+                    if needed > 0 and allowed:
+                        synergy_cache: dict[str, set[str]] = {}
+                        pre_ranked = sorted(
+                            [r for r in allowed if r["recipe_id"] not in recent_ids]
+                            or allowed,
+                            key=lambda r: score_recipe_for_slot(
+                                r,
+                                "mon",
+                                self.store.taste_profile,
+                                locked_recipes,
+                                self.store.pantry_config,
+                                recent_ids,
+                                synergy_cache,
+                                out_of_stock_terms=out_of_stock,
+                            ),
+                            reverse=True,
+                        )
+                        llm_res = await self.llm.async_rank_and_curate_week(
+                            candidates=pre_ranked[:42],
+                            taste_profile=self.store.taste_profile,
+                            needed_count=needed,
+                            locked_recipes=locked_recipes,
+                        )
+                        if llm_res:
+                            llm_ids, llm_notes = llm_res
+
+                draft = generate_week_plan(
+                    recipe_pool=candidate_pool or combined_pool,
+                    taste_profile=self.store.taste_profile,
+                    pantry_config=self.store.pantry_config,
+                    cooking_history=self.store.cooking_history,
+                    existing_draft=existing,
+                    ingredient_cache=self.store.ingredient_cache,
+                    target_week_start=week_start,
+                    llm_selected_ids=llm_ids,
+                    llm_synergy_notes=llm_notes,
+                    out_of_stock_terms=out_of_stock,
+                )
+                await self._async_enrich_uncached_ingredients_with_llm(draft)
+                self.store.current_week_draft = draft
+                await self.store.async_save_data()
+                self._schedule_stock_check()
+                return draft
+            finally:
+                self.is_generating = False
+                if notify:
+                    self.async_set_updated_data(self.build_status_summary())
+
+    async def async_swap_slot(
+        self,
+        day_key: str,
+        *,
+        mode: str = "smart",
+        recipe_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Swap one slot instantly from reserves or hydrate an explicit catalog recipe_id."""
+        if not self.store.current_week_draft:
+            await self.async_generate_week(notify=False)
+        draft = self.store.current_week_draft
+        assert draft is not None
+
+        effective_mode = "search" if recipe_id else mode
+        if recipe_id:
+            cached = self.store.get_cached_detail(recipe_id)
+            if not cached or not cached.get("ingredients"):
+                hint = self._recent_search_hits.get(recipe_id)
+                is_fav = recipe_id in self.store.favorites_pool
+                fetched = await self.cookidoo_client.async_get_recipe_details(
+                    recipe_id, catalog_hint=hint, is_favorite=is_fav
+                )
+                self.store.put_cached_detail(fetched)
+                await self.store.async_save_detail_cache()
+
+        pool = self.store.recipe_pool
+        swap_slot_recipe(
+            draft,
+            day_key,
+            recipe_pool=pool,
+            taste_profile=self.store.taste_profile,
+            pantry_config=self.store.pantry_config,
+            cooking_history=self.store.cooking_history,
+            ingredient_cache=self.store.ingredient_cache,
+            mode=effective_mode,
+            recipe_id=recipe_id,
+            out_of_stock_terms=self._out_of_stock_terms(),
+        )
+        await self.store.async_save_data()
+        self._schedule_stock_check()
+
+        # Replenish reserve candidates asynchronously if any slot queue runs low
+        min_queue_len = min(
+            (len(s.get("alternatives_queue") or []) for s in (draft.get("slots") or [])),
+            default=0,
+        )
+        if min_queue_len < 4:
+            self._schedule_reserve_replenishment()
+
+        self.async_set_updated_data(self.build_status_summary())
+        return draft
+
+    async def async_search_catalog(
+        self,
+        *,
+        query: str = "",
+        category: str | None = None,
+        max_active_time: int | None = None,
+        min_rating: float | None = None,
+        only_favorites: bool = False,
+        page: int = 0,
+        hits_per_page: int = 24,
+    ) -> dict[str, Any]:
+        """Search the full Cookidoo catalog (or only saved favorites) for the picker modal."""
+        banned_ids = {
+            str(x) for x in (self.store.taste_profile.get("banned_recipe_ids") or [])
+        }
+        loved_ids = {
+            str(x) for x in (self.store.taste_profile.get("loved_recipe_ids") or [])
+        }
+        favorites_ids = set(self.store.favorites_pool.keys())
+        tm_version = str(self.store.taste_profile.get("preferred_tm_version") or "TM7")
+
+        if only_favorites:
+            q = query.strip().lower()
+            cat_kw = ""
+            if category and category.lower() in CATEGORY_FILTER_MAP:
+                _, extra_kw = CATEGORY_FILTER_MAP[category.lower()]
+                if extra_kw:
+                    cat_kw = extra_kw.lower()
+                else:
+                    cat_kw = category.lower().replace("_", " ")
+            elif category:
+                cat_kw = category.lower()
+
+            matches: list[tuple[int, dict[str, Any]]] = []
+            # Combine favorites_pool + any loved recipes from cache
+            fav_candidates: dict[str, dict[str, Any]] = dict(self.store.favorites_pool)
+            for rid in loved_ids:
+                if rid not in fav_candidates and rid in self.store.recipe_detail_cache:
+                    fav_candidates[rid] = dict(self.store.recipe_detail_cache[rid])
+
+            for rid, rec in fav_candidates.items():
+                if not rid or rid in banned_ids:
+                    continue
+                active_min = int(rec.get("active_time_min") or 0)
+                if max_active_time and max_active_time > 0 and active_min > max_active_time:
+                    continue
+                if min_rating and rec.get("rating") is not None:
+                    if float(rec["rating"]) < float(min_rating):
+                        continue
+                title = str(rec.get("title") or "")
+                all_text = " ".join(
+                    [
+                        title.lower(),
+                        *(str(c).lower() for c in (rec.get("categories") or [])),
+                        *(str(c).lower() for c in (rec.get("collections") or [])),
+                    ]
+                )
+                if cat_kw and cat_kw not in all_text:
+                    # Handle pasta_reis compound match
+                    if not any(part in all_text for part in cat_kw.split()):
+                        continue
+                score = 20 if rid in loved_ids else 0
+                if q:
+                    if q in title.lower():
+                        score += 30
+                    elif q in all_text:
+                        score += 10
+                    else:
+                        continue
+                matches.append(
+                    (
+                        score,
+                        {
+                            "recipe_id": rid,
+                            "title": title,
+                            "image_url": rec.get("image_url"),
+                            "thumbnail_url": rec.get("thumbnail_url") or rec.get("image_url"),
+                            "rating": rec.get("rating"),
+                            "rating_count": int(rec.get("rating_count") or 0),
+                            "active_time_min": active_min,
+                            "total_time_min": int(rec.get("total_time_min") or 0),
+                            "portions": int(rec.get("portions") or 2),
+                            "categories": list(rec.get("categories") or [])[:4],
+                            "is_loved": rid in loved_ids,
+                            "is_favorite": True,
+                            "cookidoo_url": rec.get("cookidoo_url") or "",
+                        },
+                    )
+                )
+            matches.sort(key=lambda pair: (pair[0], pair[1]["title"]), reverse=True)
+            total_hits = len(matches)
+            total_pages = max(1, (total_hits + hits_per_page - 1) // hits_per_page)
+            start = max(0, page) * hits_per_page
+            page_hits = [item for _, item in matches[start : start + hits_per_page]]
+            return {
+                "hits": page_hits,
+                "total_hits": total_hits,
+                "total_pages": total_pages,
+                "page": page,
+                "backend": "favorites",
+            }
+
+        await self.cookidoo_client.async_ensure_logged_in()
+        categories = [category] if category else None
+        raw = await self.catalog_search.async_search_catalog(
+            query=query,
+            categories=categories,
+            main_courses_only=not bool(query.strip() or category),
+            max_active_time=max_active_time,
+            min_rating=min_rating if min_rating is not None else 0.0,
+            min_rating_count=0,
+            tm_version=tm_version,
+            page=page,
+            hits_per_page=hits_per_page,
+        )
+
+        hits_out: list[dict[str, Any]] = []
+        for hit in raw.get("hits") or []:
+            rid = str(hit.get("recipe_id") or "")
+            if not rid or rid in banned_ids:
+                continue
+            enriched = {
+                **hit,
+                "is_loved": rid in loved_ids,
+                "is_favorite": rid in favorites_ids or rid in loved_ids,
+            }
+            self._recent_search_hits[rid] = enriched
+            hits_out.append(enriched)
+
+        if len(self._recent_search_hits) > 500:
+            for old_key in list(self._recent_search_hits.keys())[:-500]:
+                self._recent_search_hits.pop(old_key, None)
+
+        return {
+            "hits": hits_out,
+            "total_hits": raw.get("total_hits", len(hits_out)),
+            "total_pages": raw.get("total_pages", 1),
+            "page": raw.get("page", page),
+            "backend": raw.get("backend", "algolia"),
+        }
+
+    async def async_toggle_lock_slot(self, day_key: str) -> dict[str, Any] | None:
+        """Lock or unlock a day slot."""
+        draft = self.store.current_week_draft
+        if not draft:
+            return None
+        for slot in draft.get("slots") or []:
+            if slot.get("day_key") == day_key:
+                slot["locked"] = not bool(slot.get("locked"))
+                break
+        await self.store.async_save_data()
+        self.async_set_updated_data(self.build_status_summary())
+        return draft
+
+    async def async_set_slot_portions(
+        self, day_key: str, portions: int
+    ) -> dict[str, Any] | None:
+        """Set per-day portion count and immediately recalculate shopping list."""
+        draft = self.store.current_week_draft
+        if not draft:
+            return None
+        portions = max(1, min(12, int(portions)))
+        for slot in draft.get("slots") or []:
+            if slot.get("day_key") == day_key:
+                slot["portions_override"] = portions
+                break
+        refresh_draft_metadata(
+            draft,
+            self.store.recipe_pool,
+            self.store.taste_profile,
+            self.store.pantry_config,
+            self.store.cooking_history,
+            ingredient_cache=self.store.ingredient_cache,
+            out_of_stock_terms=self._out_of_stock_terms(),
+        )
+        await self.store.async_save_data()
+        self._schedule_stock_check()
+        self.async_set_updated_data(self.build_status_summary())
+        return draft
+
+    async def async_toggle_day_slot(
+        self, day_key: str, enabled: bool | None = None
+    ) -> dict[str, Any] | None:
+        """Add or remove a weekday slot in the current week draft."""
+        if day_key not in WEEKDAY_META:
+            return self.store.current_week_draft
+        if not self.store.current_week_draft:
+            await self.async_generate_week(notify=False)
+        draft = self.store.current_week_draft
+        assert draft is not None
+
+        slots = list(draft.get("slots") or [])
+        existing_idx = next(
+            (i for i, s in enumerate(slots) if s.get("day_key") == day_key), None
+        )
+        should_enable = (existing_idx is None) if enabled is None else bool(enabled)
+
+        if not should_enable and existing_idx is not None:
+            slots.pop(existing_idx)
+        elif should_enable and existing_idx is None:
+            week_start = date.fromisoformat(draft["week_start"])
+            day_label, day_short, offset = WEEKDAY_META[day_key]
+            slot_date = (week_start + timedelta(days=offset)).isoformat()
+            default_portions = int(self.store.taste_profile.get("default_portions") or 2)
+            slots.append(
+                {
+                    "day_key": day_key,
+                    "day_label": day_label,
+                    "day_short": day_short,
+                    "date": slot_date,
+                    "recipe": None,
+                    "locked": False,
+                    "portions_override": default_portions,
+                    "synergy_badge": None,
+                    "substitutions": [],
+                    "alternatives_queue": [],
+                }
+            )
+            order = {dk: idx for idx, (dk, _, _, _) in enumerate(WEEKDAYS)}
+            slots.sort(key=lambda s: order.get(str(s["day_key"]), 99))
+            draft["slots"] = slots
+            swap_slot_recipe(
+                draft,
+                day_key,
+                recipe_pool=self.store.recipe_pool,
+                taste_profile=self.store.taste_profile,
+                pantry_config=self.store.pantry_config,
+                cooking_history=self.store.cooking_history,
+                ingredient_cache=self.store.ingredient_cache,
+                mode="smart",
+                out_of_stock_terms=self._out_of_stock_terms(),
+            )
+            await self.store.async_save_data()
+            self._schedule_stock_check()
+            self.async_set_updated_data(self.build_status_summary())
+            return draft
+
+        draft["slots"] = slots
+        draft["week_label"] = format_week_label(
+            date.fromisoformat(draft["week_start"]), slots
+        )
+        refresh_draft_metadata(
+            draft,
+            self.store.recipe_pool,
+            self.store.taste_profile,
+            self.store.pantry_config,
+            self.store.cooking_history,
+            ingredient_cache=self.store.ingredient_cache,
+            out_of_stock_terms=self._out_of_stock_terms(),
+        )
+        await self.store.async_save_data()
+        self.async_set_updated_data(self.build_status_summary())
+        return draft
+
+    async def async_rate_recipe(
+        self, recipe_id: str, rating: str
+    ) -> dict[str, Any]:
+        """Set recipe rating ('love' | 'neutral' | 'ban'); ban auto-swaps active slots."""
+        profile = self.store.taste_profile
+        loved = [str(x) for x in (profile.get("loved_recipe_ids") or [])]
+        banned = [str(x) for x in (profile.get("banned_recipe_ids") or [])]
+
+        if rating == "love":
+            if recipe_id not in loved:
+                loved.append(recipe_id)
+            if recipe_id in banned:
+                banned.remove(recipe_id)
+        elif rating == "ban":
+            if recipe_id not in banned:
+                banned.append(recipe_id)
+            if recipe_id in loved:
+                loved.remove(recipe_id)
+        else:  # neutral / unban
+            if recipe_id in loved:
+                loved.remove(recipe_id)
+            if recipe_id in banned:
+                banned.remove(recipe_id)
+
+        profile["loved_recipe_ids"] = loved
+        profile["banned_recipe_ids"] = banned
+
+        draft = self.store.current_week_draft
+        if rating == "ban" and draft:
+            swapped_any = False
+            for slot in list(draft.get("slots") or []):
+                rec = slot.get("recipe")
+                if rec and rec.get("recipe_id") == recipe_id:
+                    slot["locked"] = False
+                    swap_slot_recipe(
+                        draft,
+                        slot["day_key"],
+                        recipe_pool=self.store.recipe_pool,
+                        taste_profile=profile,
+                        pantry_config=self.store.pantry_config,
+                        cooking_history=self.store.cooking_history,
+                        ingredient_cache=self.store.ingredient_cache,
+                        mode="smart",
+                        out_of_stock_terms=self._out_of_stock_terms(),
+                    )
+                    swapped_any = True
+            if swapped_any:
+                self._schedule_stock_check()
+
+        await self.store.async_save_data()
+        self.async_set_updated_data(self.build_status_summary())
+        return self.get_full_ui_state()
+
+    def search_pool(
+        self,
+        *,
+        query: str = "",
+        filter_tags: list[str] | None = None,
+        max_time: int | None = None,
+        limit: int = 40,
+    ) -> list[dict[str, Any]]:
+        """Search local Cookidoo cache & favorites pool (offline fallback)."""
+        banned_ids = {
+            str(x) for x in (self.store.taste_profile.get("banned_recipe_ids") or [])
+        }
+        loved_ids = {
+            str(x) for x in (self.store.taste_profile.get("loved_recipe_ids") or [])
+        }
+        q = query.strip().lower()
+        tags_lower = [t.strip().lower() for t in (filter_tags or []) if t.strip()]
+
+        matches: list[tuple[int, dict[str, Any]]] = []
+        for rec in self.store.recipe_pool.values():
+            rid = str(rec.get("recipe_id") or "")
+            if not rid or rid in banned_ids:
+                continue
+            active_min = int(rec.get("active_time_min") or 0)
+            if max_time is not None and max_time > 0 and active_min > max_time:
+                continue
+
+            title = str(rec.get("title") or "")
+            title_l = title.lower()
+            cats = [str(c).lower() for c in (rec.get("categories") or [])]
+            cols = [str(c).lower() for c in (rec.get("collections") or [])]
+            ing_names = [
+                (ing.get("name") if isinstance(ing, dict) else str(ing)).lower()
+                for ing in (rec.get("ingredients") or [])
+            ]
+            all_text = " ".join([title_l, *cats, *cols, *ing_names])
+
+            if tags_lower and not all(t in all_text for t in tags_lower):
+                continue
+
+            score = 0
+            if q:
+                if q in title_l:
+                    score += 30
+                elif q in all_text:
+                    score += 10
+                else:
+                    continue
+            if rid in loved_ids:
+                score += 20
+            matches.append(
+                (
+                    score,
+                    {
+                        "recipe_id": rid,
+                        "title": title,
+                        "image_url": rec.get("image_url"),
+                        "thumbnail_url": rec.get("thumbnail_url") or rec.get("image_url"),
+                        "rating": rec.get("rating"),
+                        "rating_count": int(rec.get("rating_count") or 0),
+                        "active_time_min": active_min,
+                        "total_time_min": int(rec.get("total_time_min") or 0),
+                        "portions": int(rec.get("portions") or 2),
+                        "categories": list(rec.get("categories") or [])[:4],
+                        "collections": list(rec.get("collections") or [])[:3],
+                        "ingredients_count": len(rec.get("ingredients") or []),
+                        "is_loved": rid in loved_ids,
+                        "is_favorite": bool(rec.get("is_favorite") or rid in loved_ids),
+                        "cookidoo_url": rec.get("cookidoo_url") or "",
+                    },
+                )
+            )
+
+        matches.sort(key=lambda pair: (pair[0], pair[1]["title"]), reverse=True)
+        return [item for _, item in matches[:limit]]
+
+    async def async_update_profile(
+        self,
+        *,
+        taste_profile: dict[str, Any] | None = None,
+        pantry_config: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Update taste_profile / pantry_config from UI and refresh draft."""
+        if taste_profile is not None:
+            for key in (
+                "active_weekdays",
+                "max_active_minutes_weekday",
+                "max_active_minutes_weekend",
+                "cooldown_weeks",
+                "default_portions",
+                "discovery_ratio",
+                "min_rating",
+                "preferred_tm_version",
+                "liked_tags",
+                "disliked_ingredients",
+                "ai_hint",
+                "substitutions",
+                "loved_recipe_ids",
+                "banned_recipe_ids",
+            ):
+                if key in taste_profile:
+                    self.store.taste_profile[key] = taste_profile[key]
+
+        if pantry_config is not None:
+            if "always_ignore" in pantry_config:
+                self.store.pantry_config["always_ignore"] = [
+                    str(x).strip()
+                    for x in pantry_config["always_ignore"]
+                    if str(x).strip()
+                ]
+            if "check_at_home" in pantry_config:
+                self.store.pantry_config["check_at_home"] = [
+                    str(x).strip()
+                    for x in pantry_config["check_at_home"]
+                    if str(x).strip()
+                ]
+
+        if self.store.current_week_draft:
+            refresh_draft_metadata(
+                self.store.current_week_draft,
+                self.store.recipe_pool,
+                self.store.taste_profile,
+                self.store.pantry_config,
+                self.store.cooking_history,
+                ingredient_cache=self.store.ingredient_cache,
+                out_of_stock_terms=self._out_of_stock_terms(),
+            )
+        await self.store.async_save_data()
+        self.async_set_updated_data(self.build_status_summary())
+        return self.get_full_ui_state()
+
+    async def async_update_ingredient_mapping(
+        self,
+        *,
+        item_key: str,
+        checked: bool | None = None,
+        flaschenpost_item: str | None = None,
+        category: str | None = None,
+        product: str | None = None,
+        amount: float | None = None,
+        unit: str | None = None,
+    ) -> dict[str, Any] | None:
+        """Update checkbox or edit Flaschenpost mapping for an ingredient item."""
+        draft = self.store.current_week_draft
+        if not draft:
+            return None
+
+        target_item: dict[str, Any] | None = None
+        for bucket in ("to_buy", "pantry_check", "ignored"):
+            for item in draft.get(bucket) or []:
+                if item.get("item_key") == item_key:
+                    target_item = item
+                    break
+            if target_item:
+                break
+
+        if not target_item:
+            return draft
+
+        if checked is not None:
+            target_item["checked"] = bool(checked)
+
+        mapping_changed = False
+        if flaschenpost_item is not None and flaschenpost_item.strip():
+            target_item["flaschenpost_item"] = flaschenpost_item.strip()
+            if "::" in flaschenpost_item:
+                left, right = flaschenpost_item.rsplit("::", 1)
+                parts = left.strip().split(None, 1)
+                cat_guess = (
+                    parts[1].strip()
+                    if len(parts) == 2 and any(c.isdigit() for c in parts[0])
+                    else left.strip()
+                )
+                target_item["category"] = cat_guess
+                target_item["product"] = right.strip()
+                mapping_changed = True
+        else:
+            if category is not None:
+                target_item["category"] = category.strip() or None
+                mapping_changed = True
+            if product is not None and product.strip():
+                target_item["product"] = product.strip()
+                mapping_changed = True
+            if amount is not None:
+                target_item["amount"] = float(amount)
+            if unit is not None:
+                target_item["unit"] = unit
+            if mapping_changed or amount is not None or unit is not None:
+                target_item["display_amount"] = format_amount_display(
+                    float(target_item["amount"]), str(target_item["unit"])
+                )
+                target_item["flaschenpost_item"] = format_flaschenpost_item(
+                    float(target_item["amount"]),
+                    str(target_item["unit"]),
+                    target_item.get("category"),
+                    str(target_item.get("product") or target_item.get("canonical_name")),
+                )
+
+        if mapping_changed:
+            cname_key = str(target_item.get("canonical_name") or "").lower()
+            if cname_key:
+                self.store.ingredient_cache[cname_key] = {
+                    "category": str(target_item.get("category") or ""),
+                    "product": str(target_item.get("product") or ""),
+                }
+                await self.store.async_save_ingredient_cache()
+
+        await self.store.async_save_data()
+        if mapping_changed:
+            self._schedule_stock_check()
+        self.async_set_updated_data(self.build_status_summary())
+        return draft
+
+    async def async_commit_week(
+        self,
+        *,
+        shopping_items: list[str] | None = None,
+        add_to_cart: bool | None = None,
+        clear_calendar: bool | None = None,
+    ) -> dict[str, Any]:
+        """Push planned meals to Cookidoo calendar, save Flaschenpost list, and record history."""
+        draft = self.store.current_week_draft
+        if not draft or not any(s.get("recipe") for s in (draft.get("slots") or [])):
+            raise HomeAssistantError("Kein aktiver Wochenplan vorhanden.")
+
+        slots = [s for s in (draft.get("slots") or []) if s.get("recipe")]
+        do_clear = self.clear_calendar_on_commit if clear_calendar is None else bool(clear_calendar)
+        do_cart = self.default_auto_add_to_cart if add_to_cart is None else bool(add_to_cart)
+
+        if shopping_items is None:
+            final_items: list[str] = []
+            for bucket in ("to_buy", "pantry_check", "ignored"):
+                for item in draft.get(bucket) or []:
+                    if item.get("checked") and item.get("flaschenpost_item"):
+                        final_items.append(str(item["flaschenpost_item"]))
+        else:
+            final_items = [str(x).strip() for x in shopping_items if str(x).strip()]
+
+        # Step 1: Push meals to Cookidoo Calendar ("Meine Woche")
+        try:
+            pushed_count = await self.cookidoo_client.async_push_week_to_calendar(
+                slots, clear_existing=do_clear
+            )
+        except CookidooMealplannerAuthError as err:
+            raise HomeAssistantError(
+                f"Cookidoo-Authentifizierung fehlgeschlagen: {err}"
+            ) from err
+        except CookidooMealplannerConnectionError as err:
+            raise HomeAssistantError(
+                f"Cookidoo-Kalender konnte nicht aktualisiert werden: {err}"
+            ) from err
+
+        # Step 2: Save named shopping list on Flaschenpost
+        list_name = self.target_list_name
+        if not self.hass.services.has_service("flaschenpost", "save_shopping_list"):
+            raise HomeAssistantError(
+                "Flaschenpost-Integration (flaschenpost.save_shopping_list) nicht verfügbar."
+            )
+        await self.hass.services.async_call(
+            "flaschenpost",
+            "save_shopping_list",
+            {
+                "name": list_name,
+                "items": final_items,
+                "replace": True,
+            },
+            blocking=True,
+        )
+
+        # Step 3 (Optional): Merge Mealplan + Every week directly into live Flaschenpost cart
+        added_to_cart = False
+        if do_cart and self.hass.services.has_service(
+            "flaschenpost", "add_shopping_lists_to_cart"
+        ):
+            lists_to_merge = [list_name]
+            if self.every_week_list_name and self.every_week_list_name != list_name:
+                lists_to_merge.insert(0, self.every_week_list_name)
+            await self.hass.services.async_call(
+                "flaschenpost",
+                "add_shopping_lists_to_cart",
+                {
+                    "shopping_lists": lists_to_merge,
+                    "clear_cart_first": False,
+                    "mark_completed": False,
+                },
+                blocking=True,
+            )
+            added_to_cart = True
+
+        # Step 4: Record cooking history for cooldown & mark committed
+        now_iso = dt_util.utcnow().isoformat()
+        committed_keys = {(str(s["recipe"]["recipe_id"]), str(s["date"])) for s in slots}
+        self.store.data["cooking_history"] = [
+            entry
+            for entry in self.store.cooking_history
+            if (str(entry.get("recipe_id") or ""), str(entry.get("cooked_date") or ""))
+            not in committed_keys
+        ]
+        for slot in slots:
+            rec = slot["recipe"]
+            self.store.cooking_history.append(
+                {
+                    "recipe_id": rec["recipe_id"],
+                    "title": rec["title"],
+                    "cooked_date": slot["date"],
+                    "committed_at": now_iso,
+                }
+            )
+        if len(self.store.cooking_history) > 200:
+            self.store.data["cooking_history"] = self.store.cooking_history[-200:]
+
+        draft["status"] = "committed"
+        draft["committed_at"] = now_iso
+        await self.store.async_save_data()
+        self.async_set_updated_data(self.build_status_summary())
+
+        return {
+            "pushed_calendar_count": pushed_count,
+            "flaschenpost_list": list_name,
+            "flaschenpost_item_count": len(final_items),
+            "added_to_cart": added_to_cart,
+            "committed_at": now_iso,
+        }

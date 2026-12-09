@@ -1,0 +1,1 @@
+- Access to the live home assistant can be looked up in the .env file

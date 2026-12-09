@@ -1,0 +1,316 @@
+"""Unit tests for HelloFresh-style weekly meal curation, discovery ratio, and synergy scoring."""
+
+from __future__ import annotations
+
+from copy import deepcopy
+from datetime import date, timedelta
+import unittest
+
+from tests import load_component_modules
+
+const, _normalizer, planner = load_component_modules()
+
+
+def _make_recipe(
+    rid: str,
+    title: str,
+    active_min: int,
+    categories: list[str],
+    ingredients: list[dict[str, str]],
+    *,
+    rating: float | None = 4.6,
+    rating_count: int = 120,
+    is_favorite: bool = False,
+    collections: list[str] | None = None,
+) -> dict:
+    return {
+        "recipe_id": rid,
+        "title": title,
+        "image_url": f"https://example.com/{rid}.jpg",
+        "thumbnail_url": f"https://example.com/{rid}_t.jpg",
+        "rating": rating,
+        "rating_count": rating_count,
+        "active_time_min": active_min,
+        "total_time_min": active_min + 15,
+        "portions": 2,
+        "categories": categories,
+        "collections": collections if collections is not None else (["Favoriten"] if is_favorite else []),
+        "ingredients": ingredients,
+        "cookidoo_url": f"https://cookidoo.de/recipes/recipe/de-DE/{rid}",
+        "source": "favorite" if is_favorite else "catalog",
+        "is_favorite": is_favorite,
+    }
+
+
+class TestPlanner(unittest.TestCase):
+    """Test suite for planner.py."""
+
+    def setUp(self) -> None:
+        self.profile = deepcopy(const.DEFAULT_TASTE_PROFILE)
+        self.pantry = deepcopy(const.DEFAULT_PANTRY_CONFIG)
+
+        self.pool = {
+            "r_thai": _make_recipe(
+                "r_thai",
+                "Rotes Thai-Curry mit Hähnchen",
+                20,
+                ["Asiatisch & Curry", "Hähnchen"],
+                [
+                    {"name": "Kokosmilch", "description": "200 ml"},
+                    {"name": "Koriander", "description": "1 Bund"},
+                    {"name": "Hähnchenbrustfilet", "description": "300 g"},
+                ],
+                rating=4.8,
+                is_favorite=True,
+            ),
+            "r_soup": _make_recipe(
+                "r_soup",
+                "Süßkartoffel-Kokos-Suppe",
+                25,
+                ["Vegetarisch", "One-Pot"],
+                [
+                    {"name": "Kokosmilch", "description": "200 ml"},
+                    {"name": "Koriander", "description": "1 Bund"},
+                    {"name": "Süßkartoffeln", "description": "400 g"},
+                ],
+                rating=4.6,
+                is_favorite=False,
+            ),
+            "r_med": _make_recipe(
+                "r_med",
+                "Mediterrane Gemüsepfanne mit Feta",
+                25,
+                ["Mediterran", "Vegetarisch"],
+                [
+                    {"name": "Zucchini", "description": "1 Stück"},
+                    {"name": "Paprika", "description": "2 Stück"},
+                    {"name": "Feta", "description": "150 g"},
+                ],
+                rating=4.5,
+                is_favorite=False,
+            ),
+            "r_rice": _make_recipe(
+                "r_rice",
+                "Lachs-Reispfanne",
+                20,
+                ["Reisgerichte"],
+                [
+                    {"name": "Lachsfilet", "description": "300 g"},
+                    {"name": "Basmatireis", "description": "200 g"},
+                    {"name": "Limette", "description": "1 Stück"},
+                ],
+                rating=4.7,
+                is_favorite=False,
+            ),
+            "r_pot": _make_recipe(
+                "r_pot",
+                "Kartoffel-Gemüse-One-Pot",
+                25,
+                ["Kartoffeln", "One-Pot"],
+                [
+                    {"name": "Kartoffeln", "description": "500 g"},
+                    {"name": "Paprika", "description": "1 Stück"},
+                    {"name": "Crème fraîche", "description": "150 g"},
+                ],
+                rating=4.4,
+                is_favorite=False,
+            ),
+            "r_pasta": _make_recipe(
+                "r_pasta",
+                "Pasta Pesto",
+                15,
+                ["Vegetarisch"],
+                [
+                    {"name": "Spaghetti", "description": "250 g"},
+                    {"name": "Pesto", "description": "100 g"},
+                ],
+                rating=4.5,
+                is_favorite=False,
+            ),
+            "r_low_rating": _make_recipe(
+                "r_low_rating",
+                "Schlecht bewertetes Gericht",
+                20,
+                ["Schnell"],
+                [{"name": "Tomaten", "description": "300 g"}],
+                rating=3.2,
+                is_favorite=False,
+            ),
+            "r_disliked": _make_recipe(
+                "r_disliked",
+                "Winterlicher Gemüseauflauf",
+                25,
+                ["Vegetarisch"],
+                [
+                    {"name": "Rosenkohl", "description": "400 g"},
+                    {"name": "Sahne", "description": "200 ml"},
+                ],
+                rating=4.6,
+            ),
+            "r_banned": _make_recipe(
+                "r_banned",
+                "Gebanntes Rezept",
+                15,
+                ["Schnell"],
+                [{"name": "Tomaten", "description": "300 g"}],
+                rating=4.9,
+            ),
+            "r_slow": _make_recipe(
+                "r_slow",
+                "Aufwendiger Sonntagsbraten",
+                90,
+                ["Fleisch"],
+                [{"name": "Rindfleisch", "description": "800 g"}],
+                rating=4.7,
+            ),
+        }
+        self.profile["banned_recipe_ids"] = ["r_banned"]
+
+    def test_filter_candidates_excludes_banned_disliked_and_low_rated(self) -> None:
+        today = date(2026, 12, 9)
+        history = [
+            {
+                "recipe_id": "r_pasta",
+                "cooked_date": (today - timedelta(days=20)).isoformat(),
+            },
+            {
+                "recipe_id": "r_med",
+                "cooked_date": (today - timedelta(days=50)).isoformat(),
+            },
+        ]
+        allowed, recent = planner.filter_candidates(
+            self.pool, self.profile, history, reference_date=today
+        )
+        allowed_ids = {r["recipe_id"] for r in allowed}
+        self.assertNotIn("r_banned", allowed_ids)
+        self.assertNotIn("r_disliked", allowed_ids)
+        self.assertNotIn("r_low_rating", allowed_ids)
+        self.assertIn("r_thai", allowed_ids)
+        # 20 days < 6 weeks cooldown -> in cooldown; 50 days > 6 weeks -> clear
+        self.assertIn("r_pasta", recent)
+        self.assertNotIn("r_med", recent)
+
+    def test_generate_week_preserves_locked_slots_and_computes_synergy(self) -> None:
+        existing = {
+            "week_start": "2026-12-14",
+            "slots": [
+                {
+                    "day_key": "mon",
+                    "locked": True,
+                    "portions_override": 4,
+                    "recipe": self.pool["r_thai"],
+                }
+            ],
+        }
+        draft = planner.generate_week_plan(
+            recipe_pool=self.pool,
+            taste_profile=self.profile,
+            pantry_config=self.pantry,
+            cooking_history=[],
+            existing_draft=existing,
+            target_week_start=date(2026, 12, 14),
+        )
+        self.assertEqual(draft["status"], "draft")
+        self.assertEqual(len(draft["slots"]), 5)
+        mon = draft["slots"][0]
+        self.assertEqual(mon["day_key"], "mon")
+        self.assertTrue(mon["locked"])
+        self.assertEqual(mon["portions_override"], 4)
+        self.assertEqual(mon["recipe"]["recipe_id"], "r_thai")
+        self.assertEqual(mon["recipe"]["discovery_badge"], "Euer Favorit")
+        self.assertEqual(mon["recipe"]["rating"], 4.8)
+
+        planned_ids = [s["recipe"]["recipe_id"] for s in draft["slots"] if s.get("recipe")]
+        self.assertNotIn("r_banned", planned_ids)
+        self.assertNotIn("r_disliked", planned_ids)
+        self.assertNotIn("r_low_rating", planned_ids)
+        if "r_soup" in planned_ids:
+            self.assertIsNotNone(mon["synergy_badge"])
+            self.assertIn("Kokosmilch", mon["synergy_badge"])
+
+    def test_swap_slot_smart_and_direct_recipe_id(self) -> None:
+        draft = planner.generate_week_plan(
+            recipe_pool=self.pool,
+            taste_profile=self.profile,
+            pantry_config=self.pantry,
+            cooking_history=[],
+            target_week_start=date(2026, 12, 14),
+        )
+        orig_tue = draft["slots"][1]["recipe"]["recipe_id"]
+        planner.swap_slot_recipe(
+            draft,
+            "tue",
+            recipe_pool=self.pool,
+            taste_profile=self.profile,
+            pantry_config=self.pantry,
+            cooking_history=[],
+            mode="smart",
+        )
+        new_tue = draft["slots"][1]["recipe"]["recipe_id"]
+        self.assertNotEqual(new_tue, orig_tue)
+
+        # Even without mode="search", passing recipe_id directly replaces the slot
+        planner.swap_slot_recipe(
+            draft,
+            "tue",
+            recipe_pool=self.pool,
+            taste_profile=self.profile,
+            pantry_config=self.pantry,
+            cooking_history=[],
+            recipe_id="r_pasta",
+        )
+        self.assertEqual(draft["slots"][1]["recipe"]["recipe_id"], "r_pasta")
+        self.assertEqual(draft["slots"][1]["recipe"]["discovery_badge"], "Neu entdeckt")
+        self.assertIn("Spaghetti → Glutenfreie Spaghetti", draft["slots"][1]["substitutions"])
+
+    def test_out_of_stock_penalty_prefers_in_stock_dishes(self) -> None:
+        synergy_cache: dict[str, set[str]] = {}
+        score_in_stock = planner.score_recipe_for_slot(
+            self.pool["r_med"],
+            "mon",
+            self.profile,
+            [],
+            self.pantry,
+            set(),
+            synergy_cache,
+            out_of_stock_terms={"lachsfilet"},
+        )
+        score_oos = planner.score_recipe_for_slot(
+            self.pool["r_rice"],
+            "mon",
+            self.profile,
+            [],
+            self.pantry,
+            set(),
+            synergy_cache,
+            out_of_stock_terms={"lachsfilet"},
+        )
+        self.assertGreater(score_in_stock, score_oos)
+
+    def test_llm_picks_ignore_banned_and_unknown_ids(self) -> None:
+        draft = planner.generate_week_plan(
+            recipe_pool=self.pool,
+            taste_profile=self.profile,
+            pantry_config=self.pantry,
+            cooking_history=[],
+            target_week_start=date(2026, 12, 14),
+            llm_selected_ids=["r_banned", "does_not_exist", "r_med", "r_rice"],
+        )
+        planned_ids = [s["recipe"]["recipe_id"] for s in draft["slots"] if s.get("recipe")]
+        self.assertNotIn("r_banned", planned_ids)
+        self.assertIn("r_med", planned_ids)
+        self.assertIn("r_rice", planned_ids)
+
+    def test_compute_target_week_start(self) -> None:
+        self.assertEqual(
+            planner.compute_target_week_start(date(2026, 12, 9)),
+            date(2026, 12, 14),
+        )
+        self.assertEqual(
+            planner.compute_target_week_start(date(2026, 12, 8)),
+            date(2026, 12, 7),
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
