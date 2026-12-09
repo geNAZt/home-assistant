@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from datetime import date, datetime, timedelta
 import logging
+import random
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
@@ -322,7 +323,7 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     rid, rec, loved_ids=loved_ids, favorites_ids=favorites_ids
                 )
             )
-            if len(unrated_recipes) >= 24:
+            if len(unrated_recipes) >= 48:
                 break
 
         all_tags: set[str] = set()
@@ -942,6 +943,7 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         *,
         target_hydrate_count: int = 38,
         extra_exclude_ids: set[str] | None = None,
+        max_page: int = 4,
     ) -> dict[str, dict[str, Any]]:
         """Sample full Cookidoo catalog in parallel, hydrate details, and blend favorites."""
         await self.cookidoo_client.async_ensure_logged_in()
@@ -980,6 +982,7 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     taste_profile,
                     llm_queries=llm_queries,
                     per_query_hits=12,
+                    max_page=max_page,
                 )
             except Exception as err:
                 _LOGGER.warning("Full-catalog sampling hit an error: %s", err)
@@ -993,6 +996,11 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             if _recipe_contains_disliked(hit, disliked):
                 continue
             filtered_hits.append(hit)
+
+        # Prioritize brand-new uncached Cookidoo recipes before reusing cached ones
+        filtered_hits.sort(
+            key=lambda h: str(h.get("recipe_id") or "") in self.store.recipe_detail_cache
+        )
 
         favorites_ids = set(self.store.favorites_pool.keys())
         hydrated_catalog: list[dict[str, Any]] = []
@@ -1072,6 +1080,114 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self.async_set_updated_data(self.build_status_summary())
         except Exception as err:
             _LOGGER.debug("Background reserve replenishment skipped: %s", err)
+
+    async def _async_fetch_fresh_catalog_recipes(
+        self,
+        *,
+        count: int = 12,
+        exclude_ids: set[str] | None = None,
+        max_page: int = 10,
+        query: str = "",
+    ) -> dict[str, dict[str, Any]]:
+        """Fetch genuinely new uncached recipes from Cookidoo catalog, hydrate & translate."""
+        await self.cookidoo_client.async_ensure_logged_in()
+        taste_profile = self.store.taste_profile
+        banned_ids = {str(x) for x in (taste_profile.get("banned_recipe_ids") or [])}
+        disliked = list(taste_profile.get("disliked_ingredients") or [])
+        excl = banned_ids | (exclude_ids or set())
+
+        hits: list[dict[str, Any]] = []
+        q_clean = query.strip()
+        if q_clean:
+            tm_version = str(taste_profile.get("preferred_tm_version") or "TM7")
+            min_rating = float(taste_profile.get("min_rating") or DEFAULT_MIN_RATING)
+            for pg in (random.randint(0, 2), 0):
+                res = await self.catalog_search.async_search_catalog(
+                    query=q_clean,
+                    main_courses_only=False,
+                    min_rating=min_rating,
+                    min_rating_count=0,
+                    tm_version=tm_version,
+                    page=pg,
+                    hits_per_page=max(24, count * 2),
+                )
+                hits.extend(res.get("hits") or [])
+                if len(hits) >= count * 2:
+                    break
+        else:
+            hits = await self.catalog_search.async_sample_weekly_candidates(
+                taste_profile,
+                per_query_hits=14,
+                max_page=max_page,
+            )
+
+        deduped: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for hit in hits:
+            rid = str(hit.get("recipe_id") or "")
+            if not rid or rid in seen or rid in excl:
+                continue
+            if _recipe_contains_disliked(hit, disliked):
+                continue
+            seen.add(rid)
+            deduped.append(hit)
+
+        # Put recipes not yet in recipe_detail_cache first so every fetch brings new dishes
+        uncached = [h for h in deduped if str(h.get("recipe_id") or "") not in self.store.recipe_detail_cache]
+        already_cached = [h for h in deduped if str(h.get("recipe_id") or "") in self.store.recipe_detail_cache]
+        target_hits = (uncached + already_cached)[:count]
+        if not target_hits:
+            return {}
+
+        favorites_ids = set(self.store.favorites_pool.keys())
+        hydrated = await self.cookidoo_client.async_fetch_recipe_details_batch(
+            target_hits,
+            self.store.get_cached_detail,
+            self.store.put_cached_detail,
+            favorites_ids=favorites_ids,
+            concurrency=5,
+        )
+        await self.store.async_save_detail_cache()
+
+        out: dict[str, dict[str, Any]] = {rec["recipe_id"]: rec for rec in hydrated}
+        if self.llm.is_configured and out:
+            translated_map = await self._async_translate_recipes_if_needed(list(out.values()))
+            for rid, tr in translated_map.items():
+                if rid in out:
+                    out[rid] = tr
+        return out
+
+    async def async_discover_recipes(
+        self, *, count: int = 16, query: str = ""
+    ) -> dict[str, Any]:
+        """Fetch fresh unrated Cookidoo recipes into cache for the Favorite Trainer tab."""
+        profile = self.store.taste_profile
+        loved_ids = {str(x) for x in (profile.get("loved_recipe_ids") or [])}
+        banned_ids = {str(x) for x in (profile.get("banned_recipe_ids") or [])}
+        fav_ids = set(self.store.favorites_pool.keys())
+        cached_ids = set(self.store.recipe_detail_cache.keys())
+        exclude = loved_ids | banned_ids | fav_ids | cached_ids
+
+        fresh = await self._async_fetch_fresh_catalog_recipes(
+            count=max(4, min(32, int(count))),
+            exclude_ids=exclude,
+            max_page=10,
+            query=query,
+        )
+        # If very narrow search query had all hits cached already, relax cached exclusion
+        if not fresh and query.strip():
+            fresh = await self._async_fetch_fresh_catalog_recipes(
+                count=max(4, min(32, int(count))),
+                exclude_ids=loved_ids | banned_ids,
+                max_page=6,
+                query=query,
+            )
+
+        self.async_set_updated_data(self.build_status_summary())
+        return {
+            "discovered_count": len(fresh),
+            "state": self.get_full_ui_state(),
+        }
 
     async def async_generate_week(
         self,
@@ -1237,6 +1353,40 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 await self._async_translate_recipes_if_needed([cached])
 
         ws = str(draft.get("week_start") or self.store.selected_week_start)
+        other_week_ids = self._other_planned_recipe_ids(ws)
+        boost_ids: set[str] | None = None
+
+        if effective_mode != "search" and not keep_suggestions:
+            raw_ratio = self.store.taste_profile.get("discovery_ratio")
+            discovery_ratio = int(
+                raw_ratio if raw_ratio is not None else DEFAULT_DISCOVERY_RATIO
+            )
+            if discovery_ratio > 0:
+                target_slot = next(
+                    (s for s in (draft.get("slots") or []) if s.get("day_key") == day_key),
+                    None,
+                )
+                week_used_ids = {
+                    str(s["recipe"]["recipe_id"])
+                    for s in (draft.get("slots") or [])
+                    if s.get("recipe") and s["recipe"].get("recipe_id")
+                }
+                cur_sug_ids = {
+                    str(sg.get("recipe_id") or "")
+                    for sg in ((target_slot or {}).get("suggestions") or [])
+                    if sg.get("recipe_id")
+                }
+                try:
+                    fresh_pool = await self._async_fetch_fresh_catalog_recipes(
+                        count=10,
+                        exclude_ids=week_used_ids | cur_sug_ids | other_week_ids,
+                        max_page=10,
+                    )
+                    if fresh_pool:
+                        boost_ids = set(fresh_pool.keys())
+                except Exception as err:
+                    _LOGGER.debug("Fresh Cookidoo reroll fetch skipped: %s", err)
+
         pool = self.store.recipe_pool
         swap_slot_recipe(
             draft,
@@ -1250,7 +1400,8 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             recipe_id=recipe_id,
             keep_suggestions=keep_suggestions,
             out_of_stock_terms=self._out_of_stock_terms(),
-            extra_cooldown_ids=self._other_planned_recipe_ids(ws),
+            extra_cooldown_ids=other_week_ids,
+            boost_recipe_ids=boost_ids,
         )
         if self.llm.is_configured:
             await self._async_translate_draft_slots_if_needed(draft)

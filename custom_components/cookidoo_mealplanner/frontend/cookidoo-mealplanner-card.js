@@ -1,7 +1,7 @@
 /**
  * Cookidoo Mealplanner - HelloFresh-style Weekly Meal Planner Card
  * Zero-build Vanilla ES Module Web Component for Home Assistant
- * Version: 1.2.0
+ * Version: 1.2.1
  */
 
 const WEEKDAY_PILLS = [
@@ -2105,14 +2105,37 @@ class CookidooMealplannerCard extends HTMLElement {
     if (!items.length) {
       const emptyMsg =
         this._trainerFilter === "loved"
-          ? "Noch keine ❤️ KI-Lieblinge markiert. Wechsle auf „⭐ Cookidoo-Favoriten“ oder suche oben nach euren Lieblingsgerichten!"
+          ? "Noch keine ❤️ KI-Lieblinge markiert. Lade unten neue Cookidoo-Vorschläge oder suche oben nach euren Lieblingsgerichten!"
+          : this._trainerFilter === "unrated"
+          ? "Alle geladenen Entdeckungen sind bereits bewertet. Lade direkt frische Rezepte aus Cookidoo!"
           : this._trainerFilter === "search"
           ? "Keine Treffer gefunden. Versuche einen anderen Suchbegriff."
           : "In dieser Ansicht sind aktuell keine Rezepte vorhanden.";
-      return `<div class="empty-state" style="margin-top:12px;"><div class="big-emoji">❤️</div><div class="pool-meta">${esc(emptyMsg)}</div></div>`;
+      return `
+        <div class="empty-state" style="margin-top:12px;">
+          <div class="big-emoji">🎲</div>
+          <div class="pool-meta">${esc(emptyMsg)}</div>
+          <button class="btn btn-primary" data-action="trainer-discover" ${this._busy ? "disabled" : ""}>
+            🎲 Neue Vorschläge von Cookidoo laden
+          </button>
+        </div>
+      `;
     }
 
+    const discoverStrip =
+      this._trainerFilter === "unrated"
+        ? `
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:10px;flex-wrap:wrap;">
+          <span class="pool-meta">${items.length} unbewertete Cookidoo-Rezepte zum Trainieren:</span>
+          <button class="btn btn-sm" data-action="trainer-discover" ${this._busy ? "disabled" : ""}>
+            🎲 Weitere 16 von Cookidoo laden
+          </button>
+        </div>
+      `
+        : "";
+
     return `
+      ${discoverStrip}
       <div class="trainer-grid">
         ${items
           .map((r) => {
@@ -2197,9 +2220,14 @@ class CookidooMealplannerCard extends HTMLElement {
             <span class="pool-meta">Markiere eure Lieblingsgerichte mit ❤️ oder schließe Rezepte mit 🚫 aus – die KI übernimmt euren Geschmack sofort.</span>
           </div>
         </div>
-        <button class="btn btn-primary" data-action="learn-favorites" ${this._busy ? "disabled" : ""}>
-          🧠 KI-Profil jetzt lernen (${lovedCount})
-        </button>
+        <div class="header-actions">
+          <button class="btn" data-action="trainer-discover" ${this._busy ? "disabled" : ""} title="Frische, noch unbewertete Rezepte aus Cookidoo zum Bewerten laden">
+            🎲 Neue laden
+          </button>
+          <button class="btn btn-primary" data-action="learn-favorites" ${this._busy ? "disabled" : ""}>
+            🧠 KI-Profil jetzt lernen (${lovedCount})
+          </button>
+        </div>
       </div>
 
       ${
@@ -2984,6 +3012,22 @@ class CookidooMealplannerCard extends HTMLElement {
       case "trainer-search":
         await this._runTrainerSearch();
         break;
+      case "trainer-discover": {
+        this._trainerFilter = "unrated";
+        const resp = await this._callWsAction({
+          type: "cookidoo_mealplanner/discover_recipes",
+          query: (this._trainerQuery || "").trim(),
+          count: 16,
+        });
+        const cnt = resp?.discovered_count ?? 0;
+        this._showToast(
+          cnt > 0
+            ? `${cnt} neue Cookidoo-Rezepte zum Bewerten geladen 🎲`
+            : "Keine weiteren neuen Rezepte gefunden – versuche einen anderen Suchbegriff."
+        );
+        this._render();
+        break;
+      }
       case "trainer-rate": {
         const rid = el.dataset.recipe;
         const rating = el.dataset.rating || "love";

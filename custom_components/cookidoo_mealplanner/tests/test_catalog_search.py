@@ -139,6 +139,21 @@ class TestCatalogSearch(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Gnocchi Tomaten", queries)
         self.assertTrue(any(s["categories"] is not None for s in specs))
 
+    def test_build_sampling_queries_respects_max_page(self) -> None:
+        seen_pages: list[int] = []
+        for _ in range(15):
+            specs = catalog_search.build_sampling_queries(
+                const.DEFAULT_TASTE_PROFILE,
+                count=7,
+                max_page=10,
+            )
+            self.assertEqual(len(specs), 7)
+            for s in specs:
+                self.assertGreaterEqual(s["page"], 0)
+                self.assertLessEqual(s["page"], 10)
+                seen_pages.append(s["page"])
+        self.assertTrue(any(p > 4 for p in seen_pages))
+
     async def test_algolia_primary_and_400_relaxed_retry(self) -> None:
         post_count = 0
 

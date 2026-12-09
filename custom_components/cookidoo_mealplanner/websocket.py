@@ -173,6 +173,33 @@ async def ws_learn_profile_from_favorites(
 
 @websocket_api.websocket_command(
     {
+        vol.Required("type"): "cookidoo_mealplanner/discover_recipes",
+        vol.Optional("query", default=""): str,
+        vol.Optional("count", default=16): vol.Coerce(int),
+        vol.Optional("config_entry_id"): str,
+    }
+)
+@websocket_api.async_response
+async def ws_discover_recipes(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Fetch fresh unrated Cookidoo catalog recipes for the Favorite Trainer tab."""
+    try:
+        coord = _resolve_coordinator(hass, msg.get("config_entry_id"))
+        res = await coord.async_discover_recipes(
+            count=int(msg.get("count", 16)),
+            query=str(msg.get("query", "")),
+        )
+        connection.send_result(msg["id"], res)
+    except Exception as err:
+        _LOGGER.exception("Error in cookidoo_mealplanner/discover_recipes: %s", err)
+        connection.send_error(msg["id"], "error", str(err))
+
+
+@websocket_api.websocket_command(
+    {
         vol.Required("type"): "cookidoo_mealplanner/search_catalog",
         vol.Optional("query", default=""): str,
         vol.Optional("category"): vol.Any(None, str),
@@ -469,6 +496,7 @@ def async_register_websocket_commands(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_swap_slot)
     websocket_api.async_register_command(hass, ws_select_week)
     websocket_api.async_register_command(hass, ws_learn_profile_from_favorites)
+    websocket_api.async_register_command(hass, ws_discover_recipes)
     websocket_api.async_register_command(hass, ws_search_catalog)
     websocket_api.async_register_command(hass, ws_search_pool)
     websocket_api.async_register_command(hass, ws_toggle_lock_slot)

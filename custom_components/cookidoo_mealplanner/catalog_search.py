@@ -339,6 +339,7 @@ def build_sampling_queries(
     *,
     llm_queries: list[str] | None = None,
     count: int = 7,
+    max_page: int = 4,
 ) -> list[dict[str, Any]]:
     """Build diverse parallel search specs across liked themes and main-course categories."""
     specs: list[dict[str, Any]] = []
@@ -353,7 +354,7 @@ def build_sampling_queries(
                 {
                     "query": q_clean,
                     "categories": None,
-                    "page": random.randint(0, 2),
+                    "page": random.randint(0, max(1, max_page // 2)),
                 }
             )
 
@@ -375,7 +376,7 @@ def build_sampling_queries(
                 {
                     "query": tq,
                     "categories": None,
-                    "page": random.randint(0, 3),
+                    "page": random.randint(0, max(2, max_page - 1)),
                 }
             )
 
@@ -389,7 +390,7 @@ def build_sampling_queries(
             {
                 "query": "",
                 "categories": [MAIN_COURSE_CATEGORIES[cat_key]],
-                "page": random.randint(0, 4),
+                "page": random.randint(0, max(2, max_page)),
             }
         )
 
@@ -815,13 +816,16 @@ class CookidooCatalogSearchClient:
         *,
         llm_queries: list[str] | None = None,
         per_query_hits: int = 12,
+        max_page: int = 4,
     ) -> list[dict[str, Any]]:
         """Run parallel fan-out of targeted queries across the full Cookidoo catalog."""
         min_rating = float(taste_profile.get("min_rating") or DEFAULT_MIN_RATING)
         max_active_weekend = int(taste_profile.get("max_active_minutes_weekend") or 60)
         tm_version = str(taste_profile.get("preferred_tm_version") or "TM7")
 
-        specs = build_sampling_queries(taste_profile, llm_queries=llm_queries, count=7)
+        specs = build_sampling_queries(
+            taste_profile, llm_queries=llm_queries, count=7, max_page=max_page
+        )
         tasks = [
             self.async_search_catalog(
                 query=spec["query"],

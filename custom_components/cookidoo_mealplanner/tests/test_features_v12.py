@@ -1,10 +1,10 @@
-"""Unit tests for v1.2.0 features: 5 suggestions/day, multi-week store, and Favorite Editor LLM training."""
+"""Unit tests for v1.2.0/v1.2.1 features: 5 suggestions/day, multi-week store, Favorite Trainer, and fresh Cookidoo discovery/reroll."""
 
 from __future__ import annotations
 
 import asyncio
 from copy import deepcopy
-from datetime import date, timedelta
+from datetime import date, datetime, timezone
 import importlib.util
 from pathlib import Path
 import sys
@@ -18,13 +18,15 @@ PACKAGE_DIR = Path(__file__).resolve().parent.parent
 
 
 def _ensure_ha_storage_stubs() -> None:
-    """Install minimal Home Assistant & aiohttp stubs cleanly alongside earlier test stubs."""
+    """Install minimal Home Assistant, aiohttp, and cookidoo_api stubs cleanly."""
     aiohttp_mod = sys.modules.get("aiohttp")
     if aiohttp_mod is None:
         aiohttp_mod = types.ModuleType("aiohttp")
         sys.modules["aiohttp"] = aiohttp_mod
     if not hasattr(aiohttp_mod, "ClientError"):
         aiohttp_mod.ClientError = type("ClientError", (Exception,), {})  # type: ignore[attr-defined]
+    if not hasattr(aiohttp_mod, "ClientSession"):
+        aiohttp_mod.ClientSession = type("ClientSession", (), {})  # type: ignore[attr-defined]
 
     if "homeassistant" not in sys.modules:
         sys.modules["homeassistant"] = types.ModuleType("homeassistant")
@@ -34,6 +36,23 @@ def _ensure_ha_storage_stubs() -> None:
         sys.modules["homeassistant.core"] = ha_core
     if not hasattr(ha_core, "HomeAssistant"):
         ha_core.HomeAssistant = type("HomeAssistant", (), {})  # type: ignore[attr-defined]
+    if not hasattr(ha_core, "callback"):
+        ha_core.callback = lambda fn: fn  # type: ignore[attr-defined]
+
+    ha_cfg = sys.modules.get("homeassistant.config_entries")
+    if ha_cfg is None:
+        ha_cfg = types.ModuleType("homeassistant.config_entries")
+        sys.modules["homeassistant.config_entries"] = ha_cfg
+    if not hasattr(ha_cfg, "ConfigEntry"):
+        ha_cfg.ConfigEntry = type("ConfigEntry", (), {})  # type: ignore[attr-defined]
+
+    ha_exc = sys.modules.get("homeassistant.exceptions")
+    if ha_exc is None:
+        ha_exc = types.ModuleType("homeassistant.exceptions")
+        sys.modules["homeassistant.exceptions"] = ha_exc
+    for exc_name in ("ConfigEntryAuthFailed", "HomeAssistantError"):
+        if not hasattr(ha_exc, exc_name):
+            setattr(ha_exc, exc_name, type(exc_name, (Exception,), {}))
 
     if "homeassistant.helpers" not in sys.modules:
         sys.modules["homeassistant.helpers"] = types.ModuleType("homeassistant.helpers")
@@ -43,6 +62,42 @@ def _ensure_ha_storage_stubs() -> None:
         sys.modules["homeassistant.helpers.aiohttp_client"] = ha_aiohttp
     if not hasattr(ha_aiohttp, "async_get_clientsession"):
         ha_aiohttp.async_get_clientsession = lambda *a, **kw: None  # type: ignore[attr-defined]
+
+    ha_coord = sys.modules.get("homeassistant.helpers.update_coordinator")
+    if ha_coord is None:
+        ha_coord = types.ModuleType("homeassistant.helpers.update_coordinator")
+        sys.modules["homeassistant.helpers.update_coordinator"] = ha_coord
+    if not hasattr(ha_coord, "UpdateFailed"):
+        ha_coord.UpdateFailed = type("UpdateFailed", (Exception,), {})  # type: ignore[attr-defined]
+    if not hasattr(ha_coord, "DataUpdateCoordinator"):
+
+        class _FakeDUC:
+            def __class_getitem__(cls, _item):
+                return cls
+
+            def __init__(self, hass, logger, *, name="", update_interval=None, config_entry=None):
+                self.hass = hass
+                self.logger = logger
+                self.name = name
+                self.update_interval = update_interval
+                self.config_entry = config_entry
+                self.data = None
+
+            def async_set_updated_data(self, data):
+                self.data = data
+
+        ha_coord.DataUpdateCoordinator = _FakeDUC  # type: ignore[attr-defined]
+
+    if "homeassistant.util" not in sys.modules:
+        sys.modules["homeassistant.util"] = types.ModuleType("homeassistant.util")
+    ha_dt = sys.modules.get("homeassistant.util.dt")
+    if ha_dt is None:
+        ha_dt = types.ModuleType("homeassistant.util.dt")
+        sys.modules["homeassistant.util.dt"] = ha_dt
+    if not hasattr(ha_dt, "now"):
+        ha_dt.now = lambda: datetime(2026, 12, 9, 12, 0, tzinfo=timezone.utc)  # type: ignore[attr-defined]
+    if not hasattr(ha_dt, "utcnow"):
+        ha_dt.utcnow = lambda: datetime(2026, 12, 9, 12, 0, tzinfo=timezone.utc)  # type: ignore[attr-defined]
 
     ha_storage = sys.modules.get("homeassistant.helpers.storage")
     if ha_storage is None:
@@ -65,6 +120,16 @@ def _ensure_ha_storage_stubs() -> None:
 
         ha_storage.Store = FakeStore  # type: ignore[attr-defined]
 
+    if "cookidoo_api" not in sys.modules:
+        cookidoo_mod = types.ModuleType("cookidoo_api")
+        cookidoo_mod.Cookidoo = type("Cookidoo", (), {})  # type: ignore[attr-defined]
+        cookidoo_mod.CookidooAuthException = type("CookidooAuthException", (Exception,), {})  # type: ignore[attr-defined]
+        cookidoo_mod.CookidooConfig = type("CookidooConfig", (), {})  # type: ignore[attr-defined]
+        cookidoo_mod.CookidooException = type("CookidooException", (Exception,), {})  # type: ignore[attr-defined]
+        cookidoo_mod.CookidooLocalizationConfig = type("CookidooLocalizationConfig", (), {})  # type: ignore[attr-defined]
+        cookidoo_mod.CookidooRequestException = type("CookidooRequestException", (Exception,), {})  # type: ignore[attr-defined]
+        sys.modules["cookidoo_api"] = cookidoo_mod
+
 
 def _load_module(name: str, filename: str) -> types.ModuleType:
     full_name = f"{PACKAGE_NAME}.{name}"
@@ -82,9 +147,12 @@ def _load_module(name: str, filename: str) -> types.ModuleType:
 const, _normalizer, planner = load_component_modules()
 llm_helper = _load_module("llm_helper", "llm_helper.py")
 store_mod = _load_module("store", "store.py")
+_load_module("catalog_search", "catalog_search.py")
+_load_module("cookidoo_client", "cookidoo_client.py")
+coordinator_mod = _load_module("coordinator", "coordinator.py")
 
 
-def _make_recipe(idx: int, *, is_fav: bool = False, cat: str = "Asiatisch & Curry") -> dict:
+def _make_recipe(idx: int | str, *, is_fav: bool = False, cat: str = "Asiatisch & Curry") -> dict:
     rid = f"r_{idx}"
     return {
         "recipe_id": rid,
@@ -92,7 +160,7 @@ def _make_recipe(idx: int, *, is_fav: bool = False, cat: str = "Asiatisch & Curr
         "image_url": f"https://example.com/{rid}.jpg",
         "thumbnail_url": f"https://example.com/{rid}_t.jpg",
         "rating": 4.7,
-        "rating_count": 50 + idx,
+        "rating_count": 50,
         "active_time_min": 20,
         "total_time_min": 30,
         "portions": 2,
@@ -107,8 +175,19 @@ def _make_recipe(idx: int, *, is_fav: bool = False, cat: str = "Asiatisch & Curr
     }
 
 
+class _FakeHass:
+    def __init__(self) -> None:
+        self.services = types.SimpleNamespace(has_service=lambda *a, **kw: False)
+        self.tasks: list[asyncio.Task] = []
+
+    def async_create_task(self, coro, name: str | None = None):
+        task = asyncio.create_task(coro)
+        self.tasks.append(task)
+        return task
+
+
 class TestFeaturesV12(unittest.TestCase):
-    """Tests for 5-suggestions/day, multi-week storage, and favorite-editor LLM training."""
+    """Tests for 5-suggestions/day, multi-week storage, favorite trainer, and fresh discovery."""
 
     def setUp(self) -> None:
         self.profile = deepcopy(const.DEFAULT_TASTE_PROFILE)
@@ -174,6 +253,45 @@ class TestFeaturesV12(unittest.TestCase):
         self.assertEqual(len(rerolled_mon["suggestions"]), 5)
         self.assertEqual(rerolled_mon["suggestions"][0]["recipe_id"], rerolled_mon["recipe"]["recipe_id"])
 
+    def test_reroll_boost_recipe_ids_and_excludes_old_suggestions(self) -> None:
+        draft = planner.generate_week_plan(
+            recipe_pool=self.pool,
+            taste_profile=self.profile,
+            pantry_config=self.pantry,
+            cooking_history=[],
+            target_week_start=date(2026, 12, 14),
+        )
+        old_mon_sugs = {s["recipe_id"] for s in draft["slots"][0]["suggestions"]}
+
+        # Add 6 brand-new catalog hits to the pool and boost them during reroll
+        fresh_ids = {f"r_fresh_{k}" for k in range(1, 7)}
+        for k in range(1, 7):
+            self.pool[f"r_fresh_{k}"] = _make_recipe(f"fresh_{k}", is_fav=False, cat="Mediterran")
+
+        planner.swap_slot_recipe(
+            draft,
+            "mon",
+            recipe_pool=self.pool,
+            taste_profile=self.profile,
+            pantry_config=self.pantry,
+            cooking_history=[],
+            mode="smart",
+            keep_suggestions=False,
+            boost_recipe_ids=fresh_ids,
+        )
+
+        mon_after = draft["slots"][0]
+        new_active = mon_after["recipe"]["recipe_id"]
+        new_sugs = [s["recipe_id"] for s in mon_after["suggestions"]]
+
+        self.assertIn(new_active, fresh_ids)
+        self.assertEqual(len(new_sugs), 5)
+        self.assertEqual(new_sugs[0], new_active)
+        # All 5 suggestions should avoid repeating the previous 5 since fresh + remaining pool has >= 5 choices
+        self.assertFalse(set(new_sugs) & old_mon_sugs)
+        # Boosted fresh recipes should dominate the new 5 suggestions
+        self.assertGreaterEqual(len(set(new_sugs) & fresh_ids), 4)
+
     def test_extra_cooldown_ids_avoids_other_week_dishes(self) -> None:
         # Restrict active_weekdays to 3 days and block first 15 recipes via extra_cooldown_ids
         self.profile["active_weekdays"] = ["mon", "tue", "wed"]
@@ -218,6 +336,80 @@ class TestFeaturesV12(unittest.TestCase):
             self.assertNotIn("2020-01-06", st.week_drafts)
             self.assertIn("2026-12-14", st.week_drafts)
             self.assertIn("2026-12-21", st.week_drafts)
+
+        asyncio.run(_run())
+
+    def test_coordinator_discover_and_reroll_fetch_fresh_recipes(self) -> None:
+        async def _run() -> None:
+            hass = _FakeHass()
+            entry = types.SimpleNamespace(entry_id="entry_test", data={}, options={})
+            st = store_mod.CookidooMealplannerStore(hass, "entry_test")
+            await st.async_load()
+            # Pre-seed detail cache with initial 10 recipes (r_1..r_10)
+            for i in range(1, 11):
+                st.put_cached_detail(_make_recipe(i))
+            draft = planner.generate_week_plan(
+                recipe_pool=st.recipe_pool,
+                taste_profile=st.taste_profile,
+                pantry_config=st.pantry_config,
+                cooking_history=[],
+                target_week_start=date(2026, 12, 14),
+            )
+            st.set_week_draft(draft, select=True)
+
+            sample_calls: list[dict] = []
+
+            async def fake_sample_weekly_candidates(taste_profile, *, llm_queries=None, per_query_hits=12, max_page=4):
+                sample_calls.append({"max_page": max_page, "per_query_hits": per_query_hits})
+                # Return a mix of already-cached IDs AND genuinely new Cookidoo IDs
+                if len(sample_calls) == 1:
+                    return [_make_recipe(1), *[_make_recipe(f"disc_{k}") for k in range(1, 9)]]
+                return [_make_recipe(2), *[_make_recipe(f"roll_{k}") for k in range(1, 8)]]
+
+            async def fake_fetch_details(hits, get_cached, put_cached, *, favorites_ids=None, concurrency=5):
+                out = []
+                for h in hits:
+                    rec = dict(h)
+                    put_cached(rec)
+                    out.append(rec)
+                return out
+
+            fake_client = types.SimpleNamespace(
+                cookidoo=object(),
+                session=object(),
+                async_ensure_logged_in=lambda: asyncio.sleep(0),
+                async_fetch_recipe_details_batch=fake_fetch_details,
+            )
+            llm = llm_helper.LocalLlmHelper(hass, base_url="", api_key="", model="")
+            coord = coordinator_mod.CookidooMealplannerCoordinator(
+                hass, entry, st, fake_client, llm
+            )
+            coord.catalog_search.async_sample_weekly_candidates = fake_sample_weekly_candidates  # type: ignore[method-assign]
+
+            # 1. Trainer discovery excludes already-cached recipes and pulls only genuinely new ones
+            disc_res = await coord.async_discover_recipes(count=6)
+            self.assertEqual(disc_res["discovered_count"], 6)
+            self.assertEqual(sample_calls[0]["max_page"], 10)
+            unrated_ids = {r["recipe_id"] for r in disc_res["state"]["pool_stats"]["unrated_recipes"]}
+            self.assertTrue(any(rid.startswith("r_disc_") for rid in unrated_ids))
+
+            # 2. Rerolling Monday ("Andere 5") fetches fresh Cookidoo hits & swaps to a new recipe
+            old_mon_sugs = {s["recipe_id"] for s in st.current_week_draft["slots"][0]["suggestions"]}
+            updated_draft = await coord.async_swap_slot("mon", mode="smart", keep_suggestions=False)
+            self.assertEqual(sample_calls[1]["max_page"], 10)
+            new_mon = updated_draft["slots"][0]
+            new_mon_id = new_mon["recipe"]["recipe_id"]
+            self.assertTrue(new_mon_id.startswith("r_roll_"))
+            new_mon_sugs = {s["recipe_id"] for s in new_mon["suggestions"]}
+            self.assertFalse(new_mon_sugs & old_mon_sugs)
+
+            # Clean up background tasks if scheduled
+            for t in hass.tasks:
+                t.cancel()
+                try:
+                    await t
+                except BaseException:
+                    pass
 
         asyncio.run(_run())
 
