@@ -270,5 +270,64 @@ class TestLlmTranslation(unittest.TestCase):
         self.assertNotIn("translated_to", res2)
 
 
+    def test_live_polish_spanish_italian_detection_think_strip_and_retry(self) -> None:
+        self.assertTrue(
+            llm_helper.recipe_needs_translation(
+                {"recipe_id": "r702848", "title": "Chleb twarogowy z jajkami (niskowęglowodanowy)", "ingredients": []}
+            )
+        )
+        self.assertTrue(
+            llm_helper.recipe_needs_translation(
+                {"recipe_id": "r55171", "title": "Masa básica de pizza", "ingredients": []}
+            )
+        )
+        self.assertTrue(
+            llm_helper.recipe_needs_translation(
+                {"recipe_id": "r107583", "title": "Dolce di carote e mandorle", "ingredients": []}
+            )
+        )
+        self.assertFalse(
+            llm_helper.recipe_needs_translation(
+                {"recipe_id": "r_de", "title": "Chili con Carne", "ingredients": []}
+            )
+        )
+
+        # <think> reasoning tags containing braces must not break JSON extraction
+        parsed = llm_helper._extract_json_object(
+            '<think>Let me map {foo: bar} carefully.</think>\n```json\n{"title": "Quarkbrot"}\n```'
+        )
+        self.assertEqual(parsed, {"title": "Quarkbrot"})
+
+        # Transient failure triggers 1 automatic retry
+        helper = llm_helper.LocalLlmHelper(None, base_url="http://localhost:11434")
+        calls = 0
+
+        async def _flaky_chat(system_prompt, user_payload, timeout_seconds=60.0):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                return None
+            return {
+                "title": "Quarkbrot mit Eiern (Low-Carb)",
+                "categories": ["Herzhaftes Gebäck"],
+                "ingredients": [
+                    {"idx": 0, "name": "Eier", "description": "5", "preparation": ""}
+                ],
+            }
+
+        helper._chat_json = _flaky_chat  # type: ignore[method-assign]
+        res = asyncio.run(
+            helper.async_translate_recipe_to_german(
+                {
+                    "recipe_id": "r702848",
+                    "title": "Chleb twarogowy z jajkami (niskowęglowodanowy)",
+                    "ingredients": [{"name": "jajek", "description": "5", "preparation": ""}],
+                }
+            )
+        )
+        self.assertEqual(calls, 2)
+        self.assertEqual(res["translated_to"], "de")
+        self.assertEqual(res["title"], "Quarkbrot mit Eiern (Low-Carb)")
+
 if __name__ == "__main__":
     unittest.main()

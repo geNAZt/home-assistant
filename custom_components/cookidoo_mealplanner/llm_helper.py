@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import Counter
 import json
 import logging
 import re
@@ -16,28 +17,29 @@ _LOGGER = logging.getLogger(__name__)
 
 # Characters unique to Polish, Czech/Slovak, Turkish, etc. that never appear in German recipes
 _DEFINITE_NON_GERMAN_CHARS_RE = re.compile(r"[ąćęłńśźżĄĆĘŁŃŚŹŻşŞğĞıİřŘěĚčČžŽ]")
-# Characters occasionally seen in Spanish/Polish loanwords
-_SECONDARY_NON_GERMAN_CHARS_RE = re.compile(r"[óÓñÑ]")
+# Characters occasionally seen in Spanish/Italian/Polish loanwords
+_SECONDARY_NON_GERMAN_CHARS_RE = re.compile(r"[óÓñÑáÁíÍúÚìÌòÒ]")
 
 # Foreign culinary stopwords / units across Polish, Spanish, English, Italian, French
 _FOREIGN_CULINARY_RE = re.compile(
     r"(?<![a-zäöüß])("
     # Polish
-    r"wody|soli|cukru|mąki|maki|oleju|oliwy|masła|masla|sera|jajka|jajek|cebuli|"
-    r"czosnku|pieczarek|pomidorów|śmietany|drożdży|szynki|rukoli|łyżki|łyżeczki|"
-    r"lyzki|lyzeczki|szczypta|szczypty|ząbek|ząbki|pęczek|peczek|plastrów|szklanki|"
-    r"ziaren|pieprzu|szczypiorku|mielonego|świeżego|pszennej|żółtego|parmeńskiej|"
+    r"chleb|twarogowy|twarogu|wody|soli|cukru|mąki|maki|oleju|oliwy|masła|masla|sera|"
+    r"jajka|jajek|jajkami|cebuli|czosnku|pieczarek|pomidorów|śmietany|drożdży|szynki|"
+    r"rukoli|łyżki|łyżeczki|lyzki|lyzeczki|szczypta|szczypty|ząbek|ząbki|pęczek|peczek|"
+    r"plastrów|szklanki|ziaren|pieprzu|szczypiorku|mielonego|świeżego|pszennej|żółtego|"
+    r"parmeńskiej|otrębów|płatków|siemienia|lnianego|proszku|pieczenia|owsianych|"
     # Spanish
-    r"cebolla|azúcar|azucar|harina|huevo|huevos|aceite|levadura|pimiento|ajo|"
-    r"leche|agua|mantequilla|queso|tomate|pollo|cucharadita|cucharada|pellizco|"
-    r"diente|dientes|pizca|fuerza|fresca|perejil|"
+    r"masa|básica|basica|cebolla|azúcar|azucar|harina|huevo|huevos|aceite|levadura|"
+    r"pimiento|ajo|leche|agua|mantequilla|queso|tomate|pollo|cucharadita|cucharada|"
+    r"pellizco|diente|dientes|pizca|fuerza|fresca|perejil|de|"
     # English
     r"with|chicken|garlic|onion|onions|flour|butter|sugar|olive oil|water|"
     r"salt|pepper|tbsp|tsp|cloves|chopped|sliced|diced|breast|"
     # Italian / French
-    r"olio|aglio|cipolla|farina|zucchero|uova|latte|burro|prezzemolo|"
-    r"cucchiaio|cucchiaino|beurre|sucre|oignon|huile|farine|oeuf|oeufs|"
-    r"cuillère|pincée"
+    r"dolce|carote|mandorle|olio|aglio|cipolla|farina|zucchero|uova|latte|burro|"
+    r"prezzemolo|lievito|acqua|sale|formaggio|pomodori|limone|cucchiaio|cucchiaino|"
+    r"beurre|sucre|oignon|huile|farine|oeuf|oeufs|cuillère|pincée|di"
     r")(?![a-zäöüß])",
     flags=re.IGNORECASE,
 )
@@ -104,10 +106,12 @@ def _normalize_completions_url(base_url: str) -> str:
 
 
 def _extract_json_object(text: str) -> dict[str, Any] | None:
-    """Parse JSON object from LLM response, stripping optional markdown fences."""
+    """Parse JSON object from LLM response, stripping reasoning tags and markdown fences."""
     raw = (text or "").strip()
     if not raw:
         return None
+    # Strip <think>...</think> blocks produced by reasoning models (e.g. Qwen3 / DeepSeek-R1)
+    raw = re.sub(r"<think>[\s\S]*?</think>", "", raw, flags=re.IGNORECASE).strip()
     if raw.startswith("```"):
         raw = re.sub(r"^```(?:json)?\s*", "", raw, flags=re.IGNORECASE)
         raw = re.sub(r"\s*```$", "", raw)
@@ -123,6 +127,26 @@ def _extract_json_object(text: str) -> dict[str, Any] | None:
             return parsed if isinstance(parsed, dict) else None
         except json.JSONDecodeError:
             return None
+
+
+def _compact_recipe_examples(recipes: list[dict[str, Any]] | None, limit: int = 12) -> list[dict[str, Any]]:
+    """Format compact few-shot taste examples for LLM prompts."""
+    out: list[dict[str, Any]] = []
+    for rec in (recipes or [])[:limit]:
+        if not isinstance(rec, dict) or not rec.get("title"):
+            continue
+        out.append(
+            {
+                "title": str(rec.get("title") or ""),
+                "categories": [str(c) for c in (rec.get("categories") or [])[:4] if c],
+                "ingredients": [
+                    str(ing.get("name") if isinstance(ing, dict) else ing)
+                    for ing in (rec.get("ingredients") or [])[:8]
+                    if (ing.get("name") if isinstance(ing, dict) else ing)
+                ],
+            }
+        )
+    return out
 
 
 class LocalLlmHelper:
@@ -182,8 +206,8 @@ class LocalLlmHelper:
                 async with session.post(endpoint, headers=headers, json=body) as resp:
                     if resp.status >= 400:
                         text = await resp.text()
-                        _LOGGER.debug(
-                            "LLM endpoint %s returned %s: %s",
+                        _LOGGER.warning(
+                            "LLM endpoint %s returned HTTP %s: %s",
                             endpoint,
                             resp.status,
                             text[:300],
@@ -191,7 +215,7 @@ class LocalLlmHelper:
                         return None
                     data = await resp.json(content_type=None)
         except (TimeoutError, ClientError, ValueError) as err:
-            _LOGGER.debug("LLM call failed (%s), falling back cleanly: %s", endpoint, err)
+            _LOGGER.warning("LLM call failed (%s): %s", endpoint, err)
             return None
 
         choices = data.get("choices") or []
@@ -275,8 +299,15 @@ class LocalLlmHelper:
             "ingredients": compact_ings,
         }
 
-        res = await self._chat_json(system_prompt, payload, timeout_seconds=30.0)
+        res = await self._chat_json(system_prompt, payload, timeout_seconds=60.0)
         if not res:
+            res = await self._chat_json(system_prompt, payload, timeout_seconds=60.0)
+        if not res:
+            _LOGGER.warning(
+                "Translation of Cookidoo recipe %s (%s) returned no valid JSON",
+                recipe.get("recipe_id"),
+                orig_title,
+            )
             return recipe
 
         new_title = str(res.get("title") or "").strip() or orig_title
@@ -346,7 +377,7 @@ class LocalLlmHelper:
         self,
         recipes: list[dict[str, Any]],
         *,
-        concurrency: int = 3,
+        concurrency: int = 1,
     ) -> list[dict[str, Any]]:
         """Translate all non-German recipes in a list concurrently."""
         if not recipes or not self.is_configured:
@@ -384,8 +415,10 @@ class LocalLlmHelper:
         taste_profile: dict[str, Any],
         *,
         count: int = 6,
+        loved_examples: list[dict[str, Any]] | None = None,
+        banned_examples: list[dict[str, Any]] | None = None,
     ) -> list[str]:
-        """Expand family preferences & free-text hint into diverse German Cookidoo search queries."""
+        """Expand family preferences, AI-training favorites & hint into German Cookidoo search queries."""
         if not self.is_configured:
             return []
 
@@ -393,7 +426,8 @@ class LocalLlmHelper:
             "Du generierst kurze deutsche Suchbegriffe für den Cookidoo-Rezeptkatalog "
             "(Thermomix Hauptgerichte). Erzeuge `count` abwechslungsreiche Suchanfragen "
             "(je 1–3 Wörter, z. B. 'Thai Curry Hähnchen', 'Ofengemüse Feta', 'Lachs Reis'), "
-            "passend zum Geschmacksprofil und frei von ausgeschlossenen Zutaten. "
+            "passend zum Geschmacksprofil, inspiriert von den Trainings-Favoriten `loved_examples` "
+            "und frei von ausgeschlossenen Zutaten oder `banned_examples`. "
             'Antworte AUSSCHLIESSLICH mit JSON: {"queries": ["..."]}.'
         )
         payload = {
@@ -401,6 +435,12 @@ class LocalLlmHelper:
             "liked_tags": taste_profile.get("liked_tags", []),
             "ai_hint": taste_profile.get("ai_hint", ""),
             "disliked_ingredients": taste_profile.get("disliked_ingredients", []),
+            "loved_examples": _compact_recipe_examples(loved_examples, limit=12),
+            "banned_examples": [
+                str(r.get("title") or "")
+                for r in (banned_examples or [])[:10]
+                if isinstance(r, dict) and r.get("title")
+            ],
         }
         res = await self._chat_json(system_prompt, payload, timeout_seconds=12.0)
         if not res:
@@ -415,6 +455,81 @@ class LocalLlmHelper:
                 cleaned.append(q_str)
         return cleaned[:count]
 
+    async def async_learn_profile_from_favorites(
+        self,
+        *,
+        loved_recipes: list[dict[str, Any]],
+        banned_recipes: list[dict[str, Any]],
+        current_profile: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Distill loved & banned training recipes into an updated AI taste hint and tags."""
+        compact_loved = _compact_recipe_examples(loved_recipes, limit=25)
+        compact_banned = [
+            str(r.get("title") or "")
+            for r in banned_recipes[:15]
+            if isinstance(r, dict) and r.get("title")
+        ]
+
+        if self.is_configured and (compact_loved or compact_banned):
+            system_prompt = (
+                "Du analysierst die manuell kuratierten Trainings-Favoriten (`loved_recipes`) "
+                "und abgelehnten Rezepte (`banned_recipes`) einer Familie, um sofort ein präzises "
+                "Geschmacksprofil für die zukünftige Wochenplanung abzuleiten.\n"
+                "Erzeuge:\n"
+                "- `ai_hint`: 1–2 prägnante deutsche Sätze über bevorzugte Küchen, Proteine, "
+                "Aromen, Zubereitungsarten und Dinge, die gemieden werden sollen.\n"
+                "- `suggested_liked_tags`: Liste von 4–8 kurzen deutschen Tags (z. B. "
+                "'Asiatisch & Curry', 'One-Pot', 'Hähnchen', 'Pasta', 'Schnelle Küche').\n"
+                "Antworte AUSSCHLIESSLICH mit JSON: "
+                '{"ai_hint": "...", "suggested_liked_tags": ["..."]}.'
+            )
+            payload = {
+                "loved_recipes": compact_loved,
+                "banned_recipes": compact_banned,
+                "existing_liked_tags": current_profile.get("liked_tags", []),
+                "existing_ai_hint": current_profile.get("ai_hint", ""),
+                "disliked_ingredients": current_profile.get("disliked_ingredients", []),
+            }
+            res = await self._chat_json(system_prompt, payload, timeout_seconds=25.0)
+            if res:
+                ai_hint = str(res.get("ai_hint") or "").strip()
+                raw_tags = res.get("suggested_liked_tags")
+                tags = (
+                    [str(t).strip() for t in raw_tags if str(t).strip()]
+                    if isinstance(raw_tags, list)
+                    else []
+                )
+                if ai_hint or tags:
+                    return {
+                        "ai_hint": ai_hint or str(current_profile.get("ai_hint") or ""),
+                        "suggested_liked_tags": tags[:10],
+                        "trained_by": "llm",
+                    }
+
+        # Deterministic fallback when no LLM configured or LLM failed
+        cat_counts: Counter[str] = Counter()
+        titles: list[str] = []
+        for rec in loved_recipes[:25]:
+            if not isinstance(rec, dict):
+                continue
+            if rec.get("title"):
+                titles.append(str(rec["title"]))
+            for c in rec.get("categories") or []:
+                c_str = str(c).strip()
+                if c_str and c_str.lower() not in ("hauptgerichte", "eigene rezepte"):
+                    cat_counts[c_str] += 1
+        top_tags = [tag for tag, _ in cat_counts.most_common(6)]
+        if titles:
+            sample = ", ".join(titles[:5])
+            hint = f"Orientiert an Familien-Lieblingen wie {sample}."
+        else:
+            hint = str(current_profile.get("ai_hint") or "")
+        return {
+            "ai_hint": hint,
+            "suggested_liked_tags": top_tags,
+            "trained_by": "heuristic",
+        }
+
     async def async_rank_and_curate_week(
         self,
         *,
@@ -422,6 +537,8 @@ class LocalLlmHelper:
         taste_profile: dict[str, Any],
         needed_count: int,
         locked_recipes: list[dict[str, Any]],
+        loved_examples: list[dict[str, Any]] | None = None,
+        banned_examples: list[dict[str, Any]] | None = None,
     ) -> tuple[list[str], dict[str, str]] | None:
         """Ask LLM to pick `needed_count` complementary recipes with fresh-ingredient synergy."""
         if not self.is_configured or needed_count <= 0 or not candidates:
@@ -458,6 +575,7 @@ class LocalLlmHelper:
             "Du bist ein deutscher Meal-Planning-Assistent im Stil von HelloFresh. "
             "Wähle exakt `needed_count` abwechslungsreiche Hauptgerichte aus `candidates`, "
             "die zum Geschmacksprofil (inkl. Entdeckungs- vs. Favoriten-Anteil `discovery_ratio`) "
+            "sowie zu den Trainings-Beispielen `loved_examples` (und weg von `banned_examples`) "
             "passen und möglichst viele frische Zutaten (z. B. Kräuter, Kokosmilch, Crème fraîche, "
             "Gemüse) untereinander oder mit `locked_recipes` teilen, um Lebensmittelverschwendung "
             "zu vermeiden. Antworte AUSSCHLIESSLICH mit JSON im Format: "
@@ -473,6 +591,12 @@ class LocalLlmHelper:
                     "max_active_minutes_weekday", 30
                 ),
             },
+            "loved_examples": _compact_recipe_examples(loved_examples, limit=12),
+            "banned_examples": [
+                str(r.get("title") or "")
+                for r in (banned_examples or [])[:10]
+                if isinstance(r, dict) and r.get("title")
+            ],
             "locked_recipes": compact_locked,
             "candidates": compact_candidates,
         }

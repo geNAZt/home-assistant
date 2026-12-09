@@ -90,6 +90,7 @@ async def ws_generate_week(
         vol.Required("day_key"): str,
         vol.Optional("mode", default="smart"): vol.In(["smart", "search"]),
         vol.Optional("recipe_id"): str,
+        vol.Optional("keep_suggestions", default=True): bool,
         vol.Optional("config_entry_id"): str,
     }
 )
@@ -99,7 +100,7 @@ async def ws_swap_slot(
     connection: websocket_api.ActiveConnection,
     msg: dict[str, Any],
 ) -> None:
-    """Swap a single day's recipe instantly (or hydrate explicit catalog recipe_id)."""
+    """Swap a single day's recipe instantly (or pick from 5 suggestions / catalog)."""
     try:
         coord = _resolve_coordinator(hass, msg.get("config_entry_id"))
         recipe_id = msg.get("recipe_id")
@@ -108,10 +109,65 @@ async def ws_swap_slot(
             msg["day_key"],
             mode=mode,
             recipe_id=recipe_id,
+            keep_suggestions=bool(msg.get("keep_suggestions", True)),
         )
         connection.send_result(msg["id"], coord.get_full_ui_state())
     except Exception as err:
         _LOGGER.exception("Error in cookidoo_mealplanner/swap_slot: %s", err)
+        connection.send_error(msg["id"], "error", str(err))
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "cookidoo_mealplanner/select_week",
+        vol.Optional("target_week_start"): str,
+        vol.Optional("offset_weeks", default=0): vol.Coerce(int),
+        vol.Optional("config_entry_id"): str,
+    }
+)
+@websocket_api.async_response
+async def ws_select_week(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Switch active/selected week forward or backward (for advance planning)."""
+    try:
+        coord = _resolve_coordinator(hass, msg.get("config_entry_id"))
+        state = await coord.async_select_week(
+            target_week_start=msg.get("target_week_start"),
+            offset_weeks=int(msg.get("offset_weeks", 0)),
+        )
+        connection.send_result(msg["id"], state)
+    except Exception as err:
+        _LOGGER.exception("Error in cookidoo_mealplanner/select_week: %s", err)
+        connection.send_error(msg["id"], "error", str(err))
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "cookidoo_mealplanner/learn_profile_from_favorites",
+        vol.Optional("apply_changes", default=True): bool,
+        vol.Optional("config_entry_id"): str,
+    }
+)
+@websocket_api.async_response
+async def ws_learn_profile_from_favorites(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Train AI taste hint and tags immediately from loved & banned recipes."""
+    try:
+        coord = _resolve_coordinator(hass, msg.get("config_entry_id"))
+        res = await coord.async_learn_profile_from_favorites(
+            apply_changes=bool(msg.get("apply_changes", True)),
+        )
+        connection.send_result(msg["id"], res)
+    except Exception as err:
+        _LOGGER.exception(
+            "Error in cookidoo_mealplanner/learn_profile_from_favorites: %s", err
+        )
         connection.send_error(msg["id"], "error", str(err))
 
 
@@ -411,6 +467,8 @@ def async_register_websocket_commands(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_get_state)
     websocket_api.async_register_command(hass, ws_generate_week)
     websocket_api.async_register_command(hass, ws_swap_slot)
+    websocket_api.async_register_command(hass, ws_select_week)
+    websocket_api.async_register_command(hass, ws_learn_profile_from_favorites)
     websocket_api.async_register_command(hass, ws_search_catalog)
     websocket_api.async_register_command(hass, ws_search_pool)
     websocket_api.async_register_command(hass, ws_toggle_lock_slot)

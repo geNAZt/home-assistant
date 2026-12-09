@@ -13,6 +13,8 @@ from .normalizer import (
     parse_ingredient_entry,
 )
 
+SUGGESTIONS_PER_SLOT = 5
+
 # High-value perishable ingredients where sharing across 2 meals cuts food waste
 HIGH_SYNERGY_KEYWORDS: set[str] = {
     "kokosmilch",
@@ -386,6 +388,28 @@ def _slot_recipe_summary(recipe: dict[str, Any]) -> dict[str, Any]:
     return summary
 
 
+def _suggestion_preview(recipe: dict[str, Any]) -> dict[str, Any]:
+    """Return lightweight recipe preview for the 5-per-day UI selector."""
+    is_fav = bool(recipe.get("is_favorite") or recipe.get("collections"))
+    preview: dict[str, Any] = {
+        "recipe_id": str(recipe["recipe_id"]),
+        "title": str(recipe.get("title") or ""),
+        "image_url": recipe.get("image_url"),
+        "thumbnail_url": recipe.get("thumbnail_url") or recipe.get("image_url"),
+        "rating": recipe.get("rating"),
+        "rating_count": int(recipe.get("rating_count") or 0),
+        "active_time_min": int(recipe.get("active_time_min") or 0),
+        "total_time_min": int(recipe.get("total_time_min") or 0),
+        "categories": list(recipe.get("categories") or [])[:3],
+        "is_favorite": is_fav,
+    }
+    if recipe.get("translated_to"):
+        preview["translated_to"] = str(recipe["translated_to"])
+    if recipe.get("original_title"):
+        preview["original_title"] = str(recipe["original_title"])
+    return preview
+
+
 def compute_slot_synergy_badges(
     slots: list[dict[str, Any]],
     taste_profile: dict[str, Any],
@@ -457,7 +481,7 @@ def build_alternatives_queue(
     """Build ranked list of alternative recipe IDs for instant 1-tap swap."""
     pool = [r for r in allowed_candidates if r["recipe_id"] not in used_recipe_ids]
     non_recent = [r for r in pool if r["recipe_id"] not in recent_ids]
-    effective_pool = non_recent if len(non_recent) >= 3 else pool
+    effective_pool = non_recent if len(non_recent) >= 5 else pool
 
     scored = [
         (
@@ -480,6 +504,58 @@ def build_alternatives_queue(
     return [rid for _, rid in scored[:limit]]
 
 
+def _build_slot_suggestions(
+    slot: dict[str, Any],
+    *,
+    recipe_pool: dict[str, dict[str, Any]],
+    other_day_used_ids: set[str],
+    banned_ids: set[str],
+    force_refresh: bool = False,
+) -> list[dict[str, Any]]:
+    """Build up to 5 stable selectable recipe previews (active + 4 alternatives) per day."""
+    active_rec = slot.get("recipe")
+    active_rid = str(active_rec.get("recipe_id") or "") if active_rec else ""
+
+    existing_raw = list(slot.get("suggestions") or [])
+    kept: list[dict[str, Any]] = []
+    seen: set[str] = set()
+
+    if not force_refresh and existing_raw:
+        existing_ids = {str(s.get("recipe_id") or "") for s in existing_raw}
+        if not active_rid or active_rid in existing_ids:
+            for item in existing_raw:
+                s_rid = str(item.get("recipe_id") or "")
+                if not s_rid or s_rid in seen or s_rid in banned_ids:
+                    continue
+                if s_rid != active_rid and s_rid in other_day_used_ids:
+                    continue
+                # Ensure recipe still exists in pool or is the active slot recipe
+                source_rec = recipe_pool.get(s_rid) or (active_rec if s_rid == active_rid else item)
+                kept.append(_suggestion_preview(source_rec))
+                seen.add(s_rid)
+                if len(kept) >= SUGGESTIONS_PER_SLOT:
+                    return kept
+
+    if active_rec and active_rid and active_rid not in seen:
+        source_rec = recipe_pool.get(active_rid) or active_rec
+        kept.append(_suggestion_preview(source_rec))
+        seen.add(active_rid)
+
+    for alt_id in slot.get("alternatives_queue") or []:
+        aid = str(alt_id or "")
+        if not aid or aid in seen or aid in banned_ids or aid in other_day_used_ids:
+            continue
+        alt_rec = recipe_pool.get(aid)
+        if not alt_rec:
+            continue
+        kept.append(_suggestion_preview(alt_rec))
+        seen.add(aid)
+        if len(kept) >= SUGGESTIONS_PER_SLOT:
+            break
+
+    return kept[:SUGGESTIONS_PER_SLOT]
+
+
 def refresh_draft_metadata(
     draft: dict[str, Any],
     recipe_pool: dict[str, dict[str, Any]],
@@ -489,8 +565,10 @@ def refresh_draft_metadata(
     ingredient_cache: dict[str, dict[str, str]] | None = None,
     llm_synergy_notes: dict[str, str] | None = None,
     out_of_stock_terms: set[str] | None = None,
+    extra_cooldown_ids: set[str] | None = None,
+    force_refresh_suggestions_day: str | None = None,
 ) -> dict[str, Any]:
-    """Recompute aggregated shopping lists, synergy badges, substitutions, and alternatives."""
+    """Recompute aggregated shopping lists, synergy badges, substitutions, alternatives, and 5 suggestions/day."""
     slots = draft.get("slots") or []
     prev_checked: dict[str, bool] = {}
     for bucket_name in ("to_buy", "pantry_check", "ignored"):
@@ -510,6 +588,8 @@ def refresh_draft_metadata(
     )
 
     allowed, recent_ids = filter_candidates(recipe_pool, taste_profile, cooking_history)
+    effective_recent = recent_ids | (extra_cooldown_ids or set())
+    banned_ids = {str(x) for x in (taste_profile.get("banned_recipe_ids") or [])}
     used_ids = {
         str(s["recipe"]["recipe_id"])
         for s in slots
@@ -526,16 +606,26 @@ def refresh_draft_metadata(
             for s in slots
             if s.get("recipe") and s["day_key"] != dk
         ]
+        other_used_ids = {
+            str(r.get("recipe_id") or "") for r in other_recipes if r.get("recipe_id")
+        }
         slot["alternatives_queue"] = build_alternatives_queue(
             dk,
             used_ids,
             other_recipes,
             allowed,
-            recent_ids,
+            effective_recent,
             taste_profile,
             pantry_config,
             synergy_cache,
             out_of_stock_terms=out_of_stock_terms,
+        )
+        slot["suggestions"] = _build_slot_suggestions(
+            slot,
+            recipe_pool=recipe_pool,
+            other_day_used_ids=other_used_ids,
+            banned_ids=banned_ids,
+            force_refresh=(force_refresh_suggestions_day == dk),
         )
 
     week_start = date.fromisoformat(draft["week_start"])
@@ -558,6 +648,7 @@ def generate_week_plan(
     llm_selected_ids: list[str] | None = None,
     llm_synergy_notes: dict[str, str] | None = None,
     out_of_stock_terms: set[str] | None = None,
+    extra_cooldown_ids: set[str] | None = None,
 ) -> dict[str, Any]:
     """Generate a new weekly draft preserving locked slots."""
     week_start = target_week_start or (
@@ -574,6 +665,7 @@ def generate_week_plan(
 
     default_portions = int(taste_profile.get("default_portions") or 2)
     allowed, recent_ids = filter_candidates(recipe_pool, taste_profile, cooking_history)
+    effective_recent = recent_ids | (extra_cooldown_ids or set())
 
     existing_slots_by_day: dict[str, dict[str, Any]] = {}
     if existing_draft:
@@ -596,6 +688,7 @@ def generate_week_plan(
                 "recipe": _slot_recipe_summary(fresh_recipe),
                 "portions_override": int(prev.get("portions_override") or default_portions),
                 "locked": True,
+                "suggestions": list(prev.get("suggestions") or []),
             }
             selected_recipes.append(fresh_recipe)
             used_ids.add(rid)
@@ -633,6 +726,7 @@ def generate_week_plan(
                     "synergy_badge": None,
                     "substitutions": [],
                     "alternatives_queue": [],
+                    "suggestions": info.get("suggestions") or [],
                 }
             )
             continue
@@ -645,7 +739,7 @@ def generate_week_plan(
 
         if chosen is None:
             pool_unused = [r for r in allowed if r["recipe_id"] not in used_ids]
-            non_recent = [r for r in pool_unused if r["recipe_id"] not in recent_ids]
+            non_recent = [r for r in pool_unused if r["recipe_id"] not in effective_recent]
             candidates = non_recent if non_recent else pool_unused
             if not candidates and recipe_pool:
                 candidates = [
@@ -677,7 +771,7 @@ def generate_week_plan(
                             taste_profile,
                             selected_recipes,
                             pantry_config,
-                            recent_ids,
+                            effective_recent,
                             synergy_cache,
                             out_of_stock_terms=out_of_stock_terms,
                             jitter=4.0,
@@ -714,6 +808,7 @@ def generate_week_plan(
                 "synergy_badge": None,
                 "substitutions": [],
                 "alternatives_queue": [],
+                "suggestions": [],
             }
         )
 
@@ -737,6 +832,7 @@ def generate_week_plan(
         ingredient_cache=ingredient_cache,
         llm_synergy_notes=llm_synergy_notes,
         out_of_stock_terms=out_of_stock_terms,
+        extra_cooldown_ids=extra_cooldown_ids,
     )
 
 
@@ -751,7 +847,9 @@ def swap_slot_recipe(
     ingredient_cache: dict[str, dict[str, str]] | None = None,
     mode: str = "smart",
     recipe_id: str | None = None,
+    keep_suggestions: bool = True,
     out_of_stock_terms: set[str] | None = None,
+    extra_cooldown_ids: set[str] | None = None,
 ) -> dict[str, Any]:
     """Swap a single day slot either with next smart alternative or explicit recipe_id."""
     slots = draft.get("slots") or []
@@ -767,26 +865,54 @@ def swap_slot_recipe(
     current_rid = (
         str(target_slot["recipe"]["recipe_id"]) if target_slot.get("recipe") else None
     )
+    existing_suggestion_ids = {
+        str(s.get("recipe_id") or "") for s in (target_slot.get("suggestions") or [])
+    }
 
     chosen: dict[str, Any] | None = None
+    force_refresh_day: str | None = None
+
     if recipe_id and recipe_id in recipe_pool:
         chosen = recipe_pool[recipe_id]
+        if not (keep_suggestions and recipe_id in existing_suggestion_ids):
+            force_refresh_day = day_key
     elif mode != "search":
+        force_refresh_day = day_key
         queue = list(target_slot.get("alternatives_queue") or [])
+        # Prefer alternatives not currently shown in the 5-suggestion strip
         for alt_id in queue:
-            if alt_id != current_rid and alt_id not in used_ids and alt_id in recipe_pool:
+            if (
+                alt_id != current_rid
+                and alt_id not in used_ids
+                and alt_id not in existing_suggestion_ids
+                and alt_id in recipe_pool
+            ):
                 chosen = recipe_pool[alt_id]
                 break
+        if chosen is None:
+            for alt_id in queue:
+                if alt_id != current_rid and alt_id not in used_ids and alt_id in recipe_pool:
+                    chosen = recipe_pool[alt_id]
+                    break
 
         if chosen is None:
             allowed, recent_ids = filter_candidates(
                 recipe_pool, taste_profile, cooking_history
             )
+            effective_recent = recent_ids | (extra_cooldown_ids or set())
             pool = [
                 r
                 for r in allowed
-                if r["recipe_id"] != current_rid and r["recipe_id"] not in used_ids
+                if r["recipe_id"] != current_rid
+                and r["recipe_id"] not in used_ids
+                and r["recipe_id"] not in existing_suggestion_ids
             ]
+            if not pool:
+                pool = [
+                    r
+                    for r in allowed
+                    if r["recipe_id"] != current_rid and r["recipe_id"] not in used_ids
+                ]
             if not pool:
                 pool = [r for r in allowed if r["recipe_id"] != current_rid]
             if pool:
@@ -802,7 +928,7 @@ def swap_slot_recipe(
                             taste_profile,
                             other_recipes,
                             pantry_config,
-                            recent_ids,
+                            effective_recent,
                             synergy_cache,
                             out_of_stock_terms=out_of_stock_terms,
                             jitter=3.0,
@@ -826,4 +952,6 @@ def swap_slot_recipe(
         cooking_history,
         ingredient_cache=ingredient_cache,
         out_of_stock_terms=out_of_stock_terms,
+        extra_cooldown_ids=extra_cooldown_ids,
+        force_refresh_suggestions_day=force_refresh_day,
     )

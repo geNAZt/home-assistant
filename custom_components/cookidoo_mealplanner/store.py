@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from copy import deepcopy
+from datetime import date, timedelta
 from typing import Any
 
 from homeassistant.core import HomeAssistant
@@ -20,6 +21,14 @@ from .const import (
 )
 
 
+def _default_week_start_iso(reference_date: date | None = None) -> str:
+    """Return ISO Monday of current week (Mon-Tue) or upcoming Monday (Wed-Sun)."""
+    today = reference_date or date.today()
+    weekday = today.weekday()
+    monday = today - timedelta(days=weekday) if weekday <= 1 else today + timedelta(days=7 - weekday)
+    return monday.isoformat()
+
+
 def _default_data() -> dict[str, Any]:
     """Return initial store schema."""
     return {
@@ -27,13 +36,15 @@ def _default_data() -> dict[str, Any]:
         "taste_profile": deepcopy(DEFAULT_TASTE_PROFILE),
         "pantry_config": deepcopy(DEFAULT_PANTRY_CONFIG),
         "current_week_draft": None,
+        "week_drafts": {},
+        "selected_week_start": None,
         "cooking_history": [],
         "last_synced": None,
     }
 
 
 class CookidooMealplannerStore:
-    """Manages HA .storage persistence for favorites, detail LRU cache, profile, drafts, and ingredients."""
+    """Manages HA .storage persistence for favorites, detail LRU cache, profile, multi-week drafts, and ingredients."""
 
     def __init__(self, hass: HomeAssistant, entry_id: str) -> None:
         """Initialize stores scoped cleanly for Home Assistant."""
@@ -66,6 +77,8 @@ class CookidooMealplannerStore:
                 "taste_profile",
                 "pantry_config",
                 "current_week_draft",
+                "week_drafts",
+                "selected_week_start",
                 "cooking_history",
                 "last_synced",
             ):
@@ -76,6 +89,17 @@ class CookidooMealplannerStore:
                 merged["taste_profile"].setdefault(pk, deepcopy(pv))
             for pk, pv in DEFAULT_PANTRY_CONFIG.items():
                 merged["pantry_config"].setdefault(pk, deepcopy(pv))
+
+            # Migrate single current_week_draft into week_drafts map
+            if not isinstance(merged.get("week_drafts"), dict):
+                merged["week_drafts"] = {}
+            legacy_draft = merged.get("current_week_draft")
+            if isinstance(legacy_draft, dict) and legacy_draft.get("week_start"):
+                ws = str(legacy_draft["week_start"])
+                merged["week_drafts"].setdefault(ws, legacy_draft)
+                if not merged.get("selected_week_start"):
+                    merged["selected_week_start"] = ws
+
             self.data = merged
 
         loaded_cache = await self._cache_store.async_load()
@@ -103,6 +127,8 @@ class CookidooMealplannerStore:
 
     async def async_save_data(self) -> None:
         """Persist main mealplanner store."""
+        self.prune_old_drafts()
+        self.data["current_week_draft"] = self.current_week_draft
         await self._data_store.async_save(self.data)
 
     async def async_save_ingredient_cache(self) -> None:
@@ -175,13 +201,68 @@ class CookidooMealplannerStore:
         return self.data["pantry_config"]
 
     @property
+    def week_drafts(self) -> dict[str, dict[str, Any]]:
+        """Return map of week_start ISO string -> weekly draft."""
+        drafts = self.data.get("week_drafts")
+        if not isinstance(drafts, dict):
+            drafts = {}
+            self.data["week_drafts"] = drafts
+        return drafts
+
+    @property
+    def selected_week_start(self) -> str:
+        """Return currently active/selected week_start ISO string."""
+        raw = self.data.get("selected_week_start")
+        if isinstance(raw, str) and raw:
+            return raw
+        legacy = self.data.get("current_week_draft")
+        if isinstance(legacy, dict) and legacy.get("week_start"):
+            ws = str(legacy["week_start"])
+            self.data["selected_week_start"] = ws
+            return ws
+        ws = _default_week_start_iso()
+        self.data["selected_week_start"] = ws
+        return ws
+
+    @selected_week_start.setter
+    def selected_week_start(self, value: str) -> None:
+        self.data["selected_week_start"] = value
+        self.data["current_week_draft"] = self.week_drafts.get(value)
+
+    def get_week_draft(self, week_start: str | None = None) -> dict[str, Any] | None:
+        """Return draft for given week_start (defaults to selected_week_start)."""
+        key = week_start or self.selected_week_start
+        return self.week_drafts.get(key)
+
+    def set_week_draft(self, draft: dict[str, Any] | None, *, select: bool = True) -> None:
+        """Store a weekly draft keyed by its week_start."""
+        if draft is None:
+            key = self.selected_week_start
+            self.week_drafts.pop(key, None)
+            self.data["current_week_draft"] = None
+            return
+        ws = str(draft.get("week_start") or self.selected_week_start)
+        self.week_drafts[ws] = draft
+        if select:
+            self.data["selected_week_start"] = ws
+        self.data["current_week_draft"] = self.week_drafts.get(self.selected_week_start)
+
+    def prune_old_drafts(self, keep_past_weeks: int = 8) -> None:
+        """Drop drafts older than `keep_past_weeks` relative to today."""
+        cutoff = (date.today() - timedelta(weeks=keep_past_weeks)).isoformat()
+        selected = self.data.get("selected_week_start")
+        for ws in list(self.week_drafts.keys()):
+            if ws < cutoff and ws != selected:
+                self.week_drafts.pop(ws, None)
+
+    @property
     def current_week_draft(self) -> dict[str, Any] | None:
-        """Return current week draft dict or None."""
-        return self.data.get("current_week_draft")
+        """Return active selected week draft dict or None."""
+        return self.week_drafts.get(self.selected_week_start)
 
     @current_week_draft.setter
     def current_week_draft(self, value: dict[str, Any] | None) -> None:
-        self.data["current_week_draft"] = value
+        self.set_week_draft(value, select=True)
 
     @property
     def cooking_history(self) -> list[dict[str, Any]]:
