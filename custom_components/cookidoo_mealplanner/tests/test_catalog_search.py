@@ -94,7 +94,7 @@ class TestCatalogSearch(unittest.IsolatedAsyncioTestCase):
                 "numberOfRatings": 420,
                 "activeTime": 1200,
                 "totalTime": 2100,
-                "image": "//assets.tmecosys.com/image/upload/{transformation}/curry.jpg",
+                "image": "//{assethost}/image/upload/{transformation}/curry.jpg",
                 "categories": [{"id": "VrkNavCategory-RPF-004", "title": "Fleisch"}],
             }
         )
@@ -106,7 +106,11 @@ class TestCatalogSearch(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(hit["total_time_min"], 35)
         self.assertEqual(
             hit["image_url"],
-            "https://assets.tmecosys.com/image/upload/t_web_cro_portrait_1x1/curry.jpg",
+            "https://assets.tmecosys.com/image/upload/t_web_rdp_recipe_584x480_1_5x/curry.jpg",
+        )
+        self.assertEqual(
+            hit["thumbnail_url"],
+            "https://assets.tmecosys.com/image/upload/t_web_shared_recipe_221x240/curry.jpg",
         )
         self.assertTrue(hit["cookidoo_url"].endswith("/recipes/recipe/de-DE/r123456"))
 

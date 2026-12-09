@@ -104,6 +104,15 @@ class _NutritionGroup:
 
 
 @dataclass
+class _Ingredient0184:
+    """CookidooIngredient in cookidoo-api 0.18.4 has NO .preparation attribute."""
+
+    id: str
+    name: str
+    description: str
+
+
+@dataclass
 class _CalendarDayRecipe:
     id: str
     name: str
@@ -123,6 +132,49 @@ class _CalendarDay:
 
 class TestCookidooClientCompat(unittest.TestCase):
     """Verify compatibility with cookidoo-api 0.18.4."""
+
+    def test_details_to_pool_entry_without_preparation_and_assethost(self) -> None:
+        details = types.SimpleNamespace(
+            id="r621842",
+            name="Hähnchen-Kokos-Curry",
+            image="https://{assethost}/image/upload/{transformation}/curry.jpg",
+            thumbnail="https://{assethost}/image/upload/{transformation}/curry.jpg",
+            active_time=1500,
+            total_time=2400,
+            serving_size=4,
+            categories=[types.SimpleNamespace(name="Fleisch")],
+            collections=[],
+            ingredients=[
+                _Ingredient0184(
+                    id="ing1",
+                    name="Hähnchenbrustfilet",
+                    description="600 g, in Stücken",
+                )
+            ],
+            nutrition_groups=[],
+            url="https://cookidoo.de/recipes/recipe/de-DE/r621842",
+        )
+        entry = cookidoo_client._details_to_pool_entry(
+            details, catalog_hint={"rating": 4.68, "rating_count": 11721}
+        )
+        self.assertEqual(
+            entry["image_url"],
+            "https://assets.tmecosys.com/image/upload/t_web_rdp_recipe_584x480_1_5x/curry.jpg",
+        )
+        self.assertEqual(
+            entry["thumbnail_url"],
+            "https://assets.tmecosys.com/image/upload/t_web_shared_recipe_221x240/curry.jpg",
+        )
+        self.assertEqual(
+            entry["ingredients"],
+            [
+                {
+                    "name": "Hähnchenbrustfilet",
+                    "description": "600 g, in Stücken",
+                    "preparation": "",
+                }
+            ],
+        )
 
     def test_extract_nutrition_0184_structure(self) -> None:
         details = types.SimpleNamespace(

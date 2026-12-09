@@ -1,7 +1,7 @@
 /**
  * Cookidoo Mealplanner - HelloFresh-style Weekly Meal Planner Card
  * Zero-build Vanilla ES Module Web Component for Home Assistant
- * Version: 1.1.0
+ * Version: 1.1.1
  */
 
 const WEEKDAY_PILLS = [
@@ -71,6 +71,8 @@ class CookidooMealplannerCard extends HTMLElement {
     this._profileDraft = null;
     this._pantryDraft = null;
     this._profileDirty = false;
+
+    this._setupDelegatedEvents();
   }
 
   static getStubConfig() {
@@ -2212,117 +2214,103 @@ class CookidooMealplannerCard extends HTMLElement {
       ${this._toast ? `<div class="toast ${this._toast.isError ? "error" : ""}">${esc(this._toast.msg)}</div>` : ""}
     `;
 
-    this._bindEvents();
   }
 
-  _bindEvents() {
+  _setupDelegatedEvents() {
     const root = this.shadowRoot;
-    if (!root) return;
+    if (!root || this._eventsDelegated) return;
+    this._eventsDelegated = true;
 
-    root.onclick = (ev) => {
-      const stopEl = ev.target.closest("[data-stop-prop]");
-      const actionEl = ev.target.closest("[data-action]");
+    const resolveElement = (target) =>
+      target instanceof Element ? target : target?.parentElement || null;
+
+    const applySlider = (val, act, doRender) => {
+      if (!this._profileDraft) return;
+      if (act === "profile-weekday-time") {
+        this._profileDraft.max_active_minutes_weekday = Number(val);
+        const lbl = root.querySelector('[data-slider-label="weekday-time"]');
+        if (lbl) lbl.textContent = `${val} Min.`;
+      } else if (act === "profile-weekend-time") {
+        this._profileDraft.max_active_minutes_weekend = Number(val);
+        const lbl = root.querySelector('[data-slider-label="weekend-time"]');
+        if (lbl) lbl.textContent = `${val} Min.`;
+      } else if (act === "profile-min-rating") {
+        this._profileDraft.min_rating = Number(val);
+        const lbl = root.querySelector('[data-slider-label="min-rating"]');
+        if (lbl) lbl.textContent = `${Number(val).toFixed(1).replace(".", ",")} ★`;
+      } else if (act === "profile-discovery-ratio") {
+        const ratio = Number(val);
+        this._profileDraft.discovery_ratio = ratio;
+        const lbl = root.querySelector('[data-slider-label="discovery-ratio"]');
+        if (lbl) lbl.textContent = `${ratio}% Neu entdeckt · ${100 - ratio}% Favoriten`;
+      }
+      this._profileDirty = true;
+      if (doRender) this._render();
+    };
+
+    root.addEventListener("click", (ev) => {
+      const target = resolveElement(ev.target);
+      if (!target) return;
+      const stopEl = target.closest("[data-stop-prop]");
+      const actionEl = target.closest("[data-action]");
       if (!actionEl) return;
+      if (actionEl.disabled || actionEl.hasAttribute("disabled")) return;
       const action = actionEl.dataset.action;
 
       if (action === "close-modals" && stopEl && actionEl.classList.contains("modal-backdrop")) {
         return;
       }
       this._handleAction(action, actionEl);
-    };
+    });
 
-    const pickerInput = root.getElementById("picker-search-input");
-    if (pickerInput) {
-      pickerInput.oninput = (e) => {
+    root.addEventListener("input", (ev) => {
+      const target = resolveElement(ev.target);
+      if (!target) return;
+
+      if (target.id === "picker-search-input") {
         if (!this._pickerModal) return;
-        this._pickerModal.query = e.target.value;
+        this._pickerModal.query = target.value;
         this._pickerModal.page = 0;
         clearTimeout(this._pickerTimer);
         this._pickerTimer = setTimeout(() => this._runPickerSearch(), 280);
-      };
-      pickerInput.onkeydown = (e) => {
-        if (e.key === "Enter") {
-          e.preventDefault();
-          clearTimeout(this._pickerTimer);
-          if (this._pickerModal) this._pickerModal.page = 0;
-          this._runPickerSearch();
-        }
-      };
-    }
+        return;
+      }
 
-    const pickerRating = root.getElementById("picker-rating-select");
-    if (pickerRating) {
-      pickerRating.onchange = (e) => {
-        if (!this._pickerModal) return;
-        this._pickerModal.minRating = Number(e.target.value);
-        this._pickerModal.page = 0;
-        this._runPickerSearch();
-      };
-    }
-
-    const aiHint = root.getElementById("input-ai-hint");
-    if (aiHint) {
-      aiHint.oninput = (e) => {
+      if (target.id === "input-ai-hint") {
         if (this._profileDraft) {
-          this._profileDraft.ai_hint = e.target.value;
+          this._profileDraft.ai_hint = target.value;
           this._profileDirty = true;
         }
-      };
-    }
-
-    const enterBindings = [
-      ["input-liked-tag", "add-liked-tag"],
-      ["input-disliked", "add-disliked"],
-      ["input-sub-rep", "add-sub"],
-      ["input-pantry-ignore", "add-ignore"],
-      ["input-pantry-check", "add-check"],
-    ];
-    for (const [inputId, act] of enterBindings) {
-      const inp = root.getElementById(inputId);
-      if (inp) {
-        inp.onkeydown = (e) => {
-          if (e.key === "Enter") {
-            e.preventDefault();
-            this._handleAction(act, inp);
-          }
-        };
+        return;
       }
-    }
 
-    root.querySelectorAll('input[type="range"]').forEach((slider) => {
-      const applySlider = (val, act, doRender) => {
-        if (!this._profileDraft) return;
-        if (act === "profile-weekday-time") {
-          this._profileDraft.max_active_minutes_weekday = Number(val);
-          const lbl = root.querySelector('[data-slider-label="weekday-time"]');
-          if (lbl) lbl.textContent = `${val} Min.`;
-        } else if (act === "profile-weekend-time") {
-          this._profileDraft.max_active_minutes_weekend = Number(val);
-          const lbl = root.querySelector('[data-slider-label="weekend-time"]');
-          if (lbl) lbl.textContent = `${val} Min.`;
-        } else if (act === "profile-min-rating") {
-          this._profileDraft.min_rating = Number(val);
-          const lbl = root.querySelector('[data-slider-label="min-rating"]');
-          if (lbl) lbl.textContent = `${Number(val).toFixed(1).replace(".", ",")} ★`;
-        } else if (act === "profile-discovery-ratio") {
-          const ratio = Number(val);
-          this._profileDraft.discovery_ratio = ratio;
-          const lbl = root.querySelector('[data-slider-label="discovery-ratio"]');
-          if (lbl) lbl.textContent = `${ratio}% Neu entdeckt · ${100 - ratio}% Favoriten`;
-        }
-        this._profileDirty = true;
-        if (doRender) this._render();
-      };
-      slider.oninput = (e) => applySlider(e.target.value, e.target.dataset.action, false);
-      slider.onchange = (e) => applySlider(e.target.value, e.target.dataset.action, true);
+      if (target.matches('input[type="range"]')) {
+        applySlider(target.value, target.dataset.action, false);
+      }
     });
 
-    root.querySelectorAll('input[type="checkbox"]').forEach((cb) => {
-      cb.onchange = (e) => {
-        const act = e.target.dataset.action;
+    root.addEventListener("change", (ev) => {
+      const target = resolveElement(ev.target);
+      if (!target) return;
+
+      if (target.id === "picker-rating-select") {
+        if (!this._pickerModal) return;
+        this._pickerModal.minRating = Number(target.value);
+        this._pickerModal.page = 0;
+        this._runPickerSearch();
+        return;
+      }
+
+      if (target.matches('input[type="range"]')) {
+        applySlider(target.value, target.dataset.action, true);
+        return;
+      }
+
+      if (target.matches('input[type="checkbox"]')) {
+        const act = target.dataset.action;
         if (act === "toggle-item") {
-          const itemKey = e.target.dataset.itemKey;
-          const checked = Boolean(e.target.checked);
+          const itemKey = target.dataset.itemKey;
+          const checked = Boolean(target.checked);
           this._toggleLocalItemChecked(itemKey, checked);
           this._hass?.callWS({
             type: "cookidoo_mealplanner/update_ingredient_mapping",
@@ -2333,9 +2321,37 @@ class CookidooMealplannerCard extends HTMLElement {
             this._render();
           });
         } else if (act === "toggle-add-to-cart") {
-          this._addToCartChecked = Boolean(e.target.checked);
+          this._addToCartChecked = Boolean(target.checked);
         }
-      };
+      }
+    });
+
+    const enterActionMap = {
+      "input-liked-tag": "add-liked-tag",
+      "input-disliked": "add-disliked",
+      "input-sub-rep": "add-sub",
+      "input-pantry-ignore": "add-ignore",
+      "input-pantry-check": "add-check",
+    };
+
+    root.addEventListener("keydown", (ev) => {
+      if (ev.key !== "Enter") return;
+      const target = resolveElement(ev.target);
+      if (!target) return;
+
+      if (target.id === "picker-search-input") {
+        ev.preventDefault();
+        clearTimeout(this._pickerTimer);
+        if (this._pickerModal) this._pickerModal.page = 0;
+        this._runPickerSearch();
+        return;
+      }
+
+      const act = enterActionMap[target.id];
+      if (act) {
+        ev.preventDefault();
+        this._handleAction(act, target);
+      }
     });
   }
 

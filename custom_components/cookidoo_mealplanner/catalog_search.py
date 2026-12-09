@@ -103,15 +103,20 @@ def _seconds_to_minutes(val: Any) -> int:
     return max(1, round(secs / 60.0))
 
 
-def _resolve_image_url(raw: Any) -> str | None:
+def _resolve_image_url(raw: Any, *, thumbnail: bool = False) -> str | None:
     """Normalize Cookidoo asset image URL or template."""
     if not raw:
         return None
     url = str(raw).strip()
     if not url:
         return None
+    if "{assethost}" in url:
+        url = url.replace("{assethost}", "assets.tmecosys.com")
     if "{transformation}" in url:
-        url = url.replace("{transformation}", "t_web_cro_portrait_1x1")
+        url = url.replace(
+            "{transformation}",
+            "t_web_shared_recipe_221x240" if thumbnail else "t_web_rdp_recipe_584x480_1_5x",
+        )
     if url.startswith("//"):
         url = f"https:{url}"
     return url
@@ -185,7 +190,9 @@ def normalize_catalog_hit(
             else:
                 cat_names.append(c)
 
-    img = _resolve_image_url(raw.get("image") or raw.get("thumbnail"))
+    raw_img = raw.get("image") or raw.get("thumbnail")
+    img = _resolve_image_url(raw_img, thumbnail=False)
+    thumb = _resolve_image_url(raw.get("thumbnail") or raw_img, thumbnail=True)
     portions_raw = raw.get("servingSize") or raw.get("portions") or 2
     try:
         portions = max(1, int(portions_raw))
@@ -196,7 +203,7 @@ def normalize_catalog_hit(
         "recipe_id": rid,
         "title": title,
         "image_url": img,
-        "thumbnail_url": img,
+        "thumbnail_url": thumb,
         "rating": rating,
         "rating_count": rating_count,
         "active_time_min": active_min,

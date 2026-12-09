@@ -86,6 +86,25 @@ async def async_create_cookidoo_client(
     return client, session
 
 
+def _normalize_asset_url(raw: Any, *, thumbnail: bool = False) -> str | None:
+    """Normalize Cookidoo asset URLs, resolving placeholders like {assethost}."""
+    if not raw:
+        return None
+    url = str(raw).strip()
+    if not url:
+        return None
+    if "{assethost}" in url:
+        url = url.replace("{assethost}", "assets.tmecosys.com")
+    if "{transformation}" in url:
+        url = url.replace(
+            "{transformation}",
+            "t_web_shared_recipe_221x240" if thumbnail else "t_web_rdp_recipe_584x480_1_5x",
+        )
+    if url.startswith("//"):
+        url = f"https:{url}"
+    return url
+
+
 def _seconds_to_minutes(seconds: int | float | None) -> int:
     """Convert Cookidoo seconds duration to rounded positive minutes."""
     if not seconds or seconds <= 0:
@@ -187,8 +206,12 @@ def _details_to_pool_entry(
     return {
         "recipe_id": details.id,
         "title": details.name,
-        "image_url": details.image or details.thumbnail or hint.get("image_url"),
-        "thumbnail_url": details.thumbnail or details.image or hint.get("thumbnail_url"),
+        "image_url": _normalize_asset_url(
+            details.image or details.thumbnail or hint.get("image_url"), thumbnail=False
+        ),
+        "thumbnail_url": _normalize_asset_url(
+            details.thumbnail or details.image or hint.get("thumbnail_url"), thumbnail=True
+        ),
         "rating": rating,
         "rating_count": rating_count,
         "active_time_min": _seconds_to_minutes(details.active_time)
@@ -202,11 +225,11 @@ def _details_to_pool_entry(
         "collections": collections,
         "ingredients": [
             {
-                "name": ing.name,
-                "description": ing.description,
-                "preparation": ing.preparation,
+                "name": getattr(ing, "name", "") or "",
+                "description": getattr(ing, "description", "") or "",
+                "preparation": getattr(ing, "preparation", "") or "",
             }
-            for ing in details.ingredients
+            for ing in (getattr(details, "ingredients", None) or [])
         ],
         "nutrition": _extract_nutrition(details),
         "cookidoo_url": details.url or hint.get("cookidoo_url") or "",
