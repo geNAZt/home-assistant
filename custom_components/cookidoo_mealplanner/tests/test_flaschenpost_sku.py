@@ -677,5 +677,165 @@ class TestFlaschenpostSku(unittest.TestCase):
         asyncio.run(_run())
 
 
+    def test_stock_check_scale_index_cache_and_timeout_bounds(self) -> None:
+        async def _run() -> None:
+            # Build a 1,600-product synthetic catalog with 10 close brand/variant tie pairs
+            products: dict[str, dict] = {}
+            tie_bases = [
+                ("Tomaten passiert", "Passierte Tomaten"),
+                ("Kokosmilch cremig", "Kokosmilch"),
+                ("Speisezwiebeln gelb", "Zwiebeln"),
+                ("Knoblauch frisch", "Knoblauch"),
+                ("Paprika rot", "Paprika"),
+                ("Vollmilch frisch", "Vollmilch"),
+                ("Schlagsahne", "Schlagsahne"),
+                ("Butter irisch", "Butter"),
+                ("Olivenöl nativ", "Olivenöl"),
+                ("Reis Basmati", "Basmatireis"),
+            ]
+            aid = 10000
+            for label, _canon in tie_bases:
+                for brand in ("Marke Alpha", "Marke Beta"):
+                    aid += 1
+                    products[str(aid)] = fp_catalog.compact_catalog_product(
+                        {
+                            "article_id": aid,
+                            "name": f"{brand} {label}",
+                            "description": "500 g Packung",
+                            "categories": ["Kochen & Vorrat"],
+                            "is_available": True,
+                            "price_eur": 1.99,
+                            "package_weight_g": 500.0,
+                        }
+                    )
+            for i in range(1580):
+                aid += 1
+                products[str(aid)] = fp_catalog.compact_catalog_product(
+                    {
+                        "article_id": aid,
+                        "name": f"Sonstiges Artikel Nr {i}",
+                        "description": "250 g",
+                        "categories": ["Kochen & Vorrat"],
+                        "is_available": True,
+                        "price_eur": 2.49,
+                        "package_weight_g": 250.0,
+                    }
+                )
+
+            hass = _FakeFpHass()
+            # Make live search time out/fail to simulate stalled external API
+            async def _stalled_call(domain, service, data, blocking=True, return_response=False):
+                hass.service_calls.append((domain, service, dict(data)))
+                if domain == "flaschenpost" and service == "search_products":
+                    raise TimeoutError("Simulated ElasticSearch timeout")
+                return {}
+
+            hass.services.async_call = _stalled_call  # type: ignore[method-assign]
+
+            entry = types.SimpleNamespace(
+                entry_id="entry_scale_test",
+                data={const.CONF_VERIFY_WAREHOUSE_STOCK: True},
+                options={},
+            )
+            st = store_mod.CookidooMealplannerStore(hass, "entry_scale_test")
+            await st.async_load()
+            st.flaschenpost_catalog = {
+                "warehouse_id": 77,
+                "synced_at": datetime.now(timezone.utc).isoformat(),
+                "products": products,
+            }
+
+            to_buy = [
+                {
+                    "item_key": f"k_{idx}",
+                    "canonical_name": canon,
+                    "product": label,
+                    "category": "Kochen & Vorrat",
+                    "amount": 500.0,
+                    "unit": "g",
+                    "display_amount": "500 g",
+                    "pantry_bucket": "to_buy",
+                    "checked": True,
+                }
+                for idx, (label, canon) in enumerate(tie_bases)
+            ]
+            # Add 5 unfound items that trigger live fallback
+            for u_idx in range(5):
+                to_buy.append(
+                    {
+                        "item_key": f"missing_{u_idx}",
+                        "canonical_name": f"Exotische Zutat {u_idx}",
+                        "product": f"Exotische Zutat {u_idx}",
+                        "category": "Kochen & Vorrat",
+                        "amount": 100.0,
+                        "unit": "g",
+                        "display_amount": "100 g",
+                        "pantry_bucket": "to_buy",
+                        "checked": True,
+                    }
+                )
+
+            st.set_week_draft(
+                {
+                    "week_start": "2026-12-14",
+                    "week_label": "KW 51 (14.12.–20.12.)",
+                    "status": "draft",
+                    "slots": [],
+                    "to_buy": to_buy,
+                    "pantry_check": [],
+                    "ignored": [],
+                },
+                select=True,
+            )
+
+            fake_client = types.SimpleNamespace(
+                cookidoo=object(),
+                session=object(),
+                async_ensure_logged_in=lambda: asyncio.sleep(0),
+            )
+            llm = llm_helper.LocalLlmHelper(
+                hass, base_url="http://localhost:11434/v1", api_key="", model="qwen3"
+            )
+            llm_calls = 0
+
+            async def _slow_timeout_llm(*, ingredient_name, amount_display, candidates):
+                nonlocal llm_calls
+                llm_calls += 1
+                raise TimeoutError("Simulated LLM timeout")
+
+            llm.async_select_flaschenpost_sku = _slow_timeout_llm  # type: ignore[method-assign]
+
+            coord = coordinator_mod.CookidooMealplannerCoordinator(
+                hass, entry, st, fake_client, llm
+            )
+
+            # Index caching check: repeated calls reuse the exact same FlaschenpostCatalogIndex instance
+            idx1 = coord._fp_catalog_index()
+            idx2 = coord._fp_catalog_index()
+            self.assertIs(idx1, idx2)
+
+            # Simulate background _stock_task running while async_recheck_stock cancels it cleanly
+            coord._stock_task = asyncio.create_task(asyncio.sleep(10))
+            t0 = asyncio.get_running_loop().time()
+            await coord.async_recheck_stock()
+            elapsed = asyncio.get_running_loop().time() - t0
+
+            # Fast completion even under 1,600 SKUs + failing live search + failing LLM
+            self.assertLess(elapsed, 2.0)
+            # LLM tie-breaker must be capped (at most 4 calls even with 10 close ties)
+            self.assertLessEqual(llm_calls, 4)
+            # Catalog populated -> at most 1 live fallback query per unfound item (5 items -> <= 5 calls)
+            self.assertLessEqual(len(hass.service_calls), 5)
+            # Despite LLM timeout, deterministic top SKU still wins for matched items!
+            matched_item = next(
+                it for it in st.current_week_draft["to_buy"] if it["item_key"] == "k_0"
+            )
+            self.assertEqual(matched_item["stock_status"], "in_stock")
+            self.assertIsNotNone(matched_item["stock_article_id"])
+
+            await coord.async_shutdown()
+
+        asyncio.run(_run())
+
 if __name__ == "__main__":
     unittest.main()

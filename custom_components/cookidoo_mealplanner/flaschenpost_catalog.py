@@ -595,10 +595,15 @@ def _category_rejection_reason(
     item_cats: list[str],
     q_norm: str,
     p_name_norm: str,
+    *,
+    cats_low: str | None = None,
+    cats_norm: str | None = None,
 ) -> str | None:
     """Return rejection reason if product belongs to an incompatible supermarket aisle."""
-    cats_low = " | ".join(str(c).lower() for c in item_cats)
-    cats_norm = _norm_de(cats_low)
+    if cats_low is None:
+        cats_low = " | ".join(str(c).lower() for c in item_cats)
+    if cats_norm is None:
+        cats_norm = _norm_de(cats_low)
 
     for bad in _HARD_REJECT_CATEGORIES:
         if bad in cats_low and bad not in q_norm:
@@ -692,6 +697,40 @@ def _token_matches_product(
     return False
 
 
+_STOP_QUERY_TOKENS: frozenset[str] = frozenset(
+    {"fuer", "mit", "und", "ohne", "frisch", "frische", "frischer", "bio", "natur", "fein", "feine", "klein", "gross"}
+)
+
+
+def _precompute_product(product: dict[str, Any]) -> dict[str, Any]:
+    """Precompute normalized strings and token sets for fast repeated catalog scoring."""
+    p_name = str(product.get("name") or "").strip()
+    p_desc = str(product.get("description") or "").strip()
+    p_brand = str(product.get("brand") or "").strip()
+    item_cats = [str(c) for c in (product.get("categories") or []) if c]
+    p_name_norm = _norm_de(p_name)
+    p_name_compact = re.sub(r"[\s\-]+", "", p_name_norm)
+    p_text_norm = _norm_de(f"{p_name} {p_desc} {p_brand}")
+    p_tokens = set(_tokenize(p_text_norm))
+    p_name_tokens = set(_tokenize(p_name_norm))
+    cats_lower = [c.lower() for c in item_cats]
+    cats_low = " | ".join(cats_lower)
+    cats_norm = _norm_de(cats_low)
+    hay_norm = _norm_de(f"{p_name} {p_brand} {p_desc} {' '.join(item_cats)}")
+    return {
+        "item_cats": item_cats,
+        "p_name_norm": p_name_norm,
+        "p_name_compact": p_name_compact,
+        "p_text_norm": p_text_norm,
+        "p_tokens": p_tokens,
+        "p_name_tokens": p_name_tokens,
+        "cats_lower": cats_lower,
+        "cats_low": cats_low,
+        "cats_norm": cats_norm,
+        "hay_norm": hay_norm,
+    }
+
+
 def evaluate_sku_candidate(
     product: dict[str, Any],
     ingredient_name: str,
@@ -701,34 +740,38 @@ def evaluate_sku_candidate(
     amount: float | None = None,
     unit: str | None = None,
     only_available: bool = True,
+    _prepped: dict[str, Any] | None = None,
 ) -> tuple[bool, float, str | None, dict[str, Any]]:
     """Validate and score a single Flaschenpost product against a culinary ingredient.
 
     Returns:
         (is_valid_match, score, reject_reason, enriched_candidate_dict)
     """
-    pack = compute_pack_plan(product, amount=amount, unit=unit)
-    p_name = str(product.get("name") or "").strip()
-    p_desc = str(product.get("description") or "").strip()
-    p_brand = str(product.get("brand") or "").strip()
-    item_cats = [str(c) for c in (product.get("categories") or []) if c]
+    if only_available and not bool(product.get("is_available", True)):
+        return False, -9999.0, "out_of_stock", dict(product)
+
+    prep = _prepped if _prepped is not None else _precompute_product(product)
+    item_cats = prep["item_cats"]
+    p_name_norm = prep["p_name_norm"]
+    p_name_compact = prep["p_name_compact"]
+    p_text_norm = prep["p_text_norm"]
+    p_tokens = prep["p_tokens"]
+    p_name_tokens = prep["p_name_tokens"]
 
     q_primary = str(product_query or ingredient_name or "").strip()
     q_combined = f"{ingredient_name} {product_query or ''}".strip()
     q_norm = _norm_de(q_combined)
-    p_name_norm = _norm_de(p_name)
-    p_name_compact = re.sub(r"[\s\-]+", "", p_name_norm)
-    p_text_norm = _norm_de(f"{p_name} {p_desc} {p_brand}")
-    p_tokens = set(_tokenize(p_text_norm))
-    p_name_tokens = set(_tokenize(p_name_norm))
-
-    if only_available and not bool(product.get("is_available", True)):
-        return False, -9999.0, "out_of_stock", {**product, **pack}
 
     # 1. Hard supermarket-aisle / processed-food rejections
-    cat_reject = _category_rejection_reason(item_cats, q_norm, p_name_norm)
+    cat_reject = _category_rejection_reason(
+        item_cats,
+        q_norm,
+        p_name_norm,
+        cats_low=prep["cats_low"],
+        cats_norm=prep["cats_norm"],
+    )
     if cat_reject:
-        return False, -5000.0, cat_reject, {**product, **pack}
+        return False, -5000.0, cat_reject, dict(product)
 
     # 2. Match against ingredient or any culinary synonym variant
     variants_to_try = []
@@ -737,14 +780,14 @@ def evaluate_sku_candidate(
             if v not in variants_to_try:
                 variants_to_try.append(v)
 
+    ing_norm = _norm_de(ingredient_name)
+    has_hyphen_ing = "-" in ing_norm
+    raw_hyphen_parts = [p for p in _tokenize(ingredient_name) if len(p) >= 3] if has_hyphen_ing else []
+
     best_variant_score = -1.0
     matched_any = False
     for var in variants_to_try:
-        v_tokens = [
-            t
-            for t in _tokenize(var)
-            if t not in {"fuer", "mit", "und", "ohne", "frisch", "frische", "frischer", "bio", "natur", "fein", "feine", "klein", "gross"}
-        ]
+        v_tokens = [t for t in _tokenize(var) if t not in _STOP_QUERY_TOKENS]
         if not v_tokens:
             continue
 
@@ -757,14 +800,12 @@ def evaluate_sku_candidate(
 
         # Special guard: when query is a hyphenated / multi-word exotic compound like
         # "Kaffir-Limettenblätter", reject partial matches missing rare qualifier
-        if "-" in _norm_de(ingredient_name):
-            raw_parts = [p for p in _tokenize(ingredient_name) if len(p) >= 3]
+        if has_hyphen_ing and var == ing_norm:
             if not all(
                 _token_matches_product(p, p_text_norm, p_name_compact, p_tokens)
-                for p in raw_parts
+                for p in raw_hyphen_parts
             ):
-                if var == _norm_de(ingredient_name):
-                    continue
+                continue
 
         matched_any = True
         v_score = 100.0
@@ -788,15 +829,16 @@ def evaluate_sku_candidate(
             best_variant_score = v_score
 
     if not matched_any:
-        return False, -2000.0, "no_token_match", {**product, **pack}
+        return False, -2000.0, "no_token_match", dict(product)
 
+    pack = compute_pack_plan(product, amount=amount, unit=unit)
     score = best_variant_score
 
     # 3. Availability & aisle bonus
     if bool(product.get("is_available", True)):
         score += 500.0
 
-    cats_lower = [c.lower() for c in item_cats]
+    cats_lower = prep["cats_lower"]
     if expected_category:
         exp_low = expected_category.lower()
         if any(exp_low in cl or cl in exp_low for cl in cats_lower):
@@ -937,6 +979,33 @@ class FlaschenpostCatalogIndex:
             for k, v in products_raw.items()
             if isinstance(v, dict) and v.get("name")
         }
+        self._items: list[tuple[dict[str, Any], dict[str, Any]]] = []
+        self._tri_idx: dict[str, set[int]] = {}
+        self._tok2_idx: dict[str, set[int]] = {}
+        self._hay_tri_idx: dict[str, set[int]] = {}
+
+        for idx_i, prod in enumerate(self.products.values()):
+            prep = _precompute_product(prod)
+            self._items.append((prod, prep))
+            tris: set[str] = set()
+            for pt in prep["p_tokens"]:
+                if len(pt) <= 2:
+                    self._tok2_idx.setdefault(pt, set()).add(idx_i)
+                else:
+                    for off in range(len(pt) - 2):
+                        tris.add(pt[off : off + 3])
+            pnc = prep["p_name_compact"]
+            if len(pnc) >= 3:
+                for off in range(len(pnc) - 2):
+                    tris.add(pnc[off : off + 3])
+            for tri in tris:
+                self._tri_idx.setdefault(tri, set()).add(idx_i)
+                self._hay_tri_idx.setdefault(tri, set()).add(idx_i)
+            cats_n = prep["cats_norm"]
+            for ct in cats_n.split():
+                if len(ct) >= 3:
+                    for off in range(len(ct) - 2):
+                        self._hay_tri_idx.setdefault(ct[off : off + 3], set()).add(idx_i)
 
     @property
     def is_populated(self) -> bool:
@@ -948,6 +1017,50 @@ class FlaschenpostCatalogIndex:
         if article_id is None:
             return None
         return self.products.get(str(article_id))
+
+    def _indices_for_token(self, tok: str) -> set[int]:
+        if len(tok) <= 2:
+            return self._tok2_idx.get(tok, set())
+        direct = self._tri_idx.get(tok[:3], set())
+        parts = _split_compound_parts(tok)
+        if len(parts) >= 2:
+            part_sets = [
+                self._tok2_idx.get(pt, set()) if len(pt) <= 2 else self._tri_idx.get(pt[:3], set())
+                for pt in parts
+                if pt
+            ]
+            if part_sets:
+                comp_match = set.intersection(*part_sets)
+                if comp_match:
+                    return direct | comp_match
+        return direct
+
+    def _candidate_indices_strict(
+        self, ingredient_name: str, product_query: str | None
+    ) -> set[int]:
+        q_primary = str(product_query or ingredient_name or "").strip()
+        variants: list[str] = []
+        for source_phrase in (q_primary, ingredient_name):
+            for v in _synonym_variants(source_phrase):
+                if v not in variants:
+                    variants.append(v)
+
+        matched: set[int] = set()
+        for var in variants:
+            v_tokens = [t for t in _tokenize(var) if t not in _STOP_QUERY_TOKENS]
+            if not v_tokens:
+                continue
+            sets = [self._indices_for_token(tok) for tok in v_tokens]
+            sets.sort(key=len)
+            if not sets[0]:
+                continue
+            cur = set(sets[0])
+            for nxt in sets[1:]:
+                cur &= nxt
+                if not cur:
+                    break
+            matched |= cur
+        return matched
 
     def search_products(
         self,
@@ -963,48 +1076,71 @@ class FlaschenpostCatalogIndex:
     ) -> list[dict[str, Any]]:
         """Search synced warehouse catalog using strict culinary validation or interactive substring mode."""
         q_clean = str(query or "").strip()
-        if not q_clean or not self.products:
+        if not q_clean or not self._items:
             return []
 
+        ing_eff = ingredient_name or q_clean
         if strict_culinary:
-            _, ranked = select_best_flaschenpost_sku(
-                list(self.products.values()),
-                ingredient_name or q_clean,
-                product_query=q_clean,
-                expected_category=expected_category,
-                amount=amount,
-                unit=unit,
-                only_available=only_available,
-                max_alternatives=limit,
+            cand_indices = self._candidate_indices_strict(ing_eff, q_clean)
+            if not cand_indices:
+                return []
+            scored: list[tuple[float, dict[str, Any]]] = []
+            for idx_i in cand_indices:
+                prod, prep = self._items[idx_i]
+                ok, sc, _reason, enriched = evaluate_sku_candidate(
+                    prod,
+                    ing_eff,
+                    product_query=q_clean,
+                    expected_category=expected_category,
+                    amount=amount,
+                    unit=unit,
+                    only_available=only_available,
+                    _prepped=prep,
+                )
+                if ok:
+                    scored.append((sc, enriched))
+            scored.sort(
+                key=lambda pair: (
+                    pair[0],
+                    -float(pair[1].get("line_total_eur") or pair[1].get("price_eur") or 9999.0),
+                ),
+                reverse=True,
             )
-            return ranked
+            return [item for _, item in scored[:limit]]
 
         # Interactive user search in UI modal: looser substring/token matching across non-disallowed aisles
         q_tokens = _tokenize(q_clean)
+        cand_indices_set: set[int] | None = None
+        for t in q_tokens:
+            if len(t) >= 3:
+                s = self._hay_tri_idx.get(t[:3], set())
+                cand_indices_set = s if cand_indices_set is None else (cand_indices_set & s)
+        iter_indices = (
+            cand_indices_set if cand_indices_set is not None else range(len(self._items))
+        )
         matches: list[tuple[float, dict[str, Any]]] = []
-        for prod in self.products.values():
+        q_norm_clean = _norm_de(q_clean)
+        for idx_i in iter_indices:
+            prod, prep = self._items[idx_i]
             if only_available and not bool(prod.get("is_available", True)):
                 continue
-            hay = _norm_de(
-                f"{prod.get('name', '')} {prod.get('brand', '')} {prod.get('description', '')} {' '.join(prod.get('categories') or [])}"
-            )
-            if q_tokens and not all(t in hay for t in q_tokens):
+            if q_tokens and not all(t in prep["hay_norm"] for t in q_tokens):
                 continue
             ok, sc, _, enriched = evaluate_sku_candidate(
                 prod,
-                ingredient_name or q_clean,
+                ing_eff,
                 product_query=q_clean,
                 expected_category=expected_category,
                 amount=amount,
                 unit=unit,
                 only_available=only_available,
+                _prepped=prep,
             )
-            pack = compute_pack_plan(prod, amount=amount, unit=unit)
             if ok:
                 matches.append((sc + 500.0, enriched))
             else:
-                name_n = _norm_de(prod.get("name") or "")
-                sub_score = 200.0 if _norm_de(q_clean) in name_n else 100.0
+                pack = compute_pack_plan(prod, amount=amount, unit=unit)
+                sub_score = 200.0 if q_norm_clean in prep["p_name_norm"] else 100.0
                 if bool(prod.get("is_available", True)):
                     sub_score += 50.0
                 matches.append((sub_score, {**prod, **pack}))
@@ -1196,22 +1332,28 @@ async def async_fetch_warehouse_catalog(hass: Any) -> dict[str, Any] | None:
                 break
 
     if client is not None and hasattr(client, "async_get_categories"):
-        tree = await client.async_get_categories()
+        try:
+            async with asyncio.timeout(15.0):
+                tree = await client.async_get_categories()
+        except TimeoutError:
+            _LOGGER.warning("Flaschenpost get_categories timed out after 15s")
+            return None
         if warehouse_id is None:
             warehouse_id = getattr(client, "_warehouse_id", None)
         leaf_targets = extract_food_subcategories(tree)
         products_map: dict[str, dict[str, Any]] = {}
-        sem = asyncio.Semaphore(4)
+        sem = asyncio.Semaphore(6)
 
         async def _load_sub(sub_info: dict[str, str]) -> None:
             async with sem:
                 try:
-                    hits = await client.async_search_products(
-                        query="",
-                        category=sub_info["category_path"],
-                        limit=500,
-                        only_available=False,
-                    )
+                    async with asyncio.timeout(10.0):
+                        hits = await client.async_search_products(
+                            query="",
+                            category=sub_info["category_path"],
+                            limit=500,
+                            only_available=False,
+                        )
                     for hit in hits or []:
                         if not isinstance(hit, dict) or hit.get("article_id") is None:
                             continue

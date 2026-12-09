@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+import contextlib
 from datetime import date, datetime, timedelta
 import logging
 import random
@@ -134,6 +135,8 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._generate_lock = asyncio.Lock()
         self._crawl_lock = asyncio.Lock()
         self._fp_catalog_lock = asyncio.Lock()
+        self._stock_lock = asyncio.Lock()
+        self._fp_index_cache: tuple[int, Any, int, int, FlaschenpostCatalogIndex] | None = None
         self._recent_search_hits: dict[str, dict[str, Any]] = {}
 
     @classmethod
@@ -550,8 +553,15 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         }
 
     def _fp_catalog_index(self) -> FlaschenpostCatalogIndex:
-        """Build FlaschenpostCatalogIndex over currently stored warehouse assortment."""
-        return FlaschenpostCatalogIndex(self.store.flaschenpost_catalog)
+        """Return cached FlaschenpostCatalogIndex over currently stored warehouse assortment."""
+        cat = self.store.flaschenpost_catalog or {}
+        prods = cat.get("products") or {}
+        cache_key = (id(cat), cat.get("synced_at"), id(prods), len(prods))
+        if self._fp_index_cache is not None and self._fp_index_cache[:4] == cache_key:
+            return self._fp_index_cache[4]
+        idx = FlaschenpostCatalogIndex(cat)
+        self._fp_index_cache = (*cache_key, idx)
+        return idx
 
     def _flaschenpost_catalog_summary(self) -> dict[str, Any]:
         """Return lightweight metadata about the synced Flaschenpost warehouse catalog."""
@@ -1351,89 +1361,105 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     async def async_recheck_stock(self) -> dict[str, Any]:
         """Run exact Flaschenpost SKU resolution immediately and return full UI state."""
-        if self._stock_task and not self._stock_task.done():
-            self._stock_task.cancel()
+        prev_task = self._stock_task
+        if prev_task and not prev_task.done():
+            prev_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await prev_task
         await self._async_run_stock_check()
         return self.get_full_ui_state()
 
     async def _async_run_stock_check(self) -> None:
         """Resolve exact Flaschenpost SKUs, pack plans, and prices for draft items."""
-        draft = self.store.current_week_draft
-        if not draft:
-            return
-        catalog_idx = self._fp_catalog_index()
-        has_live_search = self.hass.services.has_service("flaschenpost", "search_products")
-        if not catalog_idx.is_populated and not has_live_search:
-            return
-
-        sem = asyncio.Semaphore(4)
-        items = [
-            *(draft.get("to_buy") or []),
-            *(draft.get("pantry_check") or []),
-            *(it for it in (draft.get("ignored") or []) if it.get("checked")),
-        ]
-
-        async def _check_one(item: dict[str, Any]) -> None:
-            canon = str(item.get("canonical_name") or "").strip()
-            product = str(item.get("product") or canon).strip()
-            if not (canon or product):
+        async with self._stock_lock:
+            draft = self.store.current_week_draft
+            if not draft:
                 return
-            category = item.get("category")
-            amount = item.get("amount")
-            unit = item.get("unit")
-            cache_entry = self.store.ingredient_cache.get(canon.lower())
-            if not isinstance(cache_entry, dict):
-                cache_entry = {}
-
-            if bool(cache_entry.get("not_available")):
-                self._clear_sku_on_item(item, not_found=True)
+            catalog_idx = self._fp_catalog_index()
+            has_live_search = self.hass.services.has_service(
+                "flaschenpost", "search_products"
+            )
+            if not catalog_idx.is_populated and not has_live_search:
                 return
 
-            raw_pinned = cache_entry.get("article_id")
-            if raw_pinned is not None and str(raw_pinned).strip() != "":
-                try:
-                    pinned_aid = int(raw_pinned)
-                except (TypeError, ValueError):
-                    pinned_aid = None
-                if pinned_aid is not None:
-                    pinned_prod = catalog_idx.get_by_article_id(pinned_aid)
-                    if pinned_prod is not None:
-                        if bool(pinned_prod.get("is_available", True)):
-                            alts = catalog_idx.search_products(
-                                product or canon,
-                                ingredient_name=canon,
-                                expected_category=category,
-                                amount=amount,
-                                unit=unit,
-                                only_available=True,
-                                strict_culinary=True,
-                                limit=5,
+            items = [
+                *(draft.get("to_buy") or []),
+                *(draft.get("pantry_check") or []),
+                *(it for it in (draft.get("ignored") or []) if it.get("checked")),
+            ]
+            if not items:
+                return
+
+            loop = asyncio.get_running_loop()
+            resolved: dict[int, tuple[dict[str, Any] | None, list[dict[str, Any]]]] = {}
+            need_live: list[tuple[int, dict[str, Any], str, str, Any, Any, Any]] = []
+
+            # Stage 1: Fast pinned SKU handling + local indexed catalog lookup
+            for idx_num, item in enumerate(items):
+                if idx_num and idx_num % 15 == 0:
+                    await asyncio.sleep(0)
+                canon = str(item.get("canonical_name") or "").strip()
+                product = str(item.get("product") or canon).strip()
+                if not (canon or product):
+                    continue
+                category = item.get("category")
+                amount = item.get("amount")
+                unit = item.get("unit")
+                cache_entry = self.store.ingredient_cache.get(canon.lower())
+                if not isinstance(cache_entry, dict):
+                    cache_entry = {}
+
+                if bool(cache_entry.get("not_available")):
+                    self._clear_sku_on_item(item, not_found=True)
+                    continue
+
+                raw_pinned = cache_entry.get("article_id")
+                if raw_pinned is not None and str(raw_pinned).strip() != "":
+                    try:
+                        pinned_aid = int(raw_pinned)
+                    except (TypeError, ValueError):
+                        pinned_aid = None
+                    if pinned_aid is not None:
+                        pinned_prod = catalog_idx.get_by_article_id(pinned_aid)
+                        if pinned_prod is not None:
+                            if bool(pinned_prod.get("is_available", True)):
+                                alts = catalog_idx.search_products(
+                                    product or canon,
+                                    ingredient_name=canon,
+                                    expected_category=category,
+                                    amount=amount,
+                                    unit=unit,
+                                    only_available=True,
+                                    strict_culinary=True,
+                                    limit=5,
+                                )
+                                self._apply_sku_to_item(
+                                    item, pinned_prod, alternatives=alts
+                                )
+                            else:
+                                self._clear_sku_on_item(item, not_found=True)
+                            continue
+                        # Keep explicitly pinned SKU if catalog hasn't been synced yet
+                        if not catalog_idx.is_populated:
+                            self._apply_sku_to_item(
+                                item,
+                                {
+                                    "article_id": pinned_aid,
+                                    "name": cache_entry.get("stock_product_name")
+                                    or product
+                                    or canon,
+                                    "price_eur": cache_entry.get("price_eur"),
+                                    "description": cache_entry.get("package_desc"),
+                                    "categories": [category] if category else [],
+                                    "is_available": True,
+                                },
+                                alternatives=[],
                             )
-                            self._apply_sku_to_item(item, pinned_prod, alternatives=alts)
-                        else:
-                            self._clear_sku_on_item(item, not_found=True)
-                        return
-                    # Keep explicitly pinned SKU if catalog hasn't been synced yet
-                    if not catalog_idx.is_populated:
-                        self._apply_sku_to_item(
-                            item,
-                            {
-                                "article_id": pinned_aid,
-                                "name": cache_entry.get("stock_product_name") or product or canon,
-                                "price_eur": cache_entry.get("price_eur"),
-                                "description": cache_entry.get("package_desc"),
-                                "categories": [category] if category else [],
-                                "is_available": True,
-                            },
-                            alternatives=[],
-                        )
-                        return
+                            continue
 
-            async with sem:
                 try:
                     best: dict[str, Any] | None = None
                     ranked: list[dict[str, Any]] = []
-
                     if catalog_idx.is_populated:
                         best, ranked = catalog_idx.resolve_ingredient(
                             canon or product,
@@ -1442,83 +1468,182 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                             amount=amount,
                             unit=unit,
                         )
-
+                    resolved[idx_num] = (best, ranked)
                     if best is None and has_live_search:
+                        need_live.append(
+                            (idx_num, item, canon, product, category, amount, unit)
+                        )
+                except Exception as err:
+                    _LOGGER.debug(
+                        "Local stock check failed for '%s': %s", product or canon, err
+                    )
+                    item["stock_status"] = "unchecked"
+
+            # Stage 2: Bounded live warehouse fallback only for unfound items
+            if need_live:
+                live_sem = asyncio.Semaphore(6)
+                live_deadline = loop.time() + 25.0
+                query_limit = 1 if catalog_idx.is_populated else 2
+
+                async def _live_one(
+                    entry_tuple: tuple[int, dict[str, Any], str, str, Any, Any, Any],
+                ) -> None:
+                    idx_num, _item, canon, product, category, amount, unit = entry_tuple
+                    if loop.time() >= live_deadline:
+                        return
+                    async with live_sem:
+                        if loop.time() >= live_deadline:
+                            return
                         raw_cands: list[dict[str, Any]] = []
                         seen_live_aids: set[str] = set()
-                        for q in expand_search_queries(canon or product, product)[:2]:
-                            payload: dict[str, Any] = {
-                                "query": q,
-                                "sort_by": "relevance",
-                                "only_available": True,
-                                "limit": 20,
-                            }
-                            resp = await self.hass.services.async_call(
-                                "flaschenpost",
-                                "search_products",
-                                payload,
-                                blocking=True,
-                                return_response=True,
-                            )
-                            for hit in (resp or {}).get("results") or []:
-                                if not isinstance(hit, dict):
+                        try:
+                            for q in expand_search_queries(canon or product, product)[
+                                :query_limit
+                            ]:
+                                remaining = live_deadline - loop.time()
+                                if remaining <= 0.2:
+                                    break
+                                payload: dict[str, Any] = {
+                                    "query": q,
+                                    "sort_by": "relevance",
+                                    "only_available": True,
+                                    "limit": 20,
+                                }
+                                try:
+                                    async with asyncio.timeout(min(6.0, remaining)):
+                                        resp = await self.hass.services.async_call(
+                                            "flaschenpost",
+                                            "search_products",
+                                            payload,
+                                            blocking=True,
+                                            return_response=True,
+                                        )
+                                except TimeoutError:
+                                    _LOGGER.debug(
+                                        "Live Flaschenpost SKU search timed out for '%s' (query='%s')",
+                                        product or canon,
+                                        q,
+                                    )
                                     continue
-                                comp = compact_catalog_product(hit)
-                                aid_key = str(comp.get("article_id") or comp.get("name") or "")
-                                if aid_key and aid_key not in seen_live_aids:
-                                    seen_live_aids.add(aid_key)
-                                    raw_cands.append(comp)
-                        if raw_cands:
-                            best, ranked = select_best_flaschenpost_sku(
-                                raw_cands,
-                                canon or product,
-                                product_query=product,
-                                expected_category=category,
-                                amount=amount,
-                                unit=unit,
-                                only_available=True,
-                                max_alternatives=5,
+                                for hit in (resp or {}).get("results") or []:
+                                    if not isinstance(hit, dict):
+                                        continue
+                                    comp = compact_catalog_product(hit)
+                                    aid_key = str(
+                                        comp.get("article_id") or comp.get("name") or ""
+                                    )
+                                    if aid_key and aid_key not in seen_live_aids:
+                                        seen_live_aids.add(aid_key)
+                                        raw_cands.append(comp)
+                            if raw_cands:
+                                best_live, ranked_live = select_best_flaschenpost_sku(
+                                    raw_cands,
+                                    canon or product,
+                                    product_query=product,
+                                    expected_category=category,
+                                    amount=amount,
+                                    unit=unit,
+                                    only_available=True,
+                                    max_alternatives=5,
+                                )
+                                resolved[idx_num] = (best_live, ranked_live)
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception as err:
+                            _LOGGER.debug(
+                                "Live Flaschenpost SKU fallback failed for '%s': %s",
+                                product or canon,
+                                err,
                             )
 
-                    if (
-                        best is not None
-                        and len(ranked) >= 2
-                        and self.llm.is_configured
-                        and abs(
-                            float(ranked[0].get("match_score") or 0.0)
-                            - float(ranked[1].get("match_score") or 0.0)
-                        )
-                        < 25.0
-                    ):
-                        llm_pick = await self.llm.async_select_flaschenpost_sku(
-                            ingredient_name=canon or product,
-                            amount_display=str(item.get("display_amount") or ""),
-                            candidates=ranked,
-                        )
-                        if llm_pick is not None:
+                await asyncio.gather(*(_live_one(ent) for ent in need_live[:25]))
+
+            # Stage 3: Bounded optional LLM tie-breaker for genuine close ambiguities
+            if self.llm.is_configured:
+                tie_candidates: list[
+                    tuple[float, int, dict[str, Any], str, str, list[dict[str, Any]]]
+                ] = []
+                for idx_num, (best, ranked) in resolved.items():
+                    if best is None or len(ranked) < 2:
+                        continue
+                    score0 = float(ranked[0].get("match_score") or 0.0)
+                    score1 = float(ranked[1].get("match_score") or 0.0)
+                    if abs(score0 - score1) >= 25.0:
+                        continue
+                    item = items[idx_num]
+                    canon = str(item.get("canonical_name") or "").strip()
+                    product = str(item.get("product") or canon).strip()
+                    top_name_low = str(ranked[0].get("name") or "").strip().lower()
+                    if top_name_low and top_name_low in (canon.lower(), product.lower()):
+                        continue
+                    tie_candidates.append((score0, idx_num, item, canon, product, ranked))
+
+                if tie_candidates:
+                    # Resolve lowest-confidence / most ambiguous ties first, bounded by time & count
+                    tie_candidates.sort(key=lambda t: t[0])
+                    llm_sem = asyncio.Semaphore(2)
+                    llm_deadline = loop.time() + 15.0
+
+                    async def _llm_tie_one(
+                        tie_tuple: tuple[
+                            float, int, dict[str, Any], str, str, list[dict[str, Any]]
+                        ],
+                    ) -> None:
+                        _score0, idx_num, item, canon, product, ranked = tie_tuple
+                        if loop.time() >= llm_deadline:
+                            return
+                        async with llm_sem:
+                            remaining = llm_deadline - loop.time()
+                            if remaining <= 0.5:
+                                return
+                            try:
+                                async with asyncio.timeout(min(6.0, remaining)):
+                                    llm_pick = await self.llm.async_select_flaschenpost_sku(
+                                        ingredient_name=canon or product,
+                                        amount_display=str(
+                                            item.get("display_amount") or ""
+                                        ),
+                                        candidates=ranked,
+                                    )
+                            except asyncio.CancelledError:
+                                raise
+                            except (TimeoutError, Exception) as err:
+                                _LOGGER.debug(
+                                    "LLM SKU tie-breaker skipped for '%s': %s",
+                                    product or canon,
+                                    err,
+                                )
+                                return
+                            if llm_pick is None:
+                                return
                             if llm_pick.get("article_id") is None:
-                                best = None
+                                resolved[idx_num] = (None, ranked)
                             else:
                                 picked_aid = int(llm_pick["article_id"])
                                 matched = next(
-                                    (r for r in ranked if r.get("article_id") == picked_aid),
+                                    (
+                                        r
+                                        for r in ranked
+                                        if r.get("article_id") == picked_aid
+                                    ),
                                     None,
                                 )
                                 if matched is not None:
-                                    best = matched
+                                    resolved[idx_num] = (matched, ranked)
 
-                    if best is not None:
-                        self._apply_sku_to_item(item, best, alternatives=ranked)
-                    else:
-                        self._clear_sku_on_item(item, not_found=True)
-                except Exception as err:
-                    _LOGGER.debug("Stock check failed for '%s': %s", product or canon, err)
-                    item["stock_status"] = "unchecked"
+                    await asyncio.gather(*(_llm_tie_one(t) for t in tie_candidates[:4]))
 
-        await asyncio.gather(*(_check_one(it) for it in items))
-        self._update_slot_availability_warnings(draft)
-        await self.store.async_save_data()
-        self.async_set_updated_data(self.build_status_summary())
+            # Stage 4: Apply resolved SKUs / not_found state
+            for idx_num, (best, ranked) in resolved.items():
+                item = items[idx_num]
+                if best is not None:
+                    self._apply_sku_to_item(item, best, alternatives=ranked)
+                else:
+                    self._clear_sku_on_item(item, not_found=True)
+
+            self._update_slot_availability_warnings(draft)
+            await self.store.async_save_data()
+            self.async_set_updated_data(self.build_status_summary())
 
     async def async_search_flaschenpost_skus(
         self,
@@ -1579,18 +1704,19 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             and (not catalog_idx.is_populated or len(results) < 5)
         ):
             try:
-                resp = await self.hass.services.async_call(
-                    "flaschenpost",
-                    "search_products",
-                    {
-                        "query": q_clean,
-                        "sort_by": "relevance",
-                        "only_available": False,
-                        "limit": min(cap, 20),
-                    },
-                    blocking=True,
-                    return_response=True,
-                )
+                async with asyncio.timeout(6.0):
+                    resp = await self.hass.services.async_call(
+                        "flaschenpost",
+                        "search_products",
+                        {
+                            "query": q_clean,
+                            "sort_by": "relevance",
+                            "only_available": False,
+                            "limit": min(cap, 20),
+                        },
+                        blocking=True,
+                        return_response=True,
+                    )
                 for raw_hit in (resp or {}).get("results") or []:
                     if not isinstance(raw_hit, dict):
                         continue
