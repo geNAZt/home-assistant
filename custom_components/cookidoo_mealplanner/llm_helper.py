@@ -421,21 +421,24 @@ class LocalLlmHelper:
         loved_examples: list[dict[str, Any]] | None = None,
         banned_examples: list[dict[str, Any]] | None = None,
     ) -> list[str]:
-        """Expand family preferences, AI-training favorites & hint into German Cookidoo search queries."""
+        """Expand family preferences, AI-training favorites & hint into neutral German Cookidoo queries."""
         if not self.is_configured:
             return []
 
         system_prompt = (
-            "Du generierst kurze deutsche Suchbegriffe für den Cookidoo-Rezeptkatalog "
-            "(Thermomix Hauptgerichte). Erzeuge `count` abwechslungsreiche Suchanfragen "
-            "(je 1–3 Wörter, z. B. 'Thai Curry Hähnchen', 'Ofengemüse Feta', 'Lachs Reis'), "
-            "passend zum Geschmacksprofil, inspiriert von den Trainings-Favoriten `loved_examples` "
-            "und frei von ausgeschlossenen Zutaten oder `banned_examples`. "
+            "Du generierst kurze deutsche Suchbegriffe (je 1–3 Wörter) für den Cookidoo-Rezeptkatalog.\n"
+            "Leite `count` abwechslungsreiche Suchanfragen AUSSCHLIESSLICH aus den übergebenen "
+            "Profildaten (`liked_tags`, `preferred_categories`, `ai_hint`, `main_courses_only`) "
+            "und den positiven Trainings-Favoriten `loved_examples` ab.\n"
+            "Erfinde KEINE eigenen Küchenrichtungen, Zutaten oder Biases, die nicht im Profil stehen, "
+            "und meide alle `disliked_ingredients` und `banned_examples`.\n"
             'Antworte AUSSCHLIESSLICH mit JSON: {"queries": ["..."]}.'
         )
         payload = {
             "count": count,
             "liked_tags": taste_profile.get("liked_tags", []),
+            "preferred_categories": taste_profile.get("preferred_categories", []),
+            "main_courses_only": bool(taste_profile.get("main_courses_only", True)),
             "ai_hint": taste_profile.get("ai_hint", ""),
             "disliked_ingredients": taste_profile.get("disliked_ingredients", []),
             "loved_examples": _compact_recipe_examples(loved_examples, limit=12),
@@ -475,14 +478,12 @@ class LocalLlmHelper:
 
         if self.is_configured and (compact_loved or compact_banned):
             system_prompt = (
-                "Du analysierst die manuell kuratierten Trainings-Favoriten (`loved_recipes`) "
-                "und abgelehnten Rezepte (`banned_recipes`) einer Familie, um sofort ein präzises "
+                "Du analysierst ausschließlich die manuell kuratierten Trainings-Favoriten (`loved_recipes`) "
+                "und abgelehnten Rezepte (`banned_recipes`) einer Familie, um ein präzises, neutrales "
                 "Geschmacksprofil für die zukünftige Wochenplanung abzuleiten.\n"
-                "Erzeuge:\n"
-                "- `ai_hint`: 1–2 prägnante deutsche Sätze über bevorzugte Küchen, Proteine, "
-                "Aromen, Zubereitungsarten und Dinge, die gemieden werden sollen.\n"
-                "- `suggested_liked_tags`: Liste von 4–8 kurzen deutschen Tags (z. B. "
-                "'Asiatisch & Curry', 'One-Pot', 'Hähnchen', 'Pasta', 'Schnelle Küche').\n"
+                "Erzeuge ohne unaufgeforderte Vorlieben:\n"
+                "- `ai_hint`: 1–2 prägnante deutsche Sätze über tatsächlich erkennbare Vorlieben und No-Gos.\n"
+                "- `suggested_liked_tags`: Liste von 4–8 kurzen deutschen Schlagworten direkt aus `loved_recipes`.\n"
                 "Antworte AUSSCHLIESSLICH mit JSON: "
                 '{"ai_hint": "...", "suggested_liked_tags": ["..."]}.'
             )
@@ -543,7 +544,7 @@ class LocalLlmHelper:
         loved_examples: list[dict[str, Any]] | None = None,
         banned_examples: list[dict[str, Any]] | None = None,
     ) -> tuple[list[str], dict[str, str]] | None:
-        """Ask LLM to pick `needed_count` complementary recipes with fresh-ingredient synergy."""
+        """Ask LLM to pick `needed_count` recipes weighted strictly by configurable profile parameters."""
         if not self.is_configured or needed_count <= 0 or not candidates:
             return None
 
@@ -575,24 +576,43 @@ class LocalLlmHelper:
         ]
 
         system_prompt = (
-            "Du bist ein deutscher Meal-Planning-Assistent im Stil von HelloFresh. "
-            "Wähle exakt `needed_count` abwechslungsreiche Hauptgerichte aus `candidates`, "
-            "die zum Geschmacksprofil (inkl. Entdeckungs- vs. Favoriten-Anteil `discovery_ratio`) "
-            "sowie zu den Trainings-Beispielen `loved_examples` (und weg von `banned_examples`) "
-            "passen und möglichst viele frische Zutaten (z. B. Kräuter, Kokosmilch, Crème fraîche, "
-            "Gemüse) untereinander oder mit `locked_recipes` teilen, um Lebensmittelverschwendung "
-            "zu vermeiden. Antworte AUSSCHLIESSLICH mit JSON im Format: "
+            "Du bist ein deutscher Meal-Planning-Assistent. "
+            "Wähle exakt `needed_count` Rezepte aus `candidates` streng gemäß dem übergebenen `taste_profile`.\n"
+            "Gewichte die Kriterien entsprechend der Werte 0–100 in `taste_profile` "
+            "(0 = Faktor komplett ignorieren, 100 = maximale Priorität):\n"
+            "- `discovery_ratio` (Anteil neuer Rezepte vs. Favoriten)\n"
+            "- `synergy_weight` (gemeinsame frische Zutaten zwischen Gerichten / mit `locked_recipes`)\n"
+            "- `diversity_weight` (Abwechslung über verschiedene Gerichtstypen)\n"
+            "- `rating_weight` (Sterne-Bewertung)\n"
+            "- `time_fit_weight` (Einhaltung der aktiven Kochzeit)\n"
+            "- `tag_weight` (Übereinstimmung mit `liked_tags`, `preferred_categories`, `ai_hint`)\n"
+            "- `loved_boost` (Bevorzugung ähnlicher Rezepte wie `loved_examples`, meide `banned_examples`)\n"
+            "- `max_soups_per_week` (0 = unbegrenzt, sonst Maximalanzahl Suppen/Eintöpfe)\n"
+            "Erfinde KEINE eigenen Geschmacks-Biases außerhalb des Profils. "
+            "Antworte AUSSCHLIESSLICH mit JSON im Format: "
             '{"selected_recipe_ids": ["id1", ...], "synergy_notes": {"id1": "Kurzer deutscher Hinweis"}}.'
         )
         payload = {
             "needed_count": needed_count,
             "taste_profile": {
                 "liked_tags": taste_profile.get("liked_tags", []),
+                "preferred_categories": taste_profile.get("preferred_categories", []),
+                "main_courses_only": bool(taste_profile.get("main_courses_only", True)),
                 "ai_hint": taste_profile.get("ai_hint", ""),
                 "discovery_ratio": taste_profile.get("discovery_ratio", 80),
                 "max_active_minutes_weekday": taste_profile.get(
                     "max_active_minutes_weekday", 30
                 ),
+                "max_active_minutes_weekend": taste_profile.get(
+                    "max_active_minutes_weekend", 60
+                ),
+                "max_soups_per_week": taste_profile.get("max_soups_per_week", 1),
+                "synergy_weight": taste_profile.get("synergy_weight", 50),
+                "diversity_weight": taste_profile.get("diversity_weight", 50),
+                "rating_weight": taste_profile.get("rating_weight", 50),
+                "time_fit_weight": taste_profile.get("time_fit_weight", 50),
+                "tag_weight": taste_profile.get("tag_weight", 60),
+                "loved_boost": taste_profile.get("loved_boost", 60),
             },
             "loved_examples": _compact_recipe_examples(loved_examples, limit=12),
             "banned_examples": [

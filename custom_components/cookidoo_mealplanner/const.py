@@ -8,14 +8,14 @@ DOMAIN = "cookidoo_mealplanner"
 
 FRONTEND_URL = "/cookidoo_mealplanner"
 CARD_JS_NAME = "cookidoo-mealplanner-card.js"
-CARD_VERSION = "1.2.2"
+CARD_VERSION = "1.3.0"
 
 # Storage
 STORAGE_VERSION = 1
 STORAGE_KEY_DATA = f"{DOMAIN}.data"
 STORAGE_KEY_INGREDIENT_CACHE = f"{DOMAIN}.ingredient_cache"
 STORAGE_KEY_DETAIL_CACHE = f"{DOMAIN}.recipe_detail_cache"
-RECIPE_DETAIL_CACHE_MAX_SIZE = 1000
+RECIPE_DETAIL_CACHE_MAX_SIZE = 25000
 
 # Config & Options keys
 CONF_EMAIL = "email"
@@ -48,6 +48,13 @@ DEFAULT_MIN_RATING = 4.3
 # Sync intervals
 SYNC_INTERVAL = timedelta(hours=24)
 
+# Background catalog crawler defaults
+DEFAULT_CRAWLER_CONFIG: dict[str, object] = {
+    "cron_enabled": True,
+    "cron_interval_minutes": 30,
+    "cron_batch_size": 20,
+}
+
 # Status values
 STATUS_EMPTY = "empty"
 STATUS_GENERATING = "generating"
@@ -59,7 +66,7 @@ STATUS_COMMITTED = "committed"
 COOKIDOO_ALGOLIA_APP_ID = "3TA8NT85XJ"
 COOKIDOO_ALGOLIA_INDEX_PREFIX = "recipes-production-"
 
-# Main course / dinner categories for automatic weekly planning
+# Main course / dinner categories for automatic weekly planning when no custom categories selected
 MAIN_COURSE_CATEGORIES: dict[str, str] = {
     "suppen": "VrkNavCategory-RPF-002",
     "pasta_reis": "VrkNavCategory-RPF-003",
@@ -102,6 +109,7 @@ WEEKDAY_META: dict[str, tuple[str, str, int]] = {
     key: (label, short, offset) for key, label, short, offset in WEEKDAYS
 }
 
+# Neutral defaults — every culinary preference and scoring bias lives in taste_profile
 DEFAULT_TASTE_PROFILE: dict[str, object] = {
     "active_weekdays": ["mon", "tue", "wed", "thu", "fri"],
     "max_active_minutes_weekday": 30,
@@ -110,32 +118,22 @@ DEFAULT_TASTE_PROFILE: dict[str, object] = {
     "default_portions": 2,
     "discovery_ratio": DEFAULT_DISCOVERY_RATIO,
     "min_rating": DEFAULT_MIN_RATING,
+    "min_rating_count": 10,
     "preferred_tm_version": "TM7",
-    "liked_tags": [
-        "Asiatisch & Curry",
-        "Reisgerichte",
-        "Kartoffeln",
-        "Hähnchen & Pute",
-        "Mediterran",
-        "One-Pot",
-    ],
-    "disliked_ingredients": [
-        "Rosenkohl",
-        "Sellerie",
-        "Innereien",
-        "Blätterteig",
-    ],
+    "main_courses_only": True,
+    "preferred_categories": [],
+    "max_soups_per_week": 1,
+    "synergy_weight": 50,
+    "diversity_weight": 50,
+    "rating_weight": 50,
+    "time_fit_weight": 50,
+    "tag_weight": 60,
+    "loved_boost": 60,
+    "out_of_stock_penalty_weight": 50,
+    "liked_tags": [],
+    "disliked_ingredients": [],
     "ai_hint": "",
-    "substitutions": {
-        "Weizenmehl": "Glutenfreies Mehl",
-        "Mehl": "Glutenfreies Mehl",
-        "Spaghetti": "Glutenfreie Spaghetti",
-        "Penne": "Glutenfreie Nudeln",
-        "Nudeln": "Glutenfreie Nudeln",
-        "Paniermehl": "Glutenfreies Paniermehl",
-        "Semmelbrösel": "Glutenfreies Paniermehl",
-        "Sojasauce": "Glutenfreie Sojasauce",
-    },
+    "substitutions": {},
     "loved_recipe_ids": [],
     "banned_recipe_ids": [],
 }
@@ -176,3 +174,4 @@ DEFAULT_PANTRY_CONFIG: dict[str, list[str]] = {
 SERVICE_GENERATE_WEEK = "generate_week"
 SERVICE_COMMIT_WEEK = "commit_week"
 SERVICE_SYNC_RECIPES = "sync_recipes"
+SERVICE_DISCOVER_CATALOG_BATCH = "discover_catalog_batch"

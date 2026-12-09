@@ -15,6 +15,12 @@ class TestNormalizer(unittest.TestCase):
 
     def setUp(self) -> None:
         self.profile = deepcopy(const.DEFAULT_TASTE_PROFILE)
+        self.profile["substitutions"] = {
+            "Weizenmehl": "Glutenfreies Mehl",
+            "Dinkelmehl": "Glutenfreies Mehl",
+            "Spaghetti": "Glutenfreie Spaghetti",
+            "Sojasauce": "Glutenfreie Sojasauce",
+        }
         self.pantry = deepcopy(const.DEFAULT_PANTRY_CONFIG)
 
     def test_clean_ingredient_name(self) -> None:

@@ -229,12 +229,14 @@ class TestLlmTranslation(unittest.TestCase):
         # Downstream normalizer treats Wasser/Salz/Pfeffer/Zucker as ignored,
         # Knoblauch/Zwiebeln as pantry_check, 2 EL Schnittlauch as trace unit,
         # and applies gluten-free substitution on Weizenmehl & Weizenmehl Type 550!
+        gf_profile = deepcopy(const.DEFAULT_TASTE_PROFILE)
+        gf_profile["substitutions"] = {"Weizenmehl": "Glutenfreies Mehl"}
         agg = normalizer.aggregate_week_ingredients(
             [
                 {"day_key": "mon", "day_short": "Mo", "portions_override": 2, "recipe": summary_pl},
                 {"day_key": "tue", "day_short": "Di", "portions_override": 4, "recipe": summary_es},
             ],
-            taste_profile=deepcopy(const.DEFAULT_TASTE_PROFILE),
+            taste_profile=gf_profile,
             pantry_config=deepcopy(const.DEFAULT_PANTRY_CONFIG),
         )
         to_buy_by_name = {it["canonical_name"]: it for it in agg["to_buy"]}

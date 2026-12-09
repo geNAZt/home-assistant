@@ -11,6 +11,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.storage import Store
 
 from .const import (
+    DEFAULT_CRAWLER_CONFIG,
     DEFAULT_PANTRY_CONFIG,
     DEFAULT_TASTE_PROFILE,
     RECIPE_DETAIL_CACHE_MAX_SIZE,
@@ -29,12 +30,28 @@ def _default_week_start_iso(reference_date: date | None = None) -> str:
     return monday.isoformat()
 
 
+def _default_crawl_state() -> dict[str, Any]:
+    """Return initial background catalog crawler progress state."""
+    return {
+        "cursor_index": 0,
+        "page": 0,
+        "estimated_total_hits": 0,
+        "last_run_at": None,
+        "last_batch_new": 0,
+        "last_slice_label": "",
+        "completed_passes": 0,
+        "last_error": None,
+    }
+
+
 def _default_data() -> dict[str, Any]:
     """Return initial store schema."""
     return {
         "favorites_pool": {},
         "taste_profile": deepcopy(DEFAULT_TASTE_PROFILE),
         "pantry_config": deepcopy(DEFAULT_PANTRY_CONFIG),
+        "crawler_config": deepcopy(DEFAULT_CRAWLER_CONFIG),
+        "catalog_crawl_state": _default_crawl_state(),
         "current_week_draft": None,
         "week_drafts": {},
         "selected_week_start": None,
@@ -44,7 +61,7 @@ def _default_data() -> dict[str, Any]:
 
 
 class CookidooMealplannerStore:
-    """Manages HA .storage persistence for favorites, detail LRU cache, profile, multi-week drafts, and ingredients."""
+    """Manages HA .storage persistence for favorites, detail LRU cache, profile, crawler, multi-week drafts, and ingredients."""
 
     def __init__(self, hass: HomeAssistant, entry_id: str) -> None:
         """Initialize stores scoped cleanly for Home Assistant."""
@@ -76,6 +93,8 @@ class CookidooMealplannerStore:
                 "favorites_pool",
                 "taste_profile",
                 "pantry_config",
+                "crawler_config",
+                "catalog_crawl_state",
                 "current_week_draft",
                 "week_drafts",
                 "selected_week_start",
@@ -89,6 +108,10 @@ class CookidooMealplannerStore:
                 merged["taste_profile"].setdefault(pk, deepcopy(pv))
             for pk, pv in DEFAULT_PANTRY_CONFIG.items():
                 merged["pantry_config"].setdefault(pk, deepcopy(pv))
+            for pk, pv in DEFAULT_CRAWLER_CONFIG.items():
+                merged["crawler_config"].setdefault(pk, deepcopy(pv))
+            for pk, pv in _default_crawl_state().items():
+                merged["catalog_crawl_state"].setdefault(pk, pv)
 
             # Migrate single current_week_draft into week_drafts map
             if not isinstance(merged.get("week_drafts"), dict):
@@ -155,7 +178,7 @@ class CookidooMealplannerStore:
         return None
 
     def put_cached_detail(self, recipe: dict[str, Any]) -> None:
-        """Insert or refresh a recipe in the LRU detail cache (max 1000)."""
+        """Insert or refresh a recipe in the detail cache (up to RECIPE_DETAIL_CACHE_MAX_SIZE)."""
         rid = str(recipe.get("recipe_id") or "")
         if not rid:
             return
@@ -199,6 +222,32 @@ class CookidooMealplannerStore:
     def pantry_config(self) -> dict[str, list[str]]:
         """Return pantry ignore and check-at-home configuration."""
         return self.data["pantry_config"]
+
+    @property
+    def crawler_config(self) -> dict[str, Any]:
+        """Return background catalog crawler & cron settings."""
+        cfg = self.data.get("crawler_config")
+        if not isinstance(cfg, dict):
+            cfg = deepcopy(DEFAULT_CRAWLER_CONFIG)
+            self.data["crawler_config"] = cfg
+        return cfg
+
+    @property
+    def catalog_crawl_state(self) -> dict[str, Any]:
+        """Return background catalog crawler progress cursor & counters."""
+        st = self.data.get("catalog_crawl_state")
+        if not isinstance(st, dict):
+            st = _default_crawl_state()
+            self.data["catalog_crawl_state"] = st
+        return st
+
+    def reset_crawl_state(self) -> None:
+        """Reset catalog crawler cursor to start a fresh full sweep."""
+        prev_passes = int(self.catalog_crawl_state.get("completed_passes") or 0)
+        self.data["catalog_crawl_state"] = {
+            **_default_crawl_state(),
+            "completed_passes": prev_passes,
+        }
 
     @property
     def week_drafts(self) -> dict[str, dict[str, Any]]:

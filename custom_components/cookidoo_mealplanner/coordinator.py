@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from datetime import date, datetime, timedelta
 import logging
 import random
@@ -11,10 +12,15 @@ from typing import Any
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
+from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
-from .catalog_search import CATEGORY_FILTER_MAP, CookidooCatalogSearchClient
+from .catalog_search import (
+    CATEGORY_FILTER_MAP,
+    CookidooCatalogSearchClient,
+    get_catalog_crawl_slices,
+)
 from .const import (
     CONF_AUTO_ADD_TO_CART,
     CONF_CLEAR_CALENDAR_ON_COMMIT,
@@ -32,6 +38,7 @@ from .const import (
     DEFAULT_AUTO_ADD_TO_CART,
     DEFAULT_CLEAR_CALENDAR_ON_COMMIT,
     DEFAULT_COUNTRY,
+    DEFAULT_CRAWLER_CONFIG,
     DEFAULT_DISCOVERY_RATIO,
     DEFAULT_EVERY_WEEK_LIST_NAME,
     DEFAULT_LANGUAGE,
@@ -39,6 +46,7 @@ from .const import (
     DEFAULT_TARGET_LIST_NAME,
     DEFAULT_VERIFY_WAREHOUSE_STOCK,
     DOMAIN,
+    RECIPE_DETAIL_CACHE_MAX_SIZE,
     STATUS_COMMITTED,
     STATUS_DRAFT_READY,
     STATUS_EMPTY,
@@ -57,8 +65,8 @@ from .llm_helper import LocalLlmHelper, recipe_needs_translation
 from .normalizer import format_amount_display, format_flaschenpost_item
 from .planner import (
     _recipe_contains_disliked,
+    _recipe_matches_preferred_categories,
     _slot_recipe_summary,
-    _suggestion_preview,
     compute_target_week_start,
     filter_candidates,
     format_week_label,
@@ -74,7 +82,7 @@ _LOGGER = logging.getLogger(__name__)
 
 
 class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
-    """Coordinates Cookidoo full-catalog search, draft planning, LLM assistance, and Flaschenpost export."""
+    """Coordinates Cookidoo full-catalog search, background crawler, draft planning, LLM assistance, and Flaschenpost export."""
 
     config_entry: ConfigEntry
 
@@ -102,13 +110,17 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.llm = llm
         self.is_generating = False
         self.is_syncing = False
+        self.is_crawling = False
         self._flaschenpost_categories: list[str] = []
         self._stock_task: asyncio.Task[None] | None = None
         self._replenish_task: asyncio.Task[None] | None = None
         self._translate_task: asyncio.Task[None] | None = None
+        self._cron_task: asyncio.Task[None] | None = None
+        self._cron_unsub: Callable[[], None] | None = None
         self._pending_translate_ids: set[str] = set()
         self._sync_lock = asyncio.Lock()
         self._generate_lock = asyncio.Lock()
+        self._crawl_lock = asyncio.Lock()
         self._recent_search_hits: dict[str, dict[str, Any]] = {}
 
     @classmethod
@@ -153,6 +165,62 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """Refresh LLM client when options change."""
         self.llm = self._build_llm(self.hass, self.config_entry)
         self.async_set_updated_data(self.build_status_summary())
+
+    def start_catalog_cron(self) -> None:
+        """Start or reschedule periodic background catalog discovery cron timer."""
+        if self._cron_unsub is not None:
+            try:
+                self._cron_unsub()
+            except Exception:
+                pass
+            self._cron_unsub = None
+
+        cfg = self.store.crawler_config
+        if not bool(cfg.get("cron_enabled", True)):
+            return
+
+        raw_interval = cfg.get("cron_interval_minutes")
+        interval_min = max(
+            5,
+            min(
+                1440,
+                int(
+                    raw_interval
+                    if raw_interval is not None
+                    else DEFAULT_CRAWLER_CONFIG["cron_interval_minutes"]
+                ),
+            ),
+        )
+
+        @callback
+        def _on_cron_tick(_now: datetime | None = None) -> None:
+            if self.is_generating or self.is_syncing or self.is_crawling:
+                return
+            if self._cron_task and not self._cron_task.done():
+                return
+            self._cron_task = self.hass.async_create_task(
+                self.async_discover_catalog_batch(force=False),
+                name="cookidoo_mealplanner_catalog_cron",
+            )
+
+        try:
+            self._cron_unsub = async_track_time_interval(
+                self.hass, _on_cron_tick, timedelta(minutes=interval_min)
+            )
+        except Exception as err:
+            _LOGGER.debug("Catalog cron timer registration skipped: %s", err)
+
+    async def async_shutdown(self) -> None:
+        """Cancel background cron timer and any in-flight background tasks on unload."""
+        if self._cron_unsub is not None:
+            try:
+                self._cron_unsub()
+            except Exception:
+                pass
+            self._cron_unsub = None
+        for task in (self._cron_task, self._stock_task, self._replenish_task, self._translate_task):
+            if task and not task.done():
+                task.cancel()
 
     @property
     def target_list_name(self) -> str:
@@ -204,6 +272,8 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         week_label = draft.get("week_label") or format_week_label(
             date.fromisoformat(week_start)
         )
+        crawl_st = self.store.catalog_crawl_state
+        crawler_cfg = self.store.crawler_config
         return {
             "status": self.get_status(),
             "week_label": week_label,
@@ -214,6 +284,10 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "translated_count": sum(
                 1 for r in self.store.recipe_detail_cache.values() if r.get("translated_to") == "de"
             ),
+            "crawl_last_batch_new": int(crawl_st.get("last_batch_new") or 0),
+            "crawl_completed_passes": int(crawl_st.get("completed_passes") or 0),
+            "crawl_estimated_total_hits": int(crawl_st.get("estimated_total_hits") or 0),
+            "cron_enabled": bool(crawler_cfg.get("cron_enabled", True)),
             "target_flaschenpost_list": self.target_list_name,
             "last_synced": self.store.last_synced,
             "committed_at": draft.get("committed_at"),
@@ -404,6 +478,16 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "draft": selected_draft,
             "profile": self.store.taste_profile,
             "pantry": self.store.pantry_config,
+            "crawler": {
+                "is_crawling": self.is_crawling,
+                "config": dict(self.store.crawler_config),
+                "progress": {
+                    **self.store.catalog_crawl_state,
+                    "total_slices": len(get_catalog_crawl_slices()),
+                    "cached_recipes": len(self.store.recipe_detail_cache),
+                    "max_cache_size": RECIPE_DETAIL_CACHE_MAX_SIZE,
+                },
+            },
             "pool_stats": {
                 "total": len(pool),
                 "favorites_count": len(self.store.favorites_pool),
@@ -442,7 +526,6 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 if item.get("product"):
                     terms.add(str(item["product"]).lower())
         return terms
-
 
     async def _async_translate_recipes_if_needed(
         self,
@@ -555,6 +638,7 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 s_rid = str(sug.get("recipe_id") or "")
                 tr = translated_map.get(s_rid)
                 if tr and tr.get("translated_to") == "de":
+                    from .planner import _suggestion_preview
                     updated_sugs.append(_suggestion_preview(tr))
                     sug_changed = True
                 else:
@@ -609,6 +693,8 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             draft = self.store.get_week_draft(week_start)
             if draft:
                 changed = await self._async_translate_draft_slots_if_needed(draft)
+                if not changed:
+                    await self._async_enrich_uncached_ingredients_with_llm(draft)
                 if changed:
                     self._schedule_stock_check()
                     self.async_set_updated_data(self.build_status_summary())
@@ -716,10 +802,7 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         draft = self.store.get_week_draft(new_ws)
         if draft and self.llm.is_configured:
-            try:
-                await self._async_translate_draft_slots_if_needed(draft)
-            except Exception as err:
-                _LOGGER.debug("Translation on week select skipped: %s", err)
+            self._schedule_background_translation(week_start=new_ws)
 
         await self.store.async_save_data()
         self.async_set_updated_data(self.build_status_summary())
@@ -988,6 +1071,7 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         target_hydrate_count: int = 38,
         extra_exclude_ids: set[str] | None = None,
         max_page: int = 4,
+        translate: bool = False,
     ) -> dict[str, dict[str, Any]]:
         """Sample full Cookidoo catalog in parallel, hydrate details, and blend favorites."""
         await self.cookidoo_client.async_ensure_logged_in()
@@ -1077,7 +1161,7 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 if rid not in candidate_pool:
                     candidate_pool[rid] = dict(cached)
 
-        if self.llm.is_configured and candidate_pool:
+        if translate and self.llm.is_configured and candidate_pool:
             translated_map = await self._async_translate_recipes_if_needed(
                 list(candidate_pool.values())
             )
@@ -1144,14 +1228,22 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         hits: list[dict[str, Any]] = []
         q_clean = query.strip()
         if q_clean:
-            tm_version = str(taste_profile.get("preferred_tm_version") or "TM7")
-            min_rating = float(taste_profile.get("min_rating") or DEFAULT_MIN_RATING)
+            tm_raw = taste_profile.get("preferred_tm_version")
+            tm_version = str(tm_raw).strip() if tm_raw else None
+            raw_min_rating = taste_profile.get("min_rating")
+            min_rating: float | None = (
+                float(raw_min_rating) if raw_min_rating is not None else DEFAULT_MIN_RATING
+            )
+            if min_rating is not None and min_rating <= 0:
+                min_rating = None
+            raw_rc = taste_profile.get("min_rating_count")
+            min_rc = int(raw_rc) if raw_rc is not None else 0
             for pg in (random.randint(0, 2), 0):
                 res = await self.catalog_search.async_search_catalog(
                     query=q_clean,
                     main_courses_only=False,
                     min_rating=min_rating,
-                    min_rating_count=0,
+                    min_rating_count=min_rc,
                     tm_version=tm_version,
                     page=pg,
                     hits_per_page=max(24, count * 2),
@@ -1239,6 +1331,249 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "state": self.get_full_ui_state(),
         }
 
+    async def async_update_crawler_config(
+        self,
+        *,
+        cron_enabled: bool | None = None,
+        cron_interval_minutes: int | None = None,
+        cron_batch_size: int | None = None,
+    ) -> dict[str, Any]:
+        """Persist background catalog crawler configuration and reschedule cron timer."""
+        cfg = self.store.crawler_config
+        if cron_enabled is not None:
+            cfg["cron_enabled"] = bool(cron_enabled)
+        if cron_interval_minutes is not None:
+            cfg["cron_interval_minutes"] = max(5, min(1440, int(cron_interval_minutes)))
+        if cron_batch_size is not None:
+            cfg["cron_batch_size"] = max(5, min(100, int(cron_batch_size)))
+
+        await self.store.async_save_data()
+        self.start_catalog_cron()
+        self.async_set_updated_data(self.build_status_summary())
+        return self.get_full_ui_state()
+
+    async def async_discover_catalog_batch(
+        self,
+        *,
+        batch_size: int | None = None,
+        reset: bool = False,
+        force: bool = True,
+    ) -> dict[str, Any]:
+        """Incrementally sweep Cookidoo categories & alphabetical buckets to cache the full catalog."""
+        if not force and (self.is_generating or self.is_syncing or self.is_crawling):
+            return {
+                "skipped": True,
+                "added_count": 0,
+                "cache_count": len(self.store.recipe_detail_cache),
+                "crawl_state": dict(self.store.catalog_crawl_state),
+            }
+
+        async with self._crawl_lock:
+            self.is_crawling = True
+            if reset:
+                self.store.reset_crawl_state()
+            if force:
+                self.async_set_updated_data(self.build_status_summary())
+
+            try:
+                await self.cookidoo_client.async_ensure_logged_in()
+                cfg = self.store.crawler_config
+                target_new = max(
+                    5,
+                    min(
+                        100,
+                        int(
+                            batch_size
+                            if batch_size is not None
+                            else (cfg.get("cron_batch_size") or 20)
+                        ),
+                    ),
+                )
+                slices = get_catalog_crawl_slices()
+                state = self.store.catalog_crawl_state
+                cursor_idx = int(state.get("cursor_index") or 0) % len(slices)
+                page = max(0, int(state.get("page") or 0))
+                estimated_total = int(state.get("estimated_total_hits") or 0)
+                last_slice_label = str(slices[cursor_idx]["label"])
+
+                uncached_hits: list[dict[str, Any]] = []
+                seen_new_ids: set[str] = set()
+                pages_fetched = 0
+
+                while pages_fetched < 5 and len(uncached_hits) < target_new:
+                    cur_slice = slices[cursor_idx]
+                    last_slice_label = str(cur_slice["label"])
+                    res = await self.catalog_search.async_search_catalog(
+                        query=str(cur_slice["query"]),
+                        categories=cur_slice["categories"],
+                        main_courses_only=False,
+                        min_rating=None,
+                        min_rating_count=0,
+                        tm_version=None,
+                        page=page,
+                        hits_per_page=50,
+                    )
+                    pages_fetched += 1
+                    hits = res.get("hits") or []
+                    nb_hits = int(res.get("total_hits") or 0)
+                    nb_pages = int(res.get("total_pages") or 0)
+                    if nb_hits > 0:
+                        estimated_total = max(estimated_total, nb_hits)
+
+                    for hit in hits:
+                        rid = str(hit.get("recipe_id") or "")
+                        if (
+                            not rid
+                            or rid in self.store.recipe_detail_cache
+                            or rid in seen_new_ids
+                        ):
+                            continue
+                        seen_new_ids.add(rid)
+                        uncached_hits.append(hit)
+
+                    # Algolia indexes return up to 1000 hits per query slice (20 pages * 50)
+                    max_reachable_page = min(max(1, nb_pages), 20)
+                    if not hits or (page + 1) >= max_reachable_page:
+                        page = 0
+                        cursor_idx += 1
+                        if cursor_idx >= len(slices):
+                            cursor_idx = 0
+                            state["completed_passes"] = int(state.get("completed_passes") or 0) + 1
+                    else:
+                        page += 1
+
+                to_hydrate = uncached_hits[:target_new]
+                hydrated: list[dict[str, Any]] = []
+                if to_hydrate:
+                    hydrated = await self.cookidoo_client.async_fetch_recipe_details_batch(
+                        to_hydrate,
+                        self.store.get_cached_detail,
+                        self.store.put_cached_detail,
+                        favorites_ids=set(self.store.favorites_pool.keys()),
+                        concurrency=2,
+                    )
+                    await self.store.async_save_detail_cache()
+
+                    if self.llm.is_configured:
+                        need_tr = [
+                            str(rec["recipe_id"])
+                            for rec in hydrated
+                            if rec.get("recipe_id") and recipe_needs_translation(rec)
+                        ]
+                        if need_tr:
+                            self._schedule_background_translation(recipe_ids=need_tr[:12])
+
+                added_count = len(hydrated)
+                state["cursor_index"] = cursor_idx
+                state["page"] = page
+                state["estimated_total_hits"] = estimated_total
+                state["last_run_at"] = dt_util.utcnow().isoformat()
+                state["last_batch_new"] = added_count
+                state["last_slice_label"] = last_slice_label
+                state["last_error"] = None
+                await self.store.async_save_data()
+
+                return {
+                    "skipped": False,
+                    "added_count": added_count,
+                    "cache_count": len(self.store.recipe_detail_cache),
+                    "crawl_state": dict(state),
+                    "state": self.get_full_ui_state(),
+                }
+            except Exception as err:
+                self.store.catalog_crawl_state["last_error"] = str(err)[:200]
+                try:
+                    await self.store.async_save_data()
+                except Exception:
+                    pass
+                if force:
+                    raise
+                _LOGGER.warning("Background catalog crawl batch failed: %s", err)
+                return {
+                    "skipped": False,
+                    "added_count": 0,
+                    "error": str(err),
+                    "cache_count": len(self.store.recipe_detail_cache),
+                    "crawl_state": dict(self.store.catalog_crawl_state),
+                }
+            finally:
+                self.is_crawling = False
+                self.async_set_updated_data(self.build_status_summary())
+
+    def _select_local_pool_matches(
+        self,
+        taste_profile: dict[str, Any],
+        *,
+        exclude_ids: set[str],
+        limit: int = 24,
+        require_profile_match_if_tags: bool = False,
+    ) -> dict[str, dict[str, Any]]:
+        """Select diverse profile-matching recipes from the locally downloaded catalog cache."""
+        if not self.store.recipe_detail_cache:
+            return {}
+
+        allowed_local, recent_local = filter_candidates(
+            self.store.recipe_detail_cache,
+            taste_profile,
+            self.store.cooking_history,
+            dt_util.now().date(),
+        )
+        effective_recent = recent_local | exclude_ids
+        liked_tags = [
+            str(t).strip().lower()
+            for t in (taste_profile.get("liked_tags") or [])
+            if str(t).strip()
+        ]
+        pref_cats = [
+            str(c).strip()
+            for c in (taste_profile.get("preferred_categories") or [])
+            if str(c).strip()
+        ]
+
+        filtered: list[dict[str, Any]] = []
+        for rec in allowed_local:
+            rid = str(rec.get("recipe_id") or "")
+            if not rid or rid in effective_recent:
+                continue
+            if require_profile_match_if_tags and liked_tags:
+                txt = " ".join(
+                    [
+                        str(rec.get("title") or ""),
+                        *(str(c) for c in (rec.get("categories") or [])),
+                        *(str(c) for c in (rec.get("collections") or [])),
+                    ]
+                ).lower()
+                tag_hit = any(t in txt for t in liked_tags)
+                cat_hit = bool(pref_cats) and _recipe_matches_preferred_categories(rec, pref_cats)
+                if not (tag_hit or cat_hit):
+                    continue
+            filtered.append(rec)
+
+        if not filtered:
+            return {}
+
+        synergy_cache: dict[str, set[str]] = {}
+        scored = [
+            (
+                score_recipe_for_slot(
+                    r,
+                    "mon",
+                    taste_profile,
+                    [],
+                    self.store.pantry_config,
+                    effective_recent,
+                    synergy_cache,
+                    jitter=6.0,
+                ),
+                r,
+            )
+            for r in filtered
+        ]
+        scored.sort(key=lambda pair: pair[0], reverse=True)
+        top_slice = [r for _, r in scored[: max(limit * 2, limit)]]
+        random.shuffle(top_slice)
+        return {str(r["recipe_id"]): dict(r) for r in top_slice[:limit]}
+
     async def async_generate_week(
         self,
         *,
@@ -1264,10 +1599,18 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
                 candidate_pool = await self._async_build_weekly_candidate_pool(
                     self.store.taste_profile,
-                    target_hydrate_count=40,
+                    target_hydrate_count=36,
                     extra_exclude_ids=extra_cooldown,
+                    max_page=6,
+                    translate=False,
                 )
-                combined_pool = {**self.store.recipe_pool, **candidate_pool}
+                local_matches = self._select_local_pool_matches(
+                    self.store.taste_profile,
+                    exclude_ids=extra_cooldown | set(candidate_pool.keys()),
+                    limit=24,
+                    require_profile_match_if_tags=len(candidate_pool) >= 15,
+                )
+                combined_pool = {**self.store.recipe_pool, **local_matches, **candidate_pool}
                 if not combined_pool:
                     raise HomeAssistantError(
                         "Keine passenden Cookidoo-Rezepte gefunden. Bitte Suchfilter oder Profil prüfen."
@@ -1276,17 +1619,31 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 existing = (
                     None if ignore_existing_locks else self.store.get_week_draft(ws_iso)
                 )
-                if existing and self.llm.is_configured:
-                    await self._async_translate_draft_slots_if_needed(
-                        existing, refresh_and_save=False
-                    )
+
+                # Combine live candidates with profile-matching downloaded local catalog items
+                if len(candidate_pool) >= 15:
+                    pool_for_plan = {**local_matches, **candidate_pool}
+                    for s in (existing or {}).get("slots") or []:
+                        rec = s.get("recipe")
+                        if s.get("locked") and rec and rec.get("recipe_id"):
+                            rid = str(rec["recipe_id"])
+                            pool_for_plan.setdefault(rid, self.store.recipe_pool.get(rid, rec))
+                    raw_ratio = self.store.taste_profile.get("discovery_ratio")
+                    disc_ratio = int(raw_ratio if raw_ratio is not None else DEFAULT_DISCOVERY_RATIO)
+                    if disc_ratio < 100:
+                        for lid in self.store.taste_profile.get("loved_recipe_ids") or []:
+                            lid_str = str(lid)
+                            if lid_str in self.store.recipe_pool:
+                                pool_for_plan.setdefault(lid_str, self.store.recipe_pool[lid_str])
+                else:
+                    pool_for_plan = combined_pool
 
                 out_of_stock = self._out_of_stock_terms()
                 llm_ids: list[str] | None = None
                 llm_notes: dict[str, str] | None = None
                 if self.llm.is_configured:
                     allowed, recent_ids = filter_candidates(
-                        candidate_pool or combined_pool,
+                        pool_for_plan,
                         self.store.taste_profile,
                         self.store.cooking_history,
                         dt_util.now().date(),
@@ -1334,8 +1691,6 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                         if llm_res:
                             llm_ids, llm_notes = llm_res
 
-                # Use full combined_pool so 5 alternatives/day always have rich choices
-                pool_for_plan = {**combined_pool, **candidate_pool}
                 draft = generate_week_plan(
                     recipe_pool=pool_for_plan,
                     taste_profile=self.store.taste_profile,
@@ -1349,24 +1704,10 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     out_of_stock_terms=out_of_stock,
                     extra_cooldown_ids=extra_cooldown,
                 )
-                if self.llm.is_configured:
-                    await self._async_translate_draft_slots_if_needed(
-                        draft, refresh_and_save=False
-                    )
-                    refresh_draft_metadata(
-                        draft,
-                        self.store.recipe_pool,
-                        self.store.taste_profile,
-                        self.store.pantry_config,
-                        self.store.cooking_history,
-                        ingredient_cache=self.store.ingredient_cache,
-                        llm_synergy_notes=llm_notes,
-                        out_of_stock_terms=out_of_stock,
-                        extra_cooldown_ids=extra_cooldown,
-                    )
-                await self._async_enrich_uncached_ingredients_with_llm(draft)
                 self.store.set_week_draft(draft, select=True)
                 await self.store.async_save_data()
+                if self.llm.is_configured:
+                    self._schedule_background_translation(week_start=ws_iso)
                 self._schedule_stock_check()
                 return draft
             finally:
@@ -1511,7 +1852,8 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             str(x) for x in (self.store.taste_profile.get("loved_recipe_ids") or [])
         }
         favorites_ids = set(self.store.favorites_pool.keys())
-        tm_version = str(self.store.taste_profile.get("preferred_tm_version") or "TM7")
+        tm_raw = self.store.taste_profile.get("preferred_tm_version")
+        tm_version = str(tm_raw).strip() if tm_raw else None
 
         if only_favorites:
             q = query.strip().lower()
@@ -1550,7 +1892,6 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     ]
                 )
                 if cat_kw and cat_kw not in all_text:
-                    # Handle pasta_reis compound match
                     if not any(part in all_text for part in cat_kw.split()):
                         continue
                 score = 20 if rid in loved_ids else 0
@@ -1596,10 +1937,13 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         await self.cookidoo_client.async_ensure_logged_in()
         categories = [category] if category else None
+        main_only = bool(self.store.taste_profile.get("main_courses_only", True)) and not bool(
+            query.strip() or category
+        )
         raw = await self.catalog_search.async_search_catalog(
             query=query,
             categories=categories,
-            main_courses_only=not bool(query.strip() or category),
+            main_courses_only=main_only,
             max_active_time=max_active_time,
             min_rating=min_rating if min_rating is not None else 0.0,
             min_rating_count=0,
@@ -1935,8 +2279,10 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         *,
         taste_profile: dict[str, Any] | None = None,
         pantry_config: dict[str, Any] | None = None,
+        crawler_config: dict[str, Any] | None = None,
+        regenerate: bool = False,
     ) -> dict[str, Any]:
-        """Update taste_profile / pantry_config from UI and refresh draft."""
+        """Update taste_profile / pantry_config / crawler_config from UI, enforce constraints, and optionally regenerate week."""
         if taste_profile is not None:
             for key in (
                 "active_weekdays",
@@ -1946,7 +2292,18 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 "default_portions",
                 "discovery_ratio",
                 "min_rating",
+                "min_rating_count",
                 "preferred_tm_version",
+                "main_courses_only",
+                "preferred_categories",
+                "max_soups_per_week",
+                "synergy_weight",
+                "diversity_weight",
+                "rating_weight",
+                "time_fit_weight",
+                "tag_weight",
+                "loved_boost",
+                "out_of_stock_penalty_weight",
                 "liked_tags",
                 "disliked_ingredients",
                 "ai_hint",
@@ -1971,18 +2328,114 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     if str(x).strip()
                 ]
 
-        if self.store.current_week_draft:
-            ws = str(self.store.current_week_draft.get("week_start") or "")
+        if crawler_config is not None:
+            cfg = self.store.crawler_config
+            if "cron_enabled" in crawler_config:
+                cfg["cron_enabled"] = bool(crawler_config["cron_enabled"])
+            if "cron_interval_minutes" in crawler_config and crawler_config["cron_interval_minutes"] is not None:
+                cfg["cron_interval_minutes"] = max(5, min(1440, int(crawler_config["cron_interval_minutes"])))
+            if "cron_batch_size" in crawler_config and crawler_config["cron_batch_size"] is not None:
+                cfg["cron_batch_size"] = max(5, min(100, int(crawler_config["cron_batch_size"])))
+            self.start_catalog_cron()
+
+        if regenerate:
+            await self.store.async_save_data()
+            await self.async_generate_week(notify=True)
+            return self.get_full_ui_state()
+
+        draft = self.store.current_week_draft
+        if draft:
+            ws = str(draft.get("week_start") or "")
+            other_ids = self._other_planned_recipe_ids(ws)
+            disliked = list(self.store.taste_profile.get("disliked_ingredients") or [])
+            banned = {str(x) for x in (self.store.taste_profile.get("banned_recipe_ids") or [])}
+            raw_mr = self.store.taste_profile.get("min_rating")
+            min_rating = float(raw_mr) if raw_mr is not None else DEFAULT_MIN_RATING
+            raw_rc = self.store.taste_profile.get("min_rating_count")
+            min_rc = max(0, int(raw_rc)) if raw_rc is not None else 0
+            pref_cats = [
+                str(c).strip()
+                for c in (self.store.taste_profile.get("preferred_categories") or [])
+                if str(c).strip()
+            ]
+
+            for slot in list(draft.get("slots") or []):
+                if slot.get("locked"):
+                    continue
+                rec = slot.get("recipe")
+                if not rec:
+                    continue
+                rid = str(rec.get("recipe_id") or "")
+                is_fav = bool(rec.get("is_favorite") or rec.get("collections"))
+                rating = rec.get("rating")
+                violates_rating = (
+                    min_rating > 0
+                    and not is_fav
+                    and rating is not None
+                    and float(rating) < min_rating
+                )
+                rc_val = int(rec.get("rating_count") or 0)
+                violates_rc = min_rc > 0 and not is_fav and rc_val > 0 and rc_val < min_rc
+                violates_cat = (
+                    bool(pref_cats)
+                    and not is_fav
+                    and bool(rec.get("categories") or rec.get("category_ids"))
+                    and not _recipe_matches_preferred_categories(rec, pref_cats)
+                )
+                if (
+                    rid in banned
+                    or _recipe_contains_disliked(rec, disliked)
+                    or violates_rating
+                    or violates_rc
+                    or violates_cat
+                ):
+                    swap_slot_recipe(
+                        draft,
+                        slot["day_key"],
+                        recipe_pool=self.store.recipe_pool,
+                        taste_profile=self.store.taste_profile,
+                        pantry_config=self.store.pantry_config,
+                        cooking_history=self.store.cooking_history,
+                        ingredient_cache=self.store.ingredient_cache,
+                        mode="smart",
+                        keep_suggestions=False,
+                        out_of_stock_terms=self._out_of_stock_terms(),
+                        extra_cooldown_ids=other_ids,
+                    )
+                else:
+                    sug_invalid = any(
+                        str(sg.get("recipe_id") or "") in banned
+                        or _recipe_contains_disliked(
+                            self.store.recipe_pool.get(str(sg.get("recipe_id") or ""), sg),
+                            disliked,
+                        )
+                        for sg in (slot.get("suggestions") or [])
+                    )
+                    if sug_invalid:
+                        refresh_draft_metadata(
+                            draft,
+                            self.store.recipe_pool,
+                            self.store.taste_profile,
+                            self.store.pantry_config,
+                            self.store.cooking_history,
+                            ingredient_cache=self.store.ingredient_cache,
+                            out_of_stock_terms=self._out_of_stock_terms(),
+                            extra_cooldown_ids=other_ids,
+                            force_refresh_suggestions_day=slot["day_key"],
+                        )
+
             refresh_draft_metadata(
-                self.store.current_week_draft,
+                draft,
                 self.store.recipe_pool,
                 self.store.taste_profile,
                 self.store.pantry_config,
                 self.store.cooking_history,
                 ingredient_cache=self.store.ingredient_cache,
                 out_of_stock_terms=self._out_of_stock_terms(),
-                extra_cooldown_ids=self._other_planned_recipe_ids(ws),
+                extra_cooldown_ids=other_ids,
             )
+            if self.llm.is_configured:
+                self._schedule_background_translation(week_start=ws)
         await self.store.async_save_data()
         self.async_set_updated_data(self.build_status_summary())
         return self.get_full_ui_state()

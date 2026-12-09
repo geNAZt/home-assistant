@@ -20,6 +20,7 @@ from .const import (
     DOMAIN,
     FRONTEND_URL,
     SERVICE_COMMIT_WEEK,
+    SERVICE_DISCOVER_CATALOG_BATCH,
     SERVICE_GENERATE_WEEK,
     SERVICE_SYNC_RECIPES,
 )
@@ -163,6 +164,19 @@ def _async_register_services(hass: HomeAssistant) -> None:
             force=bool(call.data.get("force", False))
         )
 
+    async def handle_discover_catalog_batch(call: ServiceCall) -> ServiceResponse:
+        coord = _resolve_coordinator(hass, call.data.get("config_entry_id"))
+        res = await coord.async_discover_catalog_batch(
+            batch_size=call.data.get("batch_size"),
+            reset=bool(call.data.get("reset", False)),
+            force=True,
+        )
+        return {
+            "added_count": int(res.get("added_count") or 0),
+            "cache_count": int(res.get("cache_count") or 0),
+            "crawl_state": res.get("crawl_state") or {},
+        }
+
     hass.services.async_register(
         DOMAIN,
         SERVICE_GENERATE_WEEK,
@@ -204,6 +218,20 @@ def _async_register_services(hass: HomeAssistant) -> None:
         supports_response=SupportsResponse.OPTIONAL,
     )
 
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_DISCOVER_CATALOG_BATCH,
+        handle_discover_catalog_batch,
+        schema=vol.Schema(
+            {
+                vol.Optional("config_entry_id"): cv.string,
+                vol.Optional("batch_size"): vol.All(vol.Coerce(int), vol.Range(min=5, max=100)),
+                vol.Optional("reset", default=False): cv.boolean,
+            }
+        ),
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+
 
 async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
     """Set up static frontend assets during HA startup."""
@@ -218,6 +246,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     coordinator = await CookidooMealplannerCoordinator.async_create(hass, entry)
     await coordinator.async_config_entry_first_refresh()
+    coordinator.start_catalog_cron()
 
     hass.data[DOMAIN][entry.entry_id] = coordinator
 
@@ -240,12 +269,15 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload a Cookidoo Mealplanner config entry."""
     unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unload_ok:
-        hass.data[DOMAIN].pop(entry.entry_id, None)
+        coord = hass.data[DOMAIN].pop(entry.entry_id, None)
+        if coord:
+            await coord.async_shutdown()
         if not hass.data[DOMAIN]:
             for svc in (
                 SERVICE_GENERATE_WEEK,
                 SERVICE_COMMIT_WEEK,
                 SERVICE_SYNC_RECIPES,
+                SERVICE_DISCOVER_CATALOG_BATCH,
             ):
                 hass.services.async_remove(DOMAIN, svc)
     return unload_ok

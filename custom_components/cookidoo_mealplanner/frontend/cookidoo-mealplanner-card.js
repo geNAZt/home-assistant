@@ -1,7 +1,7 @@
 /**
  * Cookidoo Mealplanner - HelloFresh-style Weekly Meal Planner Card
  * Zero-build Vanilla ES Module Web Component for Home Assistant
- * Version: 1.2.2
+ * Version: 1.3.0
  */
 
 const WEEKDAY_PILLS = [
@@ -17,10 +17,36 @@ const WEEKDAY_PILLS = [
 const QUICK_SEARCH_CHIPS = [
   { id: "fast", label: "⏱ Unter 25 Min.", type: "max_time", value: 25 },
   { id: "vegetarisch", label: "🥗 Vegetarisch", type: "category", value: "vegetarisch" },
-  { id: "asiatisch", label: "🍜 Asiatisch", type: "category", value: "asiatisch" },
   { id: "pasta_reis", label: "🍝 Pasta & Reis", type: "category", value: "pasta_reis" },
+  { id: "fleisch", label: "🍖 Fleisch", type: "category", value: "fleisch" },
+  { id: "fisch", label: "🐟 Fisch", type: "category", value: "fisch" },
   { id: "suppen", label: "🍲 Suppen", type: "category", value: "suppen" },
   { id: "favorites", label: "❤️ Nur Favoriten", type: "favorites", value: true },
+];
+
+const COOKIDOO_CATEGORY_OPTIONS = [
+  { key: "vegetarisch", label: "🥗 Vegetarisch" },
+  { key: "pasta", label: "🍝 Pasta & Reis" },
+  { key: "fleisch", label: "🍖 Fleisch" },
+  { key: "fisch", label: "🐟 Fisch" },
+  { key: "suppen", label: "🍲 Suppen" },
+  { key: "herzhaft-backen", label: "🥧 Herzhaft backen" },
+  { key: "vorspeisen", label: "🥗 Vorspeisen & Salate" },
+  { key: "beilagen", label: "🥔 Beilagen" },
+  { key: "snacks", label: "🥪 Snacks" },
+  { key: "desserts", label: "🍮 Desserts" },
+  { key: "kuchen", label: "🍰 Kuchen" },
+  { key: "brot", label: "🍞 Brot & Brötchen" },
+];
+
+const PROFILE_WEIGHT_SLIDERS = [
+  { key: "synergy_weight", label: "♻️ Zutaten-Synergie / Resteverwertung", defaultVal: 50 },
+  { key: "diversity_weight", label: "🌈 Abwechslung der Gerichtstypen", defaultVal: 50 },
+  { key: "loved_boost", label: "❤️ KI-Lieblinge bevorzugen", defaultVal: 60 },
+  { key: "rating_weight", label: "⭐ Cookidoo-Sternebewertung gewichten", defaultVal: 50 },
+  { key: "time_fit_weight", label: "⏱ Kochzeit-Budget einhalten", defaultVal: 50 },
+  { key: "tag_weight", label: "🏷️ Tags, Kategorien & KI-Hinweis", defaultVal: 60 },
+  { key: "out_of_stock_penalty_weight", label: "🛒 Ausverkaufte Flaschenpost-Artikel abwerten", defaultVal: 50 },
 ];
 
 function esc(value) {
@@ -78,6 +104,7 @@ class CookidooMealplannerCard extends HTMLElement {
     // Draft profile copy for Tab 3
     this._profileDraft = null;
     this._pantryDraft = null;
+    this._crawlerDraft = null;
     this._profileDirty = false;
 
     this._setupDelegatedEvents();
@@ -102,7 +129,7 @@ class CookidooMealplannerCard extends HTMLElement {
 
     const statusEntity = hass?.states?.["sensor.cookidoo_mealplanner_status"];
     const statusStamp = statusEntity
-      ? `${statusEntity.state}|${statusEntity.last_updated}|${statusEntity.attributes?.to_buy_count}|${statusEntity.attributes?.recipe_pool_size}|${statusEntity.attributes?.translated_count}`
+      ? `${statusEntity.state}|${statusEntity.last_updated}|${statusEntity.attributes?.to_buy_count}|${statusEntity.attributes?.recipe_pool_size}|${statusEntity.attributes?.translated_count}|${statusEntity.attributes?.crawl_last_batch_new}|${statusEntity.attributes?.crawl_completed_passes}|${statusEntity.attributes?.cron_enabled}`
       : null;
 
     if (firstSet) {
@@ -142,6 +169,9 @@ class CookidooMealplannerCard extends HTMLElement {
     if (!this._profileDirty && resp?.profile && resp?.pantry) {
       this._profileDraft = cloneObj(resp.profile);
       this._pantryDraft = cloneObj(resp.pantry);
+      if (resp?.crawler?.config) {
+        this._crawlerDraft = cloneObj(resp.crawler.config);
+      }
     }
     if (this._trainerResults.length && resp?.profile) {
       const lovedSet = new Set(resp.profile.loved_recipe_ids || []);
@@ -231,14 +261,23 @@ class CookidooMealplannerCard extends HTMLElement {
   }
 
   async _openPicker(dayKey, dayLabel) {
-    const defaultMinRating = Number(this._state?.profile?.min_rating ?? 4.0);
+    const rawMr = this._state?.profile?.min_rating;
+    const defaultMinRating = rawMr !== undefined && rawMr !== null ? Number(rawMr) : 4.3;
+    const mappedPickerMr =
+      defaultMinRating >= 4.5
+        ? 4.5
+        : defaultMinRating >= 4.3
+        ? 4.3
+        : defaultMinRating >= 4.0
+        ? 4.0
+        : 0;
     this._pickerModal = {
       dayKey,
       dayLabel,
       query: "",
       category: "",
       maxActiveTime: null,
-      minRating: defaultMinRating >= 4.0 ? 4.0 : 0,
+      minRating: mappedPickerMr,
       onlyFavorites: false,
       page: 0,
       totalPages: 1,
@@ -373,17 +412,35 @@ class CookidooMealplannerCard extends HTMLElement {
     }
   }
 
-  async _saveProfile(showConfirmation = true) {
-    if (!this._profileDraft || !this._pantryDraft) return;
+  async _saveProfile(showConfirmation = true, regenerate = false) {
+    if (!this._profileDraft || !this._pantryDraft) return null;
+    const prevDirty = this._profileDirty;
     this._profileDirty = false;
-    await this._callWsAction(
+    const resp = await this._callWsAction(
       {
         type: "cookidoo_mealplanner/update_profile",
         taste_profile: this._profileDraft,
         pantry_config: this._pantryDraft,
+        ...(this._crawlerDraft ? { crawler_config: this._crawlerDraft } : {}),
+        regenerate: Boolean(regenerate),
       },
-      showConfirmation ? "Geschmacksprofil gespeichert ✓" : null
+      regenerate
+        ? "Profil gespeichert & neue Vorschläge erstellt 🎲"
+        : showConfirmation
+        ? "Geschmacksprofil gespeichert ✓"
+        : null,
+      regenerate ? 90000 : 60000
     );
+    if (!resp) {
+      this._profileDirty = prevDirty;
+    }
+    return resp;
+  }
+
+  async _flushDirtyProfileIfNeeded() {
+    if (this._profileDirty && this._profileDraft && this._pantryDraft) {
+      await this._saveProfile(false, false);
+    }
   }
 
   _countCheckedShopping() {
@@ -1650,6 +1707,64 @@ class CookidooMealplannerCard extends HTMLElement {
         color: var(--mp-red);
       }
 
+      .crawl-progress-track {
+        width: 100%;
+        height: 10px;
+        border-radius: 999px;
+        background: var(--mp-bg-subtle);
+        border: 1px solid var(--mp-border);
+        overflow: hidden;
+      }
+
+      .crawl-progress-fill {
+        height: 100%;
+        background: linear-gradient(90deg, var(--mp-green), var(--mp-lime));
+        border-radius: 999px;
+        transition: width 0.3s ease;
+      }
+
+      .crawl-stats-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+        gap: 8px;
+      }
+
+      .crawl-stat-box {
+        background: var(--mp-bg-subtle);
+        border: 1px solid var(--mp-border);
+        border-radius: 10px;
+        padding: 8px 10px;
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+      }
+
+      .crawl-stat-val {
+        font-size: 14px;
+        font-weight: 700;
+      }
+
+      .crawl-stat-lbl {
+        font-size: 11px;
+        color: var(--mp-muted);
+      }
+
+      .toggle-check-row {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        font-size: 13px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+
+      .toggle-check-row input[type="checkbox"] {
+        width: 18px;
+        height: 18px;
+        accent-color: var(--mp-green);
+        cursor: pointer;
+      }
+
       @media (max-width: 600px) {
         .shell { padding: 12px; }
         .tabs-bar { grid-template-columns: repeat(2, 1fr); }
@@ -1729,7 +1844,7 @@ class CookidooMealplannerCard extends HTMLElement {
             🔄 Favoriten-Sync
           </button>
           <button class="btn btn-primary" data-action="generate-week" ${this._busy ? "disabled" : ""}>
-            🎲 Neue Vorschläge
+            ${this._busy ? "⏳ Erstelle…" : "🎲 Neue Vorschläge"}
           </button>
         </div>
       </div>
@@ -2220,12 +2335,18 @@ class CookidooMealplannerCard extends HTMLElement {
     const lovedCount = (profile.loved_recipe_ids || []).length;
     const learnedHint = this._trainerLastLearned?.ai_hint || profile.ai_hint || "";
     const learnedTags = this._trainerLastLearned?.suggested_liked_tags || [];
+    const crawler = this._state?.crawler || {};
+    const cProg = crawler.progress || {};
+    const cachedTotal = cProg.cached_recipes ?? this._state?.pool_stats?.cache_count ?? 0;
+    const maxCache = cProg.max_cache_size ?? 25000;
+    const cronOn = Boolean(crawler.config?.cron_enabled ?? true);
 
     return `
       <div class="week-header">
         <div class="week-title-group">
           <h2>❤️ Favoriten-Trainer (KI sofort trainieren)</h2>
           <div class="week-meta">
+            <span class="status-pill ${cronOn ? "committed" : ""}">🗄️ Katalog-Cache: ${cachedTotal} / ${maxCache}${crawler.is_crawling ? " · ⏳ Lädt…" : cronOn ? " · Auto-Cron aktiv" : ""}</span>
             <span class="pool-meta">Markiere eure Lieblingsgerichte mit ❤️ oder schließe Rezepte mit 🚫 aus – die KI übernimmt euren Geschmack sofort.</span>
           </div>
         </div>
@@ -2258,7 +2379,7 @@ class CookidooMealplannerCard extends HTMLElement {
       <div class="inline-add" style="margin-bottom:12px;">
         <input type="text" id="trainer-search-input" style="flex:1;"
                value="${esc(this._trainerQuery)}"
-               placeholder="Cookidoo durchsuchen & sofort bewerten (z. B. Butter Chicken, Linsensuppe, Lachs)…" />
+               placeholder="Cookidoo durchsuchen & sofort bewerten (z. B. Pasta, Suppe, Salat)…" />
         <button class="btn btn-sm btn-primary" data-action="trainer-search" ${this._busy ? "disabled" : ""}>
           🔍 Suchen
         </button>
@@ -2279,27 +2400,51 @@ class CookidooMealplannerCard extends HTMLElement {
     if (!profile || !pantry) return `<div>Lade Profil…</div>`;
 
     const activeDays = new Set(profile.active_weekdays || []);
+    const prefCategories = new Set(profile.preferred_categories || []);
     const bannedRecipes = this._state?.pool_stats?.banned_recipes || [];
     const substitutions = Object.entries(profile.substitutions || {});
     const discoveryRatio = Number(profile.discovery_ratio ?? 80);
     const minRating = Number(profile.min_rating ?? 4.3);
+    const minRatingCount = Number(profile.min_rating_count ?? 10);
+    const preferredTm = String(profile.preferred_tm_version ?? "TM7");
+    const mainCoursesOnly = profile.main_courses_only !== false;
+    const maxSoups = Number(profile.max_soups_per_week ?? 1);
+    const weekdayMin = Number(profile.max_active_minutes_weekday ?? 30);
+    const weekendMin = Number(profile.max_active_minutes_weekend ?? 60);
+
+    const crawler = this._state?.crawler || {};
+    const cCfg = this._crawlerDraft || crawler.config || {};
+    const cProg = crawler.progress || {};
+    const cachedTotal = Number(cProg.cached_recipes ?? this._state?.pool_stats?.cache_count ?? 0);
+    const maxCache = Number(cProg.max_cache_size ?? 25000);
+    const estTotal = Number(cProg.estimated_total_hits ?? 0);
+    const denom = estTotal > 0 ? Math.min(maxCache, estTotal) : maxCache;
+    const pct = denom > 0 ? Math.min(100, Math.round((cachedTotal / denom) * 100)) : 0;
+    const cronEnabled = Boolean(cCfg.cron_enabled ?? true);
+    const cronInterval = Number(cCfg.cron_interval_minutes ?? 30);
+    const cronBatch = Number(cCfg.cron_batch_size ?? 20);
 
     return `
       <div class="week-header">
         <div class="week-title-group">
           <h2>Geschmacksprofil & Vorrat</h2>
           <div class="week-meta">
-            <span class="pool-meta">Änderungen gelten direkt für alle neuen Cookidoo-Vorschläge & die Einkaufsliste.</span>
+            <span class="pool-meta">Alle Filter, Biases und Gewichte sind frei konfigurierbar – Änderungen gelten sofort nach dem Speichern.</span>
           </div>
         </div>
-        <button class="btn btn-primary" data-action="save-profile" ${this._busy ? "disabled" : ""}>
-          💾 Profil speichern
-        </button>
+        <div class="header-actions">
+          <button class="btn" data-action="save-profile" ${this._busy ? "disabled" : ""}>
+            💾 Speichern
+          </button>
+          <button class="btn btn-primary" data-action="save-and-regenerate" ${this._busy ? "disabled" : ""}>
+            ${this._busy ? "⏳ Plant neu…" : "💾 Speichern & Woche neu planen"}
+          </button>
+        </div>
       </div>
 
       <div class="profile-grid">
         <div class="profile-card">
-          <h3>📅 Kochtage, Zeiten & Entdecker-Modus</h3>
+          <h3>📅 Kochtage, Zeiten, Filter & Regeln</h3>
           <div class="chips-wrap">
             ${WEEKDAY_PILLS.map(
               (d) => `
@@ -2311,22 +2456,28 @@ class CookidooMealplannerCard extends HTMLElement {
             ).join("")}
           </div>
           <div class="field-row">
-            <span class="field-label">Max. aktive Kochzeit (Wochentags): <strong data-slider-label="weekday-time">${profile.max_active_minutes_weekday || 30} Min.</strong></span>
-            <input type="range" min="15" max="60" step="5"
-                   value="${profile.max_active_minutes_weekday || 30}"
+            <span class="field-label">Max. aktive Kochzeit (Wochentags): <strong data-slider-label="weekday-time">${weekdayMin} Min.</strong></span>
+            <input type="range" min="15" max="90" step="5"
+                   value="${weekdayMin}"
                    data-action="profile-weekday-time" />
           </div>
           <div class="field-row">
-            <span class="field-label">Max. aktive Kochzeit (Wochenende): <strong data-slider-label="weekend-time">${profile.max_active_minutes_weekend || 60} Min.</strong></span>
+            <span class="field-label">Max. aktive Kochzeit (Wochenende): <strong data-slider-label="weekend-time">${weekendMin} Min.</strong></span>
             <input type="range" min="20" max="120" step="5"
-                   value="${profile.max_active_minutes_weekend || 60}"
+                   value="${weekendMin}"
                    data-action="profile-weekend-time" />
           </div>
           <div class="field-row">
-            <span class="field-label">Mindestbewertung auf Cookidoo: <strong data-slider-label="min-rating">${minRating.toFixed(1).replace(".", ",")} ★</strong></span>
-            <input type="range" min="4.0" max="4.8" step="0.1"
+            <span class="field-label">Mindestbewertung auf Cookidoo: <strong data-slider-label="min-rating">${minRating <= 0 ? "Alle ★" : `${minRating.toFixed(1).replace(".", ",")} ★`}</strong></span>
+            <input type="range" min="0" max="4.8" step="0.1"
                    value="${minRating.toFixed(1)}"
                    data-action="profile-min-rating" />
+          </div>
+          <div class="field-row">
+            <span class="field-label">Mindestanzahl Bewertungen: <strong data-slider-label="min-rating-count">${minRatingCount <= 0 ? "Alle" : `≥ ${minRatingCount}`}</strong></span>
+            <input type="range" min="0" max="100" step="5"
+                   value="${minRatingCount}"
+                   data-action="profile-min-rating-count" />
           </div>
           <div class="field-row">
             <span class="field-label">Neues aus ganz Cookidoo vs. Unsere Favoriten: <strong data-slider-label="discovery-ratio">${discoveryRatio}% Neu entdeckt · ${100 - discoveryRatio}% Favoriten</strong></span>
@@ -2335,10 +2486,34 @@ class CookidooMealplannerCard extends HTMLElement {
                    data-action="profile-discovery-ratio" />
           </div>
           <div class="field-row">
+            <span class="field-label">Thermomix-Modell</span>
+            <select data-action="profile-tm-version">
+              <option value="" ${preferredTm === "" ? "selected" : ""}>Alle Modelle</option>
+              <option value="TM7" ${preferredTm === "TM7" ? "selected" : ""}>TM7</option>
+              <option value="TM6" ${preferredTm === "TM6" ? "selected" : ""}>TM6</option>
+              <option value="TM5" ${preferredTm === "TM5" ? "selected" : ""}>TM5</option>
+            </select>
+          </div>
+          <div class="field-row">
+            <span class="field-label">Max. Suppen pro Woche</span>
+            <select data-action="profile-max-soups">
+              <option value="0" ${maxSoups === 0 ? "selected" : ""}>Unbegrenzt</option>
+              <option value="1" ${maxSoups === 1 ? "selected" : ""}>Max. 1 Suppe</option>
+              <option value="2" ${maxSoups === 2 ? "selected" : ""}>Max. 2 Suppen</option>
+              <option value="3" ${maxSoups === 3 ? "selected" : ""}>Max. 3 Suppen</option>
+              <option value="4" ${maxSoups === 4 ? "selected" : ""}>Max. 4 Suppen</option>
+              <option value="5" ${maxSoups === 5 ? "selected" : ""}>Max. 5 Suppen</option>
+            </select>
+          </div>
+          <label class="toggle-check-row">
+            <input type="checkbox" data-action="profile-main-courses-only" ${mainCoursesOnly ? "checked" : ""} />
+            <span>Nur Hauptgerichte planen (Desserts, Kuchen & Getränke automatisch ausfiltern)</span>
+          </label>
+          <div class="field-row">
             <span class="field-label">Standard-Portionen</span>
             <div class="stepper">
               <button data-action="profile-portions-dec">−</button>
-              <span>${profile.default_portions || 2} Port.</span>
+              <span>${profile.default_portions ?? 2} Port.</span>
               <button data-action="profile-portions-inc">+</button>
             </div>
           </div>
@@ -2350,6 +2525,38 @@ class CookidooMealplannerCard extends HTMLElement {
               <button data-action="profile-cooldown-inc">+</button>
             </div>
           </div>
+        </div>
+
+        <div class="profile-card">
+          <h3>🍽️ Bevorzugte Cookidoo-Kategorien (optional)</h3>
+          <div class="pool-meta">Ohne aktive Auswahl werden automatisch alle passenden Kategorien gleichberechtigt berücksichtigt.</div>
+          <div class="chips-wrap">
+            ${COOKIDOO_CATEGORY_OPTIONS.map(
+              (c) => `
+              <button class="day-chip ${prefCategories.has(c.key) ? "active" : ""}"
+                      data-action="profile-toggle-category" data-category="${esc(c.key)}">
+                ${esc(c.label)}
+              </button>
+            `
+            ).join("")}
+          </div>
+        </div>
+
+        <div class="profile-card">
+          <h3>⚖️ Planungs-Gewichte & Biases (0–100%)</h3>
+          <div class="pool-meta">Steuert alle automatischen Bewertungseinflüsse von Planner & KI (0% = vollständig deaktiviert).</div>
+          ${PROFILE_WEIGHT_SLIDERS.map((w) => {
+            const val = Number(profile[w.key] ?? w.defaultVal);
+            return `
+            <div class="field-row">
+              <span class="field-label">${esc(w.label)}: <strong data-slider-label="weight-${esc(w.key)}">${val}%</strong></span>
+              <input type="range" min="0" max="100" step="5"
+                     value="${val}"
+                     data-action="profile-weight"
+                     data-weight-key="${esc(w.key)}" />
+            </div>
+          `;
+          }).join("")}
         </div>
 
         <div class="profile-card">
@@ -2367,11 +2574,11 @@ class CookidooMealplannerCard extends HTMLElement {
               .join("")}
           </div>
           <div class="inline-add">
-            <input type="text" id="input-liked-tag" placeholder="z. B. Curry, Lachs, Schnelle Küche…" />
+            <input type="text" id="input-liked-tag" placeholder="z. B. Schnell, Vegetarisch, Pasta…" />
             <button class="btn btn-sm" data-action="add-liked-tag">+ Hinzufügen</button>
           </div>
           <div class="field-label">Freitext-Hinweis für die KI-Menüauswahl (optional):</div>
-          <textarea id="input-ai-hint" placeholder="z. B. Wir lieben cremige asiatische Currys, mediterrane Reis- und Kartoffelgerichte, Hähnchen; maximal 1 Suppe pro Woche">${esc(profile.ai_hint || "")}</textarea>
+          <textarea id="input-ai-hint" placeholder="Optionaler Freitext-Hinweis für die KI-Menüauswahl (z. B. gewünschte Küchenstile, Zubereitungsart, Vorlieben)…">${esc(profile.ai_hint || "")}</textarea>
         </div>
 
         <div class="profile-card">
@@ -2389,7 +2596,7 @@ class CookidooMealplannerCard extends HTMLElement {
               .join("")}
           </div>
           <div class="inline-add">
-            <input type="text" id="input-disliked" placeholder="z. B. Rosenkohl, Sellerie, Blätterteig…" />
+            <input type="text" id="input-disliked" placeholder="Zutat ausschließen (z. B. Sellerie, Pilze…)" />
             <button class="btn btn-sm" data-action="add-disliked">+ Ausschließen</button>
           </div>
           ${
@@ -2417,7 +2624,7 @@ class CookidooMealplannerCard extends HTMLElement {
         </div>
 
         <div class="profile-card">
-          <h3>🌾 Automatische Ersetzungen (nur für Flaschenpost, z. B. Glutenfrei)</h3>
+          <h3>🌾 Automatische Ersetzungen (nur für Flaschenpost)</h3>
           <div class="sub-table">
             ${substitutions
               .map(
@@ -2433,9 +2640,64 @@ class CookidooMealplannerCard extends HTMLElement {
               .join("")}
           </div>
           <div class="inline-add">
-            <input type="text" id="input-sub-orig" placeholder="Original im Rezept (z. B. Couscous)" />
-            <input type="text" id="input-sub-rep" placeholder="Einkauf bei Flaschenpost (z. B. Quinoa)" />
+            <input type="text" id="input-sub-orig" placeholder="Original im Rezept (z. B. Weizenmehl)" />
+            <input type="text" id="input-sub-rep" placeholder="Einkauf bei Flaschenpost (z. B. Dinkelmehl)" />
             <button class="btn btn-sm" data-action="add-sub">+ Regel hinzufügen</button>
+          </div>
+        </div>
+
+        <div class="profile-card">
+          <h3>🗄️ Katalog-Crawler & Hintergrund-Cron</h3>
+          <div class="pool-meta">Lädt über die Zeit den gesamten Cookidoo-Katalog in den lokalen Cache – neue Entdeckungen fließen direkt in den Wochenplan ein.</div>
+          <div class="crawl-progress-track">
+            <div class="crawl-progress-fill" style="width:${pct}%"></div>
+          </div>
+          <div class="crawl-stats-grid">
+            <div class="crawl-stat-box">
+              <span class="crawl-stat-val">${cachedTotal} / ${maxCache}</span>
+              <span class="crawl-stat-lbl">Gecachte Rezepte (${pct}%)</span>
+            </div>
+            <div class="crawl-stat-box">
+              <span class="crawl-stat-val">${estTotal > 0 ? estTotal.toLocaleString("de-DE") : "—"}</span>
+              <span class="crawl-stat-lbl">Gefundene Katalog-Treffer</span>
+            </div>
+            <div class="crawl-stat-box">
+              <span class="crawl-stat-val">${esc(cProg.last_slice_label || "Bereit")}</span>
+              <span class="crawl-stat-lbl">Aktiver Such-Slice (${cProg.completed_passes ?? 0} Durchläufe)</span>
+            </div>
+            <div class="crawl-stat-box">
+              <span class="crawl-stat-val">+${cProg.last_batch_new ?? 0} neu</span>
+              <span class="crawl-stat-lbl">${cProg.last_run_at ? `Letzter Lauf: ${esc(String(cProg.last_run_at).slice(0, 16).replace("T", " "))}` : "Noch nicht gelaufen"}</span>
+            </div>
+          </div>
+          ${cProg.last_error ? `<div style="color:var(--mp-red);font-size:12px;">⚠️ Letzter Fehler: ${esc(cProg.last_error)}</div>` : ""}
+          <label class="toggle-check-row">
+            <input type="checkbox" data-action="crawler-cron-enabled" ${cronEnabled ? "checked" : ""} />
+            <span>Hintergrund-Cron aktiv (entdeckt automatisch neue Cookidoo-Rezepte)</span>
+          </label>
+          <div class="field-row">
+            <span class="field-label">Cron-Intervall</span>
+            <select data-action="crawler-interval">
+              ${[10, 15, 30, 60, 120, 360].map(
+                (m) => `<option value="${m}" ${cronInterval === m ? "selected" : ""}>Alle ${m} Min.</option>`
+              ).join("")}
+            </select>
+          </div>
+          <div class="field-row">
+            <span class="field-label">Rezepte pro Batch</span>
+            <select data-action="crawler-batch-size">
+              ${[10, 20, 30, 50].map(
+                (b) => `<option value="${b}" ${cronBatch === b ? "selected" : ""}>${b} Rezepte</option>`
+              ).join("")}
+            </select>
+          </div>
+          <div class="header-actions">
+            <button class="btn btn-primary" data-action="run-crawl-batch" ${this._busy || crawler.is_crawling ? "disabled" : ""}>
+              ${crawler.is_crawling || this._busy ? "⏳ Lädt Katalog-Batch…" : "▶ Jetzt Batch laden"}
+            </button>
+            <button class="btn" data-action="reset-crawl-batch" ${this._busy || crawler.is_crawling ? "disabled" : ""}>
+              ↻ Cursor zurücksetzen
+            </button>
           </div>
         </div>
 
@@ -2485,9 +2747,14 @@ class CookidooMealplannerCard extends HTMLElement {
         <div class="sticky-summary">
           ${this._profileDirty ? "⚠️ Ungespeicherte Änderungen" : "✓ Profil aktuell"}
         </div>
-        <button class="btn btn-primary sticky-cta" data-action="save-profile" ${this._busy ? "disabled" : ""}>
-          💾 Geschmacksprofil speichern
-        </button>
+        <div class="header-actions">
+          <button class="btn" data-action="save-profile" ${this._busy ? "disabled" : ""}>
+            💾 Speichern
+          </button>
+          <button class="btn btn-primary sticky-cta" data-action="save-and-regenerate" ${this._busy ? "disabled" : ""}>
+            ${this._busy ? "⏳ Plant neu…" : "💾 Speichern & neue Vorschläge"}
+          </button>
+        </div>
       </div>
     `;
   }
@@ -2593,7 +2860,7 @@ class CookidooMealplannerCard extends HTMLElement {
             </div>
             <div class="modal-body">
               <div class="inline-add">
-                <input type="text" id="picker-search-input" style="flex:1" value="${esc(pm.query)}" placeholder="Gericht oder Zutat auf Cookidoo suchen (z. B. Curry, Lachs, Gnocchi)…" />
+                <input type="text" id="picker-search-input" style="flex:1" value="${esc(pm.query)}" placeholder="Gericht oder Zutat auf Cookidoo suchen…" />
                 <select id="picker-rating-select" title="Mindestbewertung">
                   <option value="0" ${Number(pm.minRating) === 0 ? "selected" : ""}>Alle ★</option>
                   <option value="4.0" ${Number(pm.minRating) === 4.0 ? "selected" : ""}>≥ 4,0 ★</option>
@@ -2704,7 +2971,7 @@ class CookidooMealplannerCard extends HTMLElement {
               <label class="field-label">Flaschenpost Kategorie (optional)</label>
               <input type="text" id="edit-item-category" value="${esc(em.category || "")}" placeholder="z. B. Kochen & Vorrat" />
               <label class="field-label">Flaschenpost Produktname (wird für künftige Wochen gemerkt)</label>
-              <input type="text" id="edit-item-product" value="${esc(em.product || "")}" placeholder="z. B. Kokosmilch" />
+              <input type="text" id="edit-item-product" value="${esc(em.product || "")}" placeholder="Produktname bei Flaschenpost" />
               <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:6px;">
                 <button class="btn" data-action="close-modals">Abbrechen</button>
                 <button class="btn btn-primary" data-action="save-edit-item">Speichern</button>
@@ -2768,7 +3035,7 @@ class CookidooMealplannerCard extends HTMLElement {
     const resolveElement = (target) =>
       target instanceof Element ? target : target?.parentElement || null;
 
-    const applySlider = (val, act, doRender) => {
+    const applySlider = (val, act, doRender, targetEl = null) => {
       if (!this._profileDraft) return;
       if (act === "profile-weekday-time") {
         this._profileDraft.max_active_minutes_weekday = Number(val);
@@ -2779,14 +3046,27 @@ class CookidooMealplannerCard extends HTMLElement {
         const lbl = root.querySelector('[data-slider-label="weekend-time"]');
         if (lbl) lbl.textContent = `${val} Min.`;
       } else if (act === "profile-min-rating") {
-        this._profileDraft.min_rating = Number(val);
+        const mr = Number(val);
+        this._profileDraft.min_rating = mr;
         const lbl = root.querySelector('[data-slider-label="min-rating"]');
-        if (lbl) lbl.textContent = `${Number(val).toFixed(1).replace(".", ",")} ★`;
+        if (lbl) lbl.textContent = mr <= 0 ? "Alle ★" : `${mr.toFixed(1).replace(".", ",")} ★`;
+      } else if (act === "profile-min-rating-count") {
+        const mrc = Number(val);
+        this._profileDraft.min_rating_count = mrc;
+        const lbl = root.querySelector('[data-slider-label="min-rating-count"]');
+        if (lbl) lbl.textContent = mrc <= 0 ? "Alle" : `≥ ${mrc}`;
       } else if (act === "profile-discovery-ratio") {
         const ratio = Number(val);
         this._profileDraft.discovery_ratio = ratio;
         const lbl = root.querySelector('[data-slider-label="discovery-ratio"]');
         if (lbl) lbl.textContent = `${ratio}% Neu entdeckt · ${100 - ratio}% Favoriten`;
+      } else if (act === "profile-weight") {
+        const wKey = targetEl?.dataset?.weightKey;
+        if (wKey) {
+          this._profileDraft[wKey] = Number(val);
+          const lbl = root.querySelector(`[data-slider-label="weight-${wKey}"]`);
+          if (lbl) lbl.textContent = `${val}%`;
+        }
       }
       this._profileDirty = true;
       if (doRender) this._render();
@@ -2836,7 +3116,7 @@ class CookidooMealplannerCard extends HTMLElement {
       }
 
       if (target.matches('input[type="range"]')) {
-        applySlider(target.value, target.dataset.action, false);
+        applySlider(target.value, target.dataset.action, false, target);
       }
     });
 
@@ -2852,8 +3132,30 @@ class CookidooMealplannerCard extends HTMLElement {
         return;
       }
 
+      if (target.matches("select")) {
+        const act = target.dataset.action;
+        if (act === "profile-tm-version" && this._profileDraft) {
+          this._profileDraft.preferred_tm_version = target.value;
+          this._profileDirty = true;
+          this._render();
+        } else if (act === "profile-max-soups" && this._profileDraft) {
+          this._profileDraft.max_soups_per_week = Number(target.value);
+          this._profileDirty = true;
+          this._render();
+        } else if (act === "crawler-interval" && this._crawlerDraft) {
+          this._crawlerDraft.cron_interval_minutes = Number(target.value);
+          this._profileDirty = true;
+          this._render();
+        } else if (act === "crawler-batch-size" && this._crawlerDraft) {
+          this._crawlerDraft.cron_batch_size = Number(target.value);
+          this._profileDirty = true;
+          this._render();
+        }
+        return;
+      }
+
       if (target.matches('input[type="range"]')) {
-        applySlider(target.value, target.dataset.action, true);
+        applySlider(target.value, target.dataset.action, true, target);
         return;
       }
 
@@ -2873,6 +3175,14 @@ class CookidooMealplannerCard extends HTMLElement {
           });
         } else if (act === "toggle-add-to-cart") {
           this._addToCartChecked = Boolean(target.checked);
+        } else if (act === "profile-main-courses-only" && this._profileDraft) {
+          this._profileDraft.main_courses_only = Boolean(target.checked);
+          this._profileDirty = true;
+          this._render();
+        } else if (act === "crawler-cron-enabled" && this._crawlerDraft) {
+          this._crawlerDraft.cron_enabled = Boolean(target.checked);
+          this._profileDirty = true;
+          this._render();
         }
       }
     });
@@ -2928,10 +3238,15 @@ class CookidooMealplannerCard extends HTMLElement {
 
   async _handleAction(action, el) {
     switch (action) {
-      case "tab":
-        this._activeTab = el.dataset.tab;
+      case "tab": {
+        const nextTab = el.dataset.tab;
+        if (this._activeTab === "profile" && nextTab !== "profile" && this._profileDirty) {
+          await this._flushDirtyProfileIfNeeded();
+        }
+        this._activeTab = nextTab;
         this._render();
         break;
+      }
       case "goto-shop":
         this._activeTab = "shop";
         this._render();
@@ -2962,6 +3277,7 @@ class CookidooMealplannerCard extends HTMLElement {
         });
         break;
       case "generate-week":
+        await this._flushDirtyProfileIfNeeded();
         await this._callWsAction(
           {
             type: "cookidoo_mealplanner/generate_week",
@@ -2970,7 +3286,7 @@ class CookidooMealplannerCard extends HTMLElement {
               : {}),
           },
           "Neue Cookidoo-Vorschläge erstellt 🎲",
-          180000
+          90000
         );
         break;
       case "sync-recipes":
@@ -2987,6 +3303,7 @@ class CookidooMealplannerCard extends HTMLElement {
         break;
       case "swap-slot":
       case "reroll-suggestions":
+        await this._flushDirtyProfileIfNeeded();
         await this._callWsAction({
           type: "cookidoo_mealplanner/swap_slot",
           day_key: el.dataset.day,
@@ -3023,6 +3340,7 @@ class CookidooMealplannerCard extends HTMLElement {
         await this._runTrainerSearch();
         break;
       case "trainer-discover": {
+        await this._flushDirtyProfileIfNeeded();
         this._trainerFilter = "unrated";
         const resp = await this._callWsAction({
           type: "cookidoo_mealplanner/discover_recipes",
@@ -3246,6 +3564,47 @@ class CookidooMealplannerCard extends HTMLElement {
         this._render();
         break;
       }
+      case "profile-toggle-category": {
+        if (!this._profileDraft) break;
+        const cat = el.dataset.category;
+        if (!cat) break;
+        const cur = new Set(this._profileDraft.preferred_categories || []);
+        if (cur.has(cat)) cur.delete(cat);
+        else cur.add(cat);
+        this._profileDraft.preferred_categories = Array.from(cur);
+        this._profileDirty = true;
+        this._render();
+        break;
+      }
+      case "run-crawl-batch":
+      case "reset-crawl-batch": {
+        await this._flushDirtyProfileIfNeeded();
+        const isReset = action === "reset-crawl-batch";
+        const batchSize = Number(
+          this._crawlerDraft?.cron_batch_size ??
+            this._state?.crawler?.config?.cron_batch_size ??
+            20
+        );
+        const resp = await this._callWsAction(
+          {
+            type: "cookidoo_mealplanner/run_catalog_crawl",
+            batch_size: batchSize,
+            reset: isReset,
+          },
+          null,
+          120000
+        );
+        if (resp) {
+          const added = Number(resp.added_count ?? 0);
+          const total = Number(resp.cache_count ?? 0);
+          this._showToast(
+            isReset
+              ? `Katalog-Cursor zurückgesetzt · ${added} neue Rezepte geladen (${total} im Cache)`
+              : `${added} neue Cookidoo-Rezepte geladen (${total} im Cache) 🗄️`
+          );
+        }
+        break;
+      }
       case "profile-portions-dec":
         if (this._profileDraft) {
           this._profileDraft.default_portions = Math.max(
@@ -3390,8 +3749,16 @@ class CookidooMealplannerCard extends HTMLElement {
         }
         break;
       case "save-profile":
-        await this._saveProfile(true);
+        await this._saveProfile(true, false);
         break;
+      case "save-and-regenerate": {
+        const resp = await this._saveProfile(false, true);
+        if (resp) {
+          this._activeTab = "week";
+          this._render();
+        }
+        break;
+      }
     }
   }
 }

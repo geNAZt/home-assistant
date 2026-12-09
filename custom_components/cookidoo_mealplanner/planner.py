@@ -7,7 +7,13 @@ import random
 import re
 from typing import Any
 
-from .const import DEFAULT_DISCOVERY_RATIO, DEFAULT_MIN_RATING, WEEKDAY_META, WEEKDAYS
+from .const import (
+    ALL_COOKIDOO_CATEGORIES,
+    DEFAULT_DISCOVERY_RATIO,
+    DEFAULT_MIN_RATING,
+    WEEKDAY_META,
+    WEEKDAYS,
+)
 from .normalizer import (
     aggregate_week_ingredients,
     parse_ingredient_entry,
@@ -15,49 +21,52 @@ from .normalizer import (
 
 SUGGESTIONS_PER_SLOT = 5
 
-# High-value perishable ingredients where sharing across 2 meals cuts food waste
-HIGH_SYNERGY_KEYWORDS: set[str] = {
-    "kokosmilch",
-    "schlagsahne",
-    "crème fraîche",
-    "schmand",
-    "saure sahne",
-    "frischkäse",
-    "ricotta",
-    "mascarpone",
-    "mozzarella",
-    "feta",
-    "hirtenkäse",
-    "petersilie",
-    "koriander",
-    "schnittlauch",
-    "basilikum",
-    "dill",
-    "minze",
-    "frühlingszwiebeln",
-    "weißkohl",
-    "spitzkohl",
-    "rotkohl",
-    "babyspinat",
-    "spinat",
-    "karotten",
-    "paprika",
-    "zucchini",
-    "lauch",
-    "champignons",
-    "ingwer",
-    "limetten",
-    "zitronen",
-    "avocados",
-    "salatgurke",
-    "rucola",
-    "tomatenmark",
-    "passierte tomaten",
-    "hähnchenbrustfilet",
-    "hackfleisch",
-    "rinderhackfleisch",
-    "lachsfilet",
+_CATEGORY_ALIAS_MAP: dict[str, str] = {
+    **ALL_COOKIDOO_CATEGORIES,
+    "pasta_reis": ALL_COOKIDOO_CATEGORIES["pasta"],
+    "herzhaft_backen": ALL_COOKIDOO_CATEGORIES["herzhaft-backen"],
 }
+
+_EXCLUDED_NON_MAIN_CATEGORY_IDS: set[str] = {
+    ALL_COOKIDOO_CATEGORIES["desserts"],
+    ALL_COOKIDOO_CATEGORIES["kuchen"],
+    ALL_COOKIDOO_CATEGORIES["brot"],
+    ALL_COOKIDOO_CATEGORIES["getraenke"],
+    ALL_COOKIDOO_CATEGORIES["grundrezepte"],
+    ALL_COOKIDOO_CATEGORIES["saucen"],
+}
+
+_EXCLUDED_NON_MAIN_TITLE_KEYWORDS: tuple[str, ...] = (
+    "kuchen",
+    "torte",
+    "muffins",
+    "brownies",
+    "kekse",
+    "plätzchen",
+    "eiscreme",
+    "sorbet",
+    "pudding",
+    "marmelade",
+    "konfitüre",
+    "likör",
+    "smoothie",
+    "cocktail",
+    "babybrei",
+    "brei ab",
+    "gewürzpaste",
+    "grundrezept",
+)
+
+
+def _weight(taste_profile: dict[str, Any], key: str, default: float) -> float:
+    """Read a configurable 0..100 scoring weight from taste_profile."""
+    raw = taste_profile.get(key)
+    if raw is None:
+        return float(default)
+    try:
+        return max(0.0, min(100.0, float(raw)))
+    except (TypeError, ValueError):
+        return float(default)
 
 
 def compute_target_week_start(reference_date: date | None = None) -> date:
@@ -133,6 +142,50 @@ def _recipe_contains_disliked(
     return False
 
 
+def _recipe_matches_preferred_categories(
+    recipe: dict[str, Any], preferred_categories: list[str]
+) -> bool:
+    """Return True if recipe matches at least one user-selected Cookidoo category."""
+    if not preferred_categories:
+        return True
+    rec_cat_ids = {str(c) for c in (recipe.get("category_ids") or []) if c}
+    rec_text = " ".join(
+        [
+            str(recipe.get("title") or ""),
+            *(str(c) for c in (recipe.get("categories") or [])),
+            *(str(c) for c in (recipe.get("collections") or [])),
+        ]
+    ).lower()
+
+    for pref in preferred_categories:
+        p = str(pref).strip()
+        if not p:
+            continue
+        p_low = p.lower()
+        mapped_id = p if p.startswith("VrkNavCategory") else _CATEGORY_ALIAS_MAP.get(p_low)
+        if mapped_id and mapped_id in rec_cat_ids:
+            return True
+        tokens = [
+            tok
+            for tok in re.split(r"[-_&\s/]+", p_low)
+            if len(tok) >= 3 and tok != "vrknavcategory"
+        ]
+        if p_low in rec_text or any(tok in rec_text for tok in tokens):
+            return True
+    return False
+
+
+def _is_excluded_non_main_course(recipe: dict[str, Any]) -> bool:
+    """Return True if recipe is clearly a dessert/cake/drink/bread/basic outside main courses."""
+    title_l = str(recipe.get("title") or "").lower()
+    if any(bad in title_l for bad in _EXCLUDED_NON_MAIN_TITLE_KEYWORDS):
+        return True
+    cat_ids = {str(c) for c in (recipe.get("category_ids") or []) if c}
+    if cat_ids and cat_ids.issubset(_EXCLUDED_NON_MAIN_CATEGORY_IDS):
+        return True
+    return False
+
+
 def extract_fresh_synergy_ingredients(
     recipe: dict[str, Any],
     taste_profile: dict[str, Any],
@@ -188,18 +241,27 @@ def filter_candidates(
 ) -> tuple[list[dict[str, Any]], set[str]]:
     """Return (allowed_recipes, cooldown_recipe_ids).
 
-    Hard-filters banned recipes, disliked ingredients, and low-rated catalog items.
+    Hard-filters banned recipes, disliked ingredients, configurable rating/count floors,
+    and user-configured category constraints.
     """
     banned_ids = {str(x) for x in (taste_profile.get("banned_recipe_ids") or [])}
     loved_ids = {str(x) for x in (taste_profile.get("loved_recipe_ids") or [])}
     disliked = list(taste_profile.get("disliked_ingredients") or [])
     raw_cooldown = taste_profile.get("cooldown_weeks")
     cooldown_weeks = int(raw_cooldown if raw_cooldown is not None else 6)
-    min_rating = float(
-        taste_profile.get("min_rating")
-        if taste_profile.get("min_rating") is not None
-        else DEFAULT_MIN_RATING
+    raw_min_rating = taste_profile.get("min_rating")
+    min_rating = float(raw_min_rating if raw_min_rating is not None else DEFAULT_MIN_RATING)
+    raw_rc = taste_profile.get("min_rating_count")
+    min_rating_count = max(0, int(raw_rc)) if raw_rc is not None else 0
+    pref_categories = [
+        str(c).strip()
+        for c in (taste_profile.get("preferred_categories") or [])
+        if str(c).strip()
+    ]
+    main_courses_only = bool(taste_profile.get("main_courses_only", True)) and not bool(
+        pref_categories
     )
+
     recent_ids = get_cooldown_recipe_ids(cooking_history, cooldown_weeks, reference_date)
 
     allowed: list[dict[str, Any]] = []
@@ -210,27 +272,62 @@ def filter_candidates(
         if _recipe_contains_disliked(recipe, disliked):
             continue
         is_fav = bool(recipe.get("is_favorite") or recipe.get("collections") or rid in loved_ids)
-        rec_rating = recipe.get("rating")
-        if not is_fav and rec_rating is not None:
+
+        if min_rating > 0 and not is_fav:
+            rec_rating = recipe.get("rating")
+            if rec_rating is not None:
+                try:
+                    if float(rec_rating) < min_rating:
+                        continue
+                except (TypeError, ValueError):
+                    pass
+
+        if min_rating_count > 0 and not is_fav:
+            raw_count = recipe.get("rating_count")
             try:
-                if float(rec_rating) < min_rating:
+                rc_val = int(raw_count or 0)
+                if rc_val > 0 and rc_val < min_rating_count:
                     continue
             except (TypeError, ValueError):
                 pass
+
+        if pref_categories and not is_fav:
+            if (recipe.get("categories") or recipe.get("category_ids")) and not _recipe_matches_preferred_categories(
+                recipe, pref_categories
+            ):
+                continue
+        elif main_courses_only and not is_fav:
+            if _is_excluded_non_main_course(recipe):
+                continue
+
         allowed.append(recipe)
     return allowed, recent_ids
 
 
+def _is_soup_recipe(recipe: dict[str, Any]) -> bool:
+    """Return True if recipe is a soup or stew by title, category, or category ID."""
+    cat_ids = {str(cid) for cid in (recipe.get("category_ids") or [])}
+    if ALL_COOKIDOO_CATEGORIES["suppen"] in cat_ids:
+        return True
+    header = " ".join(
+        [
+            str(recipe.get("title") or ""),
+            *(str(c) for c in (recipe.get("categories") or [])),
+        ]
+    ).lower()
+    return any(k in header for k in ("suppe", "eintopf", "cremesuppe"))
+
+
 def _primary_protein_or_type(recipe: dict[str, Any]) -> str:
-    """Roughly classify primary dish style/protein for week diversity."""
+    """Roughly classify primary dish style/protein for week diversity (neutral, no cuisine bias)."""
+    if _is_soup_recipe(recipe):
+        return "soup"
     text = _recipe_searchable_text(recipe)
     for tag, keywords in (
         ("poultry", ("hähnchen", "pute", "hühnchen", "geflügel")),
         ("beef_pork", ("rind", "hackfleisch", "schwein", "speck")),
         ("fish", ("lachs", "fisch", "garnele", "kabeljau", "thunfisch")),
-        ("soup", ("suppe", "eintopf", "cremesuppe")),
         ("pasta", ("spaghetti", "penne", "nudeln", "pasta", "lasagne", "gnocchi")),
-        ("curry", ("curry", "kokosmilch")),
     ):
         if any(k in text for k in keywords):
             return tag
@@ -249,25 +346,35 @@ def score_recipe_for_slot(
     out_of_stock_terms: set[str] | None = None,
     jitter: float = 0.0,
 ) -> float:
-    """Compute composite preference + synergy + rating + discovery + time-fit score."""
+    """Compute composite preference + synergy + rating + discovery + time-fit score from configurable weights."""
     rid = str(recipe.get("recipe_id") or "")
     score = 50.0
+
+    loved_w = _weight(taste_profile, "loved_boost", 60.0)
+    rating_w = _weight(taste_profile, "rating_weight", 50.0)
+    time_w = _weight(taste_profile, "time_fit_weight", 50.0)
+    tag_w = _weight(taste_profile, "tag_weight", 60.0)
+    oos_w = _weight(taste_profile, "out_of_stock_penalty_weight", 50.0)
+    synergy_w = _weight(taste_profile, "synergy_weight", 50.0)
+    diversity_w = _weight(taste_profile, "diversity_weight", 50.0)
+    raw_max_soups = taste_profile.get("max_soups_per_week")
+    max_soups = max(0, int(raw_max_soups)) if raw_max_soups is not None else 1
 
     # Loved boost
     loved_ids = {str(x) for x in (taste_profile.get("loved_recipe_ids") or [])}
     is_loved = rid in loved_ids
-    if is_loved:
-        score += 25.0
+    if is_loved and loved_w > 0:
+        score += 25.0 * (loved_w / 60.0)
 
     # Cooldown penalty (soft if needed, usually filtered first)
     if rid in recent_ids:
         score -= 80.0
 
-    # Star rating boost
+    # Star rating boost (configurable via rating_weight)
     raw_rating = recipe.get("rating")
-    if raw_rating is not None:
+    if rating_w > 0 and raw_rating is not None:
         try:
-            score += max(-8.0, (float(raw_rating) - 4.0) * 12.0)
+            score += max(-8.0, (float(raw_rating) - 4.0) * 12.0) * (rating_w / 50.0)
         except (TypeError, ValueError):
             pass
 
@@ -280,7 +387,7 @@ def score_recipe_for_slot(
     elif is_fav and discovery_ratio <= 45:
         score += (50 - discovery_ratio) * 0.32
 
-    # Time budget fit
+    # Time budget fit (configurable via time_fit_weight)
     is_weekend = day_key in ("sat", "sun")
     max_active = int(
         taste_profile.get(
@@ -289,28 +396,39 @@ def score_recipe_for_slot(
         )
     )
     active_min = int(recipe.get("active_time_min") or 0)
-    if active_min > 0:
+    if time_w > 0 and active_min > 0:
+        time_factor = time_w / 50.0
         if active_min <= max_active:
-            score += 12.0
+            score += 12.0 * time_factor
         else:
             overflow = active_min - max_active
-            score -= min(45.0, 15.0 + overflow * 0.8)
+            score -= min(45.0, 15.0 + overflow * 0.8) * time_factor
 
-    # Liked tags & AI hint keywords
+    # Liked tags, preferred categories & AI hint keywords (configurable via tag_weight)
     searchable = _recipe_searchable_text(recipe)
-    for tag in taste_profile.get("liked_tags") or []:
-        t_clean = tag.strip().lower()
-        if not t_clean:
-            continue
-        tokens = [tok.strip() for tok in re.split(r"[&/,]+", t_clean) if len(tok.strip()) >= 3]
-        if t_clean in searchable or any(tok in searchable for tok in tokens):
-            score += 10.0
+    if tag_w > 0:
+        tag_factor = tag_w / 60.0
+        for tag in taste_profile.get("liked_tags") or []:
+            t_clean = tag.strip().lower()
+            if not t_clean:
+                continue
+            tokens = [tok.strip() for tok in re.split(r"[&/,]+", t_clean) if len(tok.strip()) >= 3]
+            if t_clean in searchable or any(tok in searchable for tok in tokens):
+                score += 10.0 * tag_factor
 
-    ai_hint = str(taste_profile.get("ai_hint") or "").lower()
-    if ai_hint:
-        hint_words = [w for w in re.findall(r"[a-zäöüß]{4,}", ai_hint)]
-        matches = sum(1 for w in set(hint_words) if w in searchable)
-        score += min(20.0, matches * 5.0)
+        pref_cats = [
+            str(c).strip()
+            for c in (taste_profile.get("preferred_categories") or [])
+            if str(c).strip()
+        ]
+        if pref_cats and _recipe_matches_preferred_categories(recipe, pref_cats):
+            score += 12.0 * tag_factor
+
+        ai_hint = str(taste_profile.get("ai_hint") or "").lower()
+        if ai_hint:
+            hint_words = [w for w in re.findall(r"[a-zäöüß]{4,}", ai_hint)]
+            matches = sum(1 for w in set(hint_words) if w in searchable)
+            score += min(20.0, matches * 5.0) * tag_factor
 
     # Fresh ingredients for synergy & out-of-stock penalty
     cand_fresh = synergy_cache.get(rid)
@@ -318,38 +436,40 @@ def score_recipe_for_slot(
         cand_fresh = extract_fresh_synergy_ingredients(recipe, taste_profile, pantry_config)
         synergy_cache[rid] = cand_fresh
 
-    if out_of_stock_terms:
+    if out_of_stock_terms and oos_w > 0:
         cand_lower = {c.lower() for c in cand_fresh}
         if cand_lower & out_of_stock_terms:
-            score -= 25.0
+            score -= 25.0 * (oos_w / 50.0)
 
-    # Fresh-ingredient synergy with already selected recipes
+    # Fresh-ingredient synergy & diversity with already selected recipes
     if selected_recipes:
-        shared_items: set[str] = set()
-        for other in selected_recipes:
-            oid = str(other.get("recipe_id") or "")
-            other_fresh = synergy_cache.get(oid)
-            if other_fresh is None:
-                other_fresh = extract_fresh_synergy_ingredients(
-                    other, taste_profile, pantry_config
-                )
-                synergy_cache[oid] = other_fresh
-            shared_items |= cand_fresh & other_fresh
+        if synergy_w > 0:
+            shared_items: set[str] = set()
+            for other in selected_recipes:
+                oid = str(other.get("recipe_id") or "")
+                other_fresh = synergy_cache.get(oid)
+                if other_fresh is None:
+                    other_fresh = extract_fresh_synergy_ingredients(
+                        other, taste_profile, pantry_config
+                    )
+                    synergy_cache[oid] = other_fresh
+                shared_items |= cand_fresh & other_fresh
 
-        synergy_pts = 0.0
-        for item in shared_items:
-            synergy_pts += 15.0 if item.lower() in HIGH_SYNERGY_KEYWORDS else 9.0
-        score += min(36.0, synergy_pts)
+            synergy_factor = synergy_w / 50.0
+            synergy_pts = len(shared_items) * 9.0 * synergy_factor
+            score += min(36.0 * synergy_factor, synergy_pts)
 
         # Diversity penalty against repeating same dish archetype too often
         cand_type = _primary_protein_or_type(recipe)
         same_type_count = sum(
             1 for other in selected_recipes if _primary_protein_or_type(other) == cand_type
         )
-        if cand_type != "other" and same_type_count >= 2:
-            score -= 18.0
-        elif cand_type == "soup" and same_type_count >= 1:
-            score -= 22.0
+        if cand_type != "other" and same_type_count >= 2 and diversity_w > 0:
+            score -= 18.0 * (diversity_w / 50.0)
+        if _is_soup_recipe(recipe) and max_soups > 0:
+            soup_count = sum(1 for other in selected_recipes if _is_soup_recipe(other))
+            if soup_count >= max_soups:
+                score -= 35.0
 
     if jitter > 0:
         score += random.uniform(0.0, jitter)
@@ -372,6 +492,7 @@ def _slot_recipe_summary(recipe: dict[str, Any]) -> dict[str, Any]:
         "total_time_min": int(recipe.get("total_time_min") or 0),
         "portions": int(recipe.get("portions") or 2),
         "categories": list(recipe.get("categories") or []),
+        "category_ids": list(recipe.get("category_ids") or []),
         "collections": list(recipe.get("collections") or []),
         "ingredients": list(recipe.get("ingredients") or []),
         "nutrition": recipe.get("nutrition"),
@@ -447,7 +568,7 @@ def compute_slot_synergy_badges(
                 continue
             shared = sorted(
                 my_fresh & slot_fresh.get(odk, set()),
-                key=lambda x: (x.lower() not in HIGH_SYNERGY_KEYWORDS, x.lower()),
+                key=lambda x: x.lower(),
             )
             if len(shared) > len(best_shared):
                 best_shared = shared
@@ -537,7 +658,6 @@ def _build_slot_suggestions(
                     continue
                 if s_rid != active_rid and s_rid in other_day_used_ids:
                     continue
-                # Ensure recipe still exists in pool or is the active slot recipe
                 source_rec = recipe_pool.get(s_rid) or (active_rec if s_rid == active_rid else item)
                 kept.append(_suggestion_preview(source_rec))
                 seen.add(s_rid)

@@ -43,7 +43,7 @@ async def ws_get_state(
     connection: websocket_api.ActiveConnection,
     msg: dict[str, Any],
 ) -> None:
-    """Return full state: draft, profile, pantry, pool_stats, history."""
+    """Return full state: draft, profile, pantry, crawler, pool_stats, history."""
     try:
         coord = _resolve_coordinator(hass, msg.get("config_entry_id"))
         connection.send_result(msg["id"], coord.get_full_ui_state())
@@ -195,6 +195,71 @@ async def ws_discover_recipes(
         connection.send_result(msg["id"], res)
     except Exception as err:
         _LOGGER.exception("Error in cookidoo_mealplanner/discover_recipes: %s", err)
+        connection.send_error(msg["id"], "error", str(err))
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "cookidoo_mealplanner/update_crawler_config",
+        vol.Optional("cron_enabled"): bool,
+        vol.Optional("cron_interval_minutes"): vol.Coerce(int),
+        vol.Optional("cron_batch_size"): vol.Coerce(int),
+        vol.Optional("config_entry_id"): str,
+    }
+)
+@websocket_api.async_response
+async def ws_update_crawler_config(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Update background catalog discovery cron schedule settings."""
+    try:
+        coord = _resolve_coordinator(hass, msg.get("config_entry_id"))
+        state = await coord.async_update_crawler_config(
+            cron_enabled=msg.get("cron_enabled"),
+            cron_interval_minutes=msg.get("cron_interval_minutes"),
+            cron_batch_size=msg.get("cron_batch_size"),
+        )
+        connection.send_result(msg["id"], state)
+    except Exception as err:
+        _LOGGER.exception("Error in cookidoo_mealplanner/update_crawler_config: %s", err)
+        connection.send_error(msg["id"], "error", str(err))
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "cookidoo_mealplanner/run_catalog_crawl",
+        vol.Optional("batch_size"): vol.Coerce(int),
+        vol.Optional("reset", default=False): bool,
+        vol.Optional("config_entry_id"): str,
+    }
+)
+@websocket_api.async_response
+async def ws_run_catalog_crawl(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Run an immediate incremental catalog crawl batch."""
+    try:
+        coord = _resolve_coordinator(hass, msg.get("config_entry_id"))
+        res = await coord.async_discover_catalog_batch(
+            batch_size=msg.get("batch_size"),
+            reset=bool(msg.get("reset", False)),
+            force=True,
+        )
+        connection.send_result(
+            msg["id"],
+            {
+                "added_count": int(res.get("added_count") or 0),
+                "cache_count": int(res.get("cache_count") or 0),
+                "crawl_state": res.get("crawl_state") or {},
+                "state": res.get("state") or coord.get_full_ui_state(),
+            },
+        )
+    except Exception as err:
+        _LOGGER.exception("Error in cookidoo_mealplanner/run_catalog_crawl: %s", err)
         connection.send_error(msg["id"], "error", str(err))
 
 
@@ -366,6 +431,8 @@ async def ws_rate_recipe(
         vol.Required("type"): "cookidoo_mealplanner/update_profile",
         vol.Optional("taste_profile"): dict,
         vol.Optional("pantry_config"): dict,
+        vol.Optional("crawler_config"): dict,
+        vol.Optional("regenerate", default=False): bool,
         vol.Optional("config_entry_id"): str,
     }
 )
@@ -375,12 +442,14 @@ async def ws_update_profile(
     connection: websocket_api.ActiveConnection,
     msg: dict[str, Any],
 ) -> None:
-    """Persist taste_profile and/or pantry_config from Tab 3."""
+    """Persist taste_profile, pantry_config and/or crawler_config from Tab 3."""
     try:
         coord = _resolve_coordinator(hass, msg.get("config_entry_id"))
         state = await coord.async_update_profile(
             taste_profile=msg.get("taste_profile"),
             pantry_config=msg.get("pantry_config"),
+            crawler_config=msg.get("crawler_config"),
+            regenerate=bool(msg.get("regenerate", False)),
         )
         connection.send_result(msg["id"], state)
     except Exception as err:
@@ -497,6 +566,8 @@ def async_register_websocket_commands(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_select_week)
     websocket_api.async_register_command(hass, ws_learn_profile_from_favorites)
     websocket_api.async_register_command(hass, ws_discover_recipes)
+    websocket_api.async_register_command(hass, ws_update_crawler_config)
+    websocket_api.async_register_command(hass, ws_run_catalog_crawl)
     websocket_api.async_register_command(hass, ws_search_catalog)
     websocket_api.async_register_command(hass, ws_search_pool)
     websocket_api.async_register_command(hass, ws_toggle_lock_slot)

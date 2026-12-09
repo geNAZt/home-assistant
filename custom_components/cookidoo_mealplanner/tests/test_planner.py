@@ -47,6 +47,11 @@ class TestPlanner(unittest.TestCase):
 
     def setUp(self) -> None:
         self.profile = deepcopy(const.DEFAULT_TASTE_PROFILE)
+        self.profile["disliked_ingredients"] = ["Rosenkohl"]
+        self.profile["substitutions"] = {
+            "Spaghetti": "Glutenfreie Spaghetti",
+            "Weizenmehl": "Glutenfreies Mehl",
+        }
         self.pantry = deepcopy(const.DEFAULT_PANTRY_CONFIG)
 
         self.pool = {

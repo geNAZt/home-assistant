@@ -36,7 +36,13 @@ CATEGORY_FILTER_MAP: dict[str, tuple[str | None, str | None]] = {
     "fisch": (ALL_COOKIDOO_CATEGORIES["fisch"], None),
     "suppen": (ALL_COOKIDOO_CATEGORIES["suppen"], None),
     "herzhaft_backen": (ALL_COOKIDOO_CATEGORIES["herzhaft-backen"], None),
-    "asiatisch": (None, "Asiatisch Curry"),
+    "vorspeisen": (ALL_COOKIDOO_CATEGORIES["vorspeisen"], None),
+    "beilagen": (ALL_COOKIDOO_CATEGORIES["beilagen"], None),
+    "desserts": (ALL_COOKIDOO_CATEGORIES["desserts"], None),
+    "kuchen": (ALL_COOKIDOO_CATEGORIES["kuchen"], None),
+    "brot": (ALL_COOKIDOO_CATEGORIES["brot"], None),
+    "snacks": (ALL_COOKIDOO_CATEGORIES["snacks"], None),
+    "asiatisch": (None, "Asiatisch"),
     "mediterran": (None, "Mediterran"),
     "one-pot": (None, "One-Pot"),
 }
@@ -70,6 +76,38 @@ _EXCLUDED_CATEGORY_IDS = {
     ALL_COOKIDOO_CATEGORIES["grundrezepte"],
     ALL_COOKIDOO_CATEGORIES["saucen"],
 }
+
+
+def get_catalog_crawl_slices() -> list[dict[str, Any]]:
+    """Return deterministic category + letter slices covering the full Cookidoo catalog."""
+    slices: list[dict[str, Any]] = []
+    # 1. All Cookidoo categories (unfiltered main/side/baking/etc.)
+    for cat_key, cat_id in ALL_COOKIDOO_CATEGORIES.items():
+        slices.append(
+            {
+                "label": f"Kategorie: {cat_key}",
+                "query": "",
+                "categories": [cat_id],
+            }
+        )
+    # 2. General top-level sweep (new/latest recipes)
+    slices.append(
+        {
+            "label": "Gesamtkatalog",
+            "query": "",
+            "categories": None,
+        }
+    )
+    # 3. Alphabetical slices to reach beyond Algolia's 1000-hit window in huge categories
+    for ch in "abcdefghijklmnopqrstuvwxyzäöü":
+        slices.append(
+            {
+                "label": f"Suchbuchstabe: {ch.upper()}",
+                "query": ch,
+                "categories": None,
+            }
+        )
+    return slices
 
 
 @dataclass
@@ -334,6 +372,22 @@ def build_algolia_filter_string(
     return " AND ".join(clauses)
 
 
+def _resolve_category_ids(raw_categories: list[str] | None) -> list[str]:
+    """Resolve user-friendly category keys or VrkNavCategory IDs into Algolia category IDs."""
+    resolved: list[str] = []
+    for cat in raw_categories or []:
+        c_str = str(cat).strip()
+        if not c_str:
+            continue
+        if c_str.startswith("VrkNavCategory"):
+            resolved.append(c_str)
+        elif c_str.lower() in ALL_COOKIDOO_CATEGORIES:
+            resolved.append(ALL_COOKIDOO_CATEGORIES[c_str.lower()])
+        elif c_str.lower() in CATEGORY_FILTER_MAP and CATEGORY_FILTER_MAP[c_str.lower()][0]:
+            resolved.append(str(CATEGORY_FILTER_MAP[c_str.lower()][0]))
+    return list(dict.fromkeys(resolved))
+
+
 def build_sampling_queries(
     taste_profile: dict[str, Any],
     *,
@@ -341,9 +395,18 @@ def build_sampling_queries(
     count: int = 7,
     max_page: int = 4,
 ) -> list[dict[str, Any]]:
-    """Build diverse parallel search specs across liked themes and main-course categories."""
+    """Build diverse parallel search specs across profile preferences & categories without hardcoded bias."""
     specs: list[dict[str, Any]] = []
     used_queries: set[str] = set()
+
+    pref_cat_ids = _resolve_category_ids(taste_profile.get("preferred_categories"))
+    main_courses_only = bool(taste_profile.get("main_courses_only", True))
+    fallback_pool = (
+        list(MAIN_COURSE_CATEGORIES.values())
+        if main_courses_only
+        else list(ALL_COOKIDOO_CATEGORIES.values())
+    )
+    active_cat_ids = pref_cat_ids or fallback_pool
 
     # 1. Include LLM-expanded queries first if available
     for q in llm_queries or []:
@@ -353,7 +416,7 @@ def build_sampling_queries(
             specs.append(
                 {
                     "query": q_clean,
-                    "categories": None,
+                    "categories": pref_cat_ids or None,
                     "page": random.randint(0, max(1, max_page // 2)),
                 }
             )
@@ -375,24 +438,25 @@ def build_sampling_queries(
             specs.append(
                 {
                     "query": tq,
-                    "categories": None,
+                    "categories": pref_cat_ids or None,
                     "page": random.randint(0, max(2, max_page - 1)),
                 }
             )
 
-    # 3. Ensure varied main-course discovery queries across categories (even without tags)
-    main_cat_keys = list(MAIN_COURSE_CATEGORIES.keys())
-    random.shuffle(main_cat_keys)
-    for cat_key in main_cat_keys:
-        if len(specs) >= count:
-            break
+    # 3. Fill remaining slots evenly across configured/neutral categories
+    shuffled_cats = list(active_cat_ids)
+    random.shuffle(shuffled_cats)
+    idx = 0
+    while len(specs) < count and shuffled_cats:
+        cid = shuffled_cats[idx % len(shuffled_cats)]
         specs.append(
             {
                 "query": "",
-                "categories": [MAIN_COURSE_CATEGORIES[cat_key]],
+                "categories": [cid],
                 "page": random.randint(0, max(2, max_page)),
             }
         )
+        idx += 1
 
     return specs[:count]
 
@@ -703,12 +767,13 @@ class CookidooCatalogSearchClient:
             return None
 
     async def async_verify_access(self) -> tuple[bool, str | None]:
-        """Verify full-catalog search connectivity for ConfigFlow Step 1."""
+        """Verify full-catalog search connectivity for ConfigFlow Step 1 (neutral query)."""
         res = await self.async_search_catalog(
-            query="Curry",
-            main_courses_only=True,
-            min_rating=4.0,
+            query="",
+            main_courses_only=False,
+            min_rating=None,
             min_rating_count=0,
+            tm_version=None,
             hits_per_page=3,
         )
         if res.get("hits"):
@@ -737,7 +802,7 @@ class CookidooCatalogSearchClient:
         effective_query = query.strip()
         effective_cats = list(categories or [])
 
-        # Expand friendly category aliases like "asiatisch" -> keyword query
+        # Expand friendly category aliases -> Cookidoo category ID or keyword query
         mapped_cats: list[str] = []
         for cat in effective_cats:
             c_low = cat.strip().lower()
@@ -819,9 +884,24 @@ class CookidooCatalogSearchClient:
         max_page: int = 4,
     ) -> list[dict[str, Any]]:
         """Run parallel fan-out of targeted queries across the full Cookidoo catalog."""
-        min_rating = float(taste_profile.get("min_rating") or DEFAULT_MIN_RATING)
+        raw_min_rating = taste_profile.get("min_rating")
+        min_rating: float | None = (
+            float(raw_min_rating)
+            if raw_min_rating is not None
+            else DEFAULT_MIN_RATING
+        )
+        if min_rating is not None and min_rating <= 0:
+            min_rating = None
+
+        raw_rc = taste_profile.get("min_rating_count")
+        min_rating_count = int(raw_rc) if raw_rc is not None else 10
+
         max_active_weekend = int(taste_profile.get("max_active_minutes_weekend") or 60)
-        tm_version = str(taste_profile.get("preferred_tm_version") or "TM7")
+        tm_raw = taste_profile.get("preferred_tm_version")
+        tm_version = str(tm_raw).strip() if tm_raw else None
+
+        pref_cats = _resolve_category_ids(taste_profile.get("preferred_categories"))
+        main_courses_only = bool(taste_profile.get("main_courses_only", True)) and not bool(pref_cats)
 
         specs = build_sampling_queries(
             taste_profile, llm_queries=llm_queries, count=7, max_page=max_page
@@ -830,10 +910,10 @@ class CookidooCatalogSearchClient:
             self.async_search_catalog(
                 query=spec["query"],
                 categories=spec["categories"],
-                main_courses_only=True,
+                main_courses_only=main_courses_only,
                 max_active_time=max(max_active_weekend, 45),
                 min_rating=min_rating,
-                min_rating_count=10,
+                min_rating_count=min_rating_count,
                 tm_version=tm_version,
                 page=spec["page"],
                 hits_per_page=per_query_hits,

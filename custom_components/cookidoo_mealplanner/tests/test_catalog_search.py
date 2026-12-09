@@ -154,6 +154,27 @@ class TestCatalogSearch(unittest.IsolatedAsyncioTestCase):
                 seen_pages.append(s["page"])
         self.assertTrue(any(p > 4 for p in seen_pages))
 
+    def test_crawl_slices_and_profile_driven_sampling(self) -> None:
+        slices = catalog_search.get_catalog_crawl_slices()
+        self.assertGreater(len(slices), 30)
+        labels = [s["label"] for s in slices]
+        self.assertIn("Gesamtkatalog", labels)
+        self.assertTrue(any(s["categories"] == [const.ALL_COOKIDOO_CATEGORIES["vegetarisch"]] for s in slices))
+
+        # When preferred_categories are configured, sampling targets those categories
+        cat_profile = {
+            **const.DEFAULT_TASTE_PROFILE,
+            "preferred_categories": ["vegetarisch"],
+            "main_courses_only": False,
+        }
+        specs = catalog_search.build_sampling_queries(cat_profile, count=5, max_page=2)
+        self.assertTrue(
+            any(
+                s["categories"] == [const.ALL_COOKIDOO_CATEGORIES["vegetarisch"]]
+                for s in specs
+            )
+        )
+
     async def test_algolia_primary_and_400_relaxed_retry(self) -> None:
         post_count = 0
 
