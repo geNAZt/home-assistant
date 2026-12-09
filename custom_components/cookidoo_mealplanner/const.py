@@ -8,7 +8,7 @@ DOMAIN = "cookidoo_mealplanner"
 
 FRONTEND_URL = "/cookidoo_mealplanner"
 CARD_JS_NAME = "cookidoo-mealplanner-card.js"
-CARD_VERSION = "1.2.1"
+CARD_VERSION = "1.2.2"
 
 # Storage
 STORAGE_VERSION = 1

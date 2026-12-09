@@ -17,10 +17,10 @@ _LOGGER = logging.getLogger(__name__)
 
 # Characters unique to Polish, Czech/Slovak, Turkish, etc. that never appear in German recipes
 _DEFINITE_NON_GERMAN_CHARS_RE = re.compile(r"[ąćęłńśźżĄĆĘŁŃŚŹŻşŞğĞıİřŘěĚčČžŽ]")
-# Characters occasionally seen in Spanish/Italian/Polish loanwords
-_SECONDARY_NON_GERMAN_CHARS_RE = re.compile(r"[óÓñÑáÁíÍúÚìÌòÒ]")
+# Characters occasionally seen in Spanish/Italian/Polish/French/Portuguese words (never in German Crème fraîche/Chili)
+_SECONDARY_NON_GERMAN_CHARS_RE = re.compile(r"[óÓñÑáÁíÍúÚìÌòÒàÀâÂôÔûÛçÇãÃõÕ]")
 
-# Foreign culinary stopwords / units across Polish, Spanish, English, Italian, French
+# Foreign culinary stopwords / units across Polish, Spanish, English, Italian, French, Portuguese
 _FOREIGN_CULINARY_RE = re.compile(
     r"(?<![a-zäöüß])("
     # Polish
@@ -29,17 +29,20 @@ _FOREIGN_CULINARY_RE = re.compile(
     r"rukoli|łyżki|łyżeczki|lyzki|lyzeczki|szczypta|szczypty|ząbek|ząbki|pęczek|peczek|"
     r"plastrów|szklanki|ziaren|pieprzu|szczypiorku|mielonego|świeżego|pszennej|żółtego|"
     r"parmeńskiej|otrębów|płatków|siemienia|lnianego|proszku|pieczenia|owsianych|"
-    # Spanish
+    # Spanish / Portuguese
     r"masa|básica|basica|cebolla|azúcar|azucar|harina|huevo|huevos|aceite|levadura|"
     r"pimiento|ajo|leche|agua|mantequilla|queso|tomate|pollo|cucharadita|cucharada|"
-    r"pellizco|diente|dientes|pizca|fuerza|fresca|perejil|de|"
+    r"pellizco|diente|dientes|pizca|fuerza|fresca|perejil|de|garbanzos|salsa|"
+    r"cacahuate|massa|com|italiana|"
     # English
-    r"with|chicken|garlic|onion|onions|flour|butter|sugar|olive oil|water|"
-    r"salt|pepper|tbsp|tsp|cloves|chopped|sliced|diced|breast|"
+    r"with|and|chicken|garlic|onion|onions|flour|butter|sugar|olive oil|water|"
+    r"salt|pepper|tbsp|tsp|cloves|chopped|sliced|diced|breast|mediterranean|creamy|"
+    r"coconut|salad|salmon|shrimp|soup|parcels|"
     # Italian / French
     r"dolce|carote|mandorle|olio|aglio|cipolla|farina|zucchero|uova|latte|burro|"
     r"prezzemolo|lievito|acqua|sale|formaggio|pomodori|limone|cucchiaio|cucchiaino|"
-    r"beurre|sucre|oignon|huile|farine|oeuf|oeufs|cuillère|pincée|di"
+    r"beurre|sucre|oignon|huile|farine|oeuf|oeufs|cuillère|pincée|di|crevettes|"
+    r"pâtes|tomates|cerises|moules|riz|au|aux|et|coco"
     r")(?![a-zäöüß])",
     flags=re.IGNORECASE,
 )

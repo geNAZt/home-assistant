@@ -1,7 +1,7 @@
 /**
  * Cookidoo Mealplanner - HelloFresh-style Weekly Meal Planner Card
  * Zero-build Vanilla ES Module Web Component for Home Assistant
- * Version: 1.2.1
+ * Version: 1.2.2
  */
 
 const WEEKDAY_PILLS = [
@@ -102,7 +102,7 @@ class CookidooMealplannerCard extends HTMLElement {
 
     const statusEntity = hass?.states?.["sensor.cookidoo_mealplanner_status"];
     const statusStamp = statusEntity
-      ? `${statusEntity.state}|${statusEntity.last_updated}|${statusEntity.attributes?.to_buy_count}|${statusEntity.attributes?.recipe_pool_size}`
+      ? `${statusEntity.state}|${statusEntity.last_updated}|${statusEntity.attributes?.to_buy_count}|${statusEntity.attributes?.recipe_pool_size}|${statusEntity.attributes?.translated_count}`
       : null;
 
     if (firstSet) {
@@ -197,12 +197,20 @@ class CookidooMealplannerCard extends HTMLElement {
     this._render();
   }
 
-  async _callWsAction(wsPayload, successMsg = null) {
+  async _callWsAction(wsPayload, successMsg = null, timeoutMs = 60000) {
     if (!this._hass) return null;
     this._busy = true;
     this._render();
+    let timerId = null;
     try {
-      const resp = await this._hass.callWS(wsPayload);
+      const wsPromise = this._hass.callWS(wsPayload);
+      const timeoutPromise = new Promise((_, reject) => {
+        timerId = setTimeout(
+          () => reject(new Error("Zeitüberschreitung bei Server-Antwort (bitte erneut prüfen)")),
+          timeoutMs
+        );
+      });
+      const resp = await Promise.race([wsPromise, timeoutPromise]);
       if (resp && resp.draft !== undefined) {
         this._applyState(resp);
       } else if (resp && resp.state) {
@@ -216,6 +224,7 @@ class CookidooMealplannerCard extends HTMLElement {
       this._showToast(`Aktion fehlgeschlagen: ${err?.message || err}`, true);
       return null;
     } finally {
+      if (timerId) clearTimeout(timerId);
       this._busy = false;
       this._render();
     }
@@ -2222,7 +2231,7 @@ class CookidooMealplannerCard extends HTMLElement {
         </div>
         <div class="header-actions">
           <button class="btn" data-action="trainer-discover" ${this._busy ? "disabled" : ""} title="Frische, noch unbewertete Rezepte aus Cookidoo zum Bewerten laden">
-            🎲 Neue laden
+            ${this._busy ? "⏳ Lädt…" : "🎲 Neue laden"}
           </button>
           <button class="btn btn-primary" data-action="learn-favorites" ${this._busy ? "disabled" : ""}>
             🧠 KI-Profil jetzt lernen (${lovedCount})
@@ -2960,7 +2969,8 @@ class CookidooMealplannerCard extends HTMLElement {
               ? { target_week_start: this._state.selected_week_start }
               : {}),
           },
-          "Neue Cookidoo-Vorschläge erstellt 🎲"
+          "Neue Cookidoo-Vorschläge erstellt 🎲",
+          180000
         );
         break;
       case "sync-recipes":
@@ -3019,6 +3029,7 @@ class CookidooMealplannerCard extends HTMLElement {
           query: (this._trainerQuery || "").trim(),
           count: 16,
         });
+        if (!resp) break;
         const cnt = resp?.discovered_count ?? 0;
         this._showToast(
           cnt > 0

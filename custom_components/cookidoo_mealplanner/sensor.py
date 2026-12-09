@@ -66,6 +66,7 @@ class CookidooMealplannerStatusSensor(
             "planned_count": summary["planned_count"],
             "to_buy_count": summary["to_buy_count"],
             "recipe_pool_size": summary["recipe_pool_size"],
+            "translated_count": summary["translated_count"],
             "target_flaschenpost_list": summary["target_flaschenpost_list"],
             "last_synced": summary["last_synced"],
             "committed_at": summary["committed_at"],

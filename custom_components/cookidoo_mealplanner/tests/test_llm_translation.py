@@ -291,6 +291,20 @@ class TestLlmTranslation(unittest.TestCase):
                 {"recipe_id": "r_de", "title": "Chili con Carne", "ingredients": []}
             )
         )
+        for rid, title in (
+            ("r72560", "Warm Mediterranean couscous salad"),
+            ("r256779", "Crevettes au curry et coco"),
+            ("r787451", "Pâtes au pesto à l'italienne et tomates cerises confites (végétarien)"),
+            ("r151087", "Riz méditerranéen aux moules et au chorizo"),
+            ("r752656", "Bowl de garbanzos con salsa de cacahuate (vegano)"),
+            ("r490447", "Creamy coconut chicken curry (TM6)"),
+            ("r783956", "Massa à italiana com pesto e tomate-cereja confitado (vegetariana)"),
+            ("r695035", "Mediterranean Shrimp and Orzo Soup"),
+        ):
+            self.assertTrue(
+                llm_helper.recipe_needs_translation({"recipe_id": rid, "title": title, "ingredients": []}),
+                msg=f"Expected foreign detection for {rid}: {title}",
+            )
 
         # <think> reasoning tags containing braces must not break JSON extraction
         parsed = llm_helper._extract_json_object(

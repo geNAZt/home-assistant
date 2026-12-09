@@ -106,6 +106,7 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._stock_task: asyncio.Task[None] | None = None
         self._replenish_task: asyncio.Task[None] | None = None
         self._translate_task: asyncio.Task[None] | None = None
+        self._pending_translate_ids: set[str] = set()
         self._sync_lock = asyncio.Lock()
         self._generate_lock = asyncio.Lock()
         self._recent_search_hits: dict[str, dict[str, Any]] = {}
@@ -210,6 +211,9 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "planned_count": planned_count,
             "to_buy_count": len(draft.get("to_buy") or []),
             "recipe_pool_size": len(self.store.recipe_pool),
+            "translated_count": sum(
+                1 for r in self.store.recipe_detail_cache.values() if r.get("translated_to") == "de"
+            ),
             "target_flaschenpost_list": self.target_list_name,
             "last_synced": self.store.last_synced,
             "committed_at": draft.get("committed_at"),
@@ -367,17 +371,30 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 }
             )
 
-        if selected_draft and self.llm.is_configured:
-            needs_bg_translate = any(
-                (slot.get("recipe") and recipe_needs_translation(slot["recipe"]))
-                or any(
-                    recipe_needs_translation(sug)
-                    for sug in (slot.get("suggestions") or [])
+        if self.llm.is_configured:
+            needs_draft_translate = bool(
+                selected_draft
+                and any(
+                    (slot.get("recipe") and recipe_needs_translation(slot["recipe"]))
+                    or any(
+                        recipe_needs_translation(sug)
+                        for sug in (slot.get("suggestions") or [])
+                    )
+                    for slot in (selected_draft.get("slots") or [])
                 )
-                for slot in (selected_draft.get("slots") or [])
             )
-            if needs_bg_translate:
-                self._schedule_draft_translation(selected_ws)
+            unrated_need_tr = [
+                str(r["recipe_id"])
+                for r in unrated_recipes[:24]
+                if recipe_needs_translation(
+                    self.store.recipe_detail_cache.get(str(r["recipe_id"]), r)
+                )
+            ]
+            if needs_draft_translate or unrated_need_tr:
+                self._schedule_background_translation(
+                    week_start=selected_ws,
+                    recipe_ids=unrated_need_tr,
+                )
 
         return {
             "status": self.get_status(),
@@ -564,8 +581,20 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     def _schedule_draft_translation(self, week_start: str | None = None) -> None:
         """Schedule non-blocking background translation for untranslated draft slots."""
+        self._schedule_background_translation(week_start=week_start)
+
+    def _schedule_background_translation(
+        self,
+        *,
+        week_start: str | None = None,
+        recipe_ids: list[str] | None = None,
+    ) -> None:
+        """Schedule non-blocking background translation for draft slots & cached recipes."""
         if not self.llm.is_configured:
             return
+        for rid in recipe_ids or []:
+            if rid:
+                self._pending_translate_ids.add(str(rid))
         if self._translate_task and not self._translate_task.done():
             return
         target_ws = week_start or self.store.selected_week_start
@@ -575,17 +604,32 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
 
     async def _async_translate_draft_in_background(self, week_start: str) -> None:
-        """Translate any untranslated recipes in target week draft and notify card."""
+        """Translate untranslated recipes in target draft & pending cache IDs and notify card."""
         try:
             draft = self.store.get_week_draft(week_start)
-            if not draft:
-                return
-            changed = await self._async_translate_draft_slots_if_needed(draft)
-            if changed:
-                self._schedule_stock_check()
-                self.async_set_updated_data(self.build_status_summary())
+            if draft:
+                changed = await self._async_translate_draft_slots_if_needed(draft)
+                if changed:
+                    self._schedule_stock_check()
+                    self.async_set_updated_data(self.build_status_summary())
+
+            while self._pending_translate_ids:
+                batch_ids: list[str] = []
+                while self._pending_translate_ids and len(batch_ids) < 4:
+                    batch_ids.append(self._pending_translate_ids.pop())
+                batch_recipes = [
+                    self.store.recipe_detail_cache[rid]
+                    for rid in batch_ids
+                    if rid in self.store.recipe_detail_cache
+                    and recipe_needs_translation(self.store.recipe_detail_cache[rid])
+                ]
+                if not batch_recipes:
+                    continue
+                tr_map = await self._async_translate_recipes_if_needed(batch_recipes)
+                if tr_map:
+                    self.async_set_updated_data(self.build_status_summary())
         except Exception as err:
-            _LOGGER.warning("Background draft translation failed: %s", err)
+            _LOGGER.warning("Background translation failed: %s", err)
 
     async def _async_update_data(self) -> dict[str, Any]:
         """Periodic daily refresh of Cookidoo favorites & initial draft bootstrap."""
@@ -1088,6 +1132,7 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         exclude_ids: set[str] | None = None,
         max_page: int = 10,
         query: str = "",
+        translate: bool = True,
     ) -> dict[str, dict[str, Any]]:
         """Fetch genuinely new uncached recipes from Cookidoo catalog, hydrate & translate."""
         await self.cookidoo_client.async_ensure_logged_in()
@@ -1135,7 +1180,7 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # Put recipes not yet in recipe_detail_cache first so every fetch brings new dishes
         uncached = [h for h in deduped if str(h.get("recipe_id") or "") not in self.store.recipe_detail_cache]
         already_cached = [h for h in deduped if str(h.get("recipe_id") or "") in self.store.recipe_detail_cache]
-        target_hits = (uncached + already_cached)[:count]
+        target_hits = uncached[:count] if uncached else already_cached[:count]
         if not target_hits:
             return {}
 
@@ -1150,7 +1195,7 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         await self.store.async_save_detail_cache()
 
         out: dict[str, dict[str, Any]] = {rec["recipe_id"]: rec for rec in hydrated}
-        if self.llm.is_configured and out:
+        if translate and self.llm.is_configured and out:
             translated_map = await self._async_translate_recipes_if_needed(list(out.values()))
             for rid, tr in translated_map.items():
                 if rid in out:
@@ -1173,6 +1218,7 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             exclude_ids=exclude,
             max_page=10,
             query=query,
+            translate=False,
         )
         # If very narrow search query had all hits cached already, relax cached exclusion
         if not fresh and query.strip():
@@ -1181,7 +1227,11 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 exclude_ids=loved_ids | banned_ids,
                 max_page=6,
                 query=query,
+                translate=False,
             )
+
+        if self.llm.is_configured and fresh:
+            self._schedule_background_translation(recipe_ids=list(fresh.keys()))
 
         self.async_set_updated_data(self.build_status_summary())
         return {
@@ -1381,6 +1431,7 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                         count=10,
                         exclude_ids=week_used_ids | cur_sug_ids | other_week_ids,
                         max_page=10,
+                        translate=False,
                     )
                     if fresh_pool:
                         boost_ids = set(fresh_pool.keys())
@@ -1404,7 +1455,29 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             boost_recipe_ids=boost_ids,
         )
         if self.llm.is_configured:
-            await self._async_translate_draft_slots_if_needed(draft)
+            target_slot = next(
+                (s for s in (draft.get("slots") or []) if s.get("day_key") == day_key),
+                None,
+            )
+            active_rec = (target_slot or {}).get("recipe")
+            if active_rec and recipe_needs_translation(active_rec):
+                rid = str(active_rec.get("recipe_id") or "")
+                tr_map = await self._async_translate_recipes_if_needed(
+                    [self.store.recipe_pool.get(rid, active_rec)]
+                )
+                if rid in tr_map and target_slot is not None:
+                    target_slot["recipe"] = _slot_recipe_summary(tr_map[rid])
+                    refresh_draft_metadata(
+                        draft,
+                        self.store.recipe_pool,
+                        self.store.taste_profile,
+                        self.store.pantry_config,
+                        self.store.cooking_history,
+                        ingredient_cache=self.store.ingredient_cache,
+                        out_of_stock_terms=self._out_of_stock_terms(),
+                        extra_cooldown_ids=other_week_ids,
+                    )
+            self._schedule_background_translation(week_start=ws)
         await self.store.async_save_data()
         self._schedule_stock_check()
 

@@ -11,5 +11,5 @@
   "issue_tracker": "https://github.com/geNAZt/ha-cookidoo-mealplanner/issues",
   "loggers": ["cookidoo_api", "custom_components.cookidoo_mealplanner"],
   "requirements": ["cookidoo-api>=0.18.4"],
-  "version": "1.2.1"
+  "version": "1.2.2"
 }

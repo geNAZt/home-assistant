@@ -27,6 +27,8 @@ def _ensure_ha_storage_stubs() -> None:
         aiohttp_mod.ClientError = type("ClientError", (Exception,), {})  # type: ignore[attr-defined]
     if not hasattr(aiohttp_mod, "ClientSession"):
         aiohttp_mod.ClientSession = type("ClientSession", (), {})  # type: ignore[attr-defined]
+    if not hasattr(aiohttp_mod, "CookieJar"):
+        aiohttp_mod.CookieJar = type("CookieJar", (), {})  # type: ignore[attr-defined]
 
     if "homeassistant" not in sys.modules:
         sys.modules["homeassistant"] = types.ModuleType("homeassistant")
@@ -386,12 +388,35 @@ class TestFeaturesV12(unittest.TestCase):
             )
             coord.catalog_search.async_sample_weekly_candidates = fake_sample_weekly_candidates  # type: ignore[method-assign]
 
-            # 1. Trainer discovery excludes already-cached recipes and pulls only genuinely new ones
+            # 1. Trainer discovery excludes already-cached recipes, pulls only genuinely new ones,
+            # and NEVER blocks waiting on LLM translation (schedules it in background instead)
+            llm_configured = llm_helper.LocalLlmHelper(
+                hass, base_url="http://localhost:11434/v1", api_key="", model="qwen3"
+            )
+            translate_inline_calls = 0
+
+            async def fake_translate_batch(recipes, concurrency=1):
+                nonlocal translate_inline_calls
+                translate_inline_calls += 1
+                out = []
+                for rec in recipes:
+                    tr = dict(rec)
+                    tr["translated_to"] = "de"
+                    out.append(tr)
+                return out
+
+            llm_configured.async_translate_recipes_batch = fake_translate_batch  # type: ignore[method-assign]
+            coord.llm = llm_configured
+
             disc_res = await coord.async_discover_recipes(count=6)
             self.assertEqual(disc_res["discovered_count"], 6)
             self.assertEqual(sample_calls[0]["max_page"], 10)
+            # No inline blocking translation during async_discover_recipes
+            self.assertEqual(translate_inline_calls, 0)
             unrated_ids = {r["recipe_id"] for r in disc_res["state"]["pool_stats"]["unrated_recipes"]}
             self.assertTrue(any(rid.startswith("r_disc_") for rid in unrated_ids))
+            self.assertIn("translated_count", coord.build_status_summary())
+            coord.llm = llm
 
             # 2. Rerolling Monday ("Andere 5") fetches fresh Cookidoo hits & swaps to a new recipe
             old_mon_sugs = {s["recipe_id"] for s in st.current_week_draft["slots"][0]["suggestions"]}
