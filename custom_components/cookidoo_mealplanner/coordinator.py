@@ -67,6 +67,7 @@ from .cookidoo_client import (
 )
 from .crawler import CatalogCrawlerMixin
 from .flaschenpost_catalog import FlaschenpostCatalogIndex
+from .llm_audit import LlmAuditLog
 from .llm_helper import LocalLlmHelper, recipe_needs_translation
 from .normalizer import (
     _normalize_sub_unit,
@@ -82,7 +83,6 @@ from .normalizer import (
 from .planner import (
     _recipe_contains_disliked,
     _recipe_matches_preferred_categories,
-    _slot_recipe_summary,
     compute_target_week_start,
     filter_candidates,
     format_week_label,
@@ -133,6 +133,7 @@ class CookidooMealplannerCoordinator(
         store: CookidooMealplannerStore,
         cookidoo_client: CookidooMealplannerClient,
         llm: LocalLlmHelper,
+        llm_audit: LlmAuditLog | None = None,
     ) -> None:
         """Initialize the coordinator."""
         super().__init__(
@@ -148,6 +149,7 @@ class CookidooMealplannerCoordinator(
             cookidoo_client.cookidoo, cookidoo_client.session
         )
         self.llm = llm
+        self.llm_audit = llm_audit or LlmAuditLog(None, entry.entry_id)
         self.is_generating = False
         self.is_syncing = False
         self.is_crawling = False
@@ -161,8 +163,23 @@ class CookidooMealplannerCoordinator(
         self._auto_plan_task: asyncio.Task[None] | None = None
         self._auto_plan_pending: set[str] = set()
         self._cron_unsub: Callable[[], None] | None = None
+        self._translate_cron_unsub: Callable[[], None] | None = None
         self._pending_translate_ids: set[str] = set()
-        self._attempted_translate_ids: set[str] = set()
+        # recipe_id -> monotonic timestamp of last failed translation (retry after cooldown)
+        self._translate_failed_at: dict[str, float] = {}
+        self._translate_scan_cursor = 0
+        self._translation_status: dict[str, Any] = {
+            "is_running": False,
+            "runs": 0,
+            "total_translated": 0,
+            "last_started_at": None,
+            "last_finished_at": None,
+            "last_candidates": 0,
+            "last_translated": 0,
+            "last_failed": 0,
+            "last_stopped_reason": None,
+            "last_error": None,
+        }
         self._sync_lock = asyncio.Lock()
         self._generate_lock = asyncio.Lock()
         self._crawl_lock = asyncio.Lock()
@@ -195,11 +212,18 @@ class CookidooMealplannerCoordinator(
             on_token_update=_on_token_update,
         )
         client = CookidooMealplannerClient(raw_cookidoo, session)
-        llm = cls._build_llm(hass, entry)
-        return cls(hass, entry, store, client, llm)
+        llm_audit = LlmAuditLog(hass, entry.entry_id)
+        await llm_audit.async_load()
+        llm = cls._build_llm(hass, entry, audit_log=llm_audit)
+        return cls(hass, entry, store, client, llm, llm_audit)
 
     @staticmethod
-    def _build_llm(hass: HomeAssistant, entry: ConfigEntry) -> LocalLlmHelper:
+    def _build_llm(
+        hass: HomeAssistant,
+        entry: ConfigEntry,
+        *,
+        audit_log: LlmAuditLog | None = None,
+    ) -> LocalLlmHelper:
         """Construct LocalLlmHelper from options or data."""
         cfg = {**entry.data, **entry.options}
         return LocalLlmHelper(
@@ -207,12 +231,26 @@ class CookidooMealplannerCoordinator(
             base_url=str(cfg.get(CONF_LLM_BASE_URL) or ""),
             api_key=str(cfg.get(CONF_LLM_API_KEY) or ""),
             model=str(cfg.get(CONF_LLM_MODEL) or ""),
+            audit_log=audit_log,
         )
 
     def refresh_settings_from_entry(self) -> None:
         """Refresh LLM client when options change."""
-        self.llm = self._build_llm(self.hass, self.config_entry)
+        self.llm = self._build_llm(self.hass, self.config_entry, audit_log=self.llm_audit)
         self.async_set_updated_data(self.build_status_summary())
+
+    def get_llm_log(self, limit: int | None = None) -> dict[str, Any]:
+        """Return the last LLM conversations (newest first) for the Audit tab."""
+        return {
+            "entries": self.llm_audit.entries(limit),
+            "max_entries": self.llm_audit.max_entries,
+            "llm_enabled": self.llm.is_configured,
+            "translation": self.translation_status(),
+        }
+
+    async def async_clear_llm_log(self) -> None:
+        """Clear the persisted LLM audit log."""
+        await self.llm_audit.async_clear()
 
     def _create_background_task(self, coro: Any, *, name: str) -> asyncio.Task[Any]:
         """Create a background task that never blocks HA bootstrap and cleans up on unload."""
@@ -225,13 +263,15 @@ class CookidooMealplannerCoordinator(
         return self.hass.async_create_task(coro, name=name)
 
     async def async_shutdown(self) -> None:
-        """Cancel background cron timer and any in-flight background tasks on unload."""
-        if self._cron_unsub is not None:
-            try:
-                self._cron_unsub()
-            except Exception:
-                pass
-            self._cron_unsub = None
+        """Cancel background cron timers and any in-flight background tasks on unload."""
+        for attr in ("_cron_unsub", "_translate_cron_unsub"):
+            unsub = getattr(self, attr)
+            if unsub is not None:
+                try:
+                    unsub()
+                except Exception:
+                    pass
+                setattr(self, attr, None)
         for task in (
             self._cron_task,
             self._stock_task,
@@ -688,37 +728,9 @@ class CookidooMealplannerCoordinator(
                 }
             )
 
-        if self.llm.is_configured:
-            attempted = self._attempted_translate_ids
-            needs_draft_translate = bool(
-                selected_draft
-                and any(
-                    (
-                        slot.get("recipe")
-                        and str(slot["recipe"].get("recipe_id") or "") not in attempted
-                        and recipe_needs_translation(slot["recipe"])
-                    )
-                    or any(
-                        str(sug.get("recipe_id") or "") not in attempted
-                        and recipe_needs_translation(sug)
-                        for sug in (slot.get("suggestions") or [])
-                    )
-                    for slot in (selected_draft.get("slots") or [])
-                )
-            )
-            unrated_need_tr = [
-                str(r["recipe_id"])
-                for r in unrated_recipes[:24]
-                if str(r["recipe_id"]) not in attempted
-                and recipe_needs_translation(
-                    self.store.recipe_detail_cache.get(str(r["recipe_id"]), r)
-                )
-            ]
-            if needs_draft_translate or unrated_need_tr:
-                self._schedule_background_translation(
-                    week_start=selected_ws,
-                    recipe_ids=unrated_need_tr,
-                )
+        # NOTE: no translation is triggered from here anymore. Reading the UI state
+        # must stay cheap; the periodic translation cron (start_translation_cron)
+        # translates drafts, favorites and the catalog cache in the background.
 
         return {
             "status": self.get_status(),
@@ -797,20 +809,7 @@ class CookidooMealplannerCoordinator(
 
         if self.store.current_week_draft is not None and self.llm.is_configured:
             draft = self.store.current_week_draft
-            attempted = self._attempted_translate_ids
-            has_untranslated = any(
-                (
-                    slot.get("recipe")
-                    and str(slot["recipe"].get("recipe_id") or "") not in attempted
-                    and recipe_needs_translation(slot["recipe"])
-                )
-                or any(
-                    str(sug.get("recipe_id") or "") not in attempted
-                    and recipe_needs_translation(sug)
-                    for sug in (slot.get("suggestions") or [])
-                )
-                for slot in (draft.get("slots") or [])
-            )
+            has_untranslated = bool(self._draft_recipes_needing_translation(draft))
             if has_untranslated or self._pending_translate_ids:
                 ws = str(draft.get("week_start") or self.store.selected_week_start)
                 self._schedule_background_translation(week_start=ws)
@@ -973,7 +972,6 @@ class CookidooMealplannerCoordinator(
         *,
         force: bool = False,
         notify: bool = True,
-        wait_for_translation: bool = False,
     ) -> dict[str, Any]:
         """Sync managed collections, custom collections, and created recipes (Favorites Boost)."""
         pending_bg_translate_ids: list[str] = []
@@ -1011,24 +1009,8 @@ class CookidooMealplannerCoordinator(
                             )
                             synced_favs[rid] = merged
 
-                if wait_for_translation and self.llm.is_configured and synced_favs:
-                    translated_map = await self._async_translate_recipes_if_needed(
-                        list(synced_favs.values()), check_cache=not force
-                    )
-                    for rid, tr in translated_map.items():
-                        if rid in synced_favs:
-                            merged = dict(tr)
-                            merged["is_favorite"] = True
-                            merged["collections"] = list(
-                                dict.fromkeys(
-                                    [
-                                        *(synced_favs[rid].get("collections") or []),
-                                        *(tr.get("collections") or []),
-                                    ]
-                                )
-                            )
-                            synced_favs[rid] = merged
-
+                # Translation never blocks the sync: untranslated favorites are
+                # queued for the background translation task below.
                 self.store.favorites_pool = synced_favs
                 for rec in synced_favs.values():
                     if rec.get("ingredients"):
@@ -1046,29 +1028,25 @@ class CookidooMealplannerCoordinator(
                                 rec
                                 for rec in self.store.recipe_detail_cache.values()
                                 if recipe_needs_translation(rec)
-                                and str(rec.get("recipe_id") or "")
-                                not in self._attempted_translate_ids
+                                and not self._translation_recently_failed(
+                                    str(rec.get("recipe_id") or "")
+                                )
                             ),
                             25,
                         )
                     )
-                    if wait_for_translation and stale_cached:
-                        await self._async_translate_recipes_if_needed(
-                            stale_cached, check_cache=False
+                    pending_bg_translate_ids = list(
+                        dict.fromkeys(
+                            [
+                                *untranslated_fav_ids,
+                                *(
+                                    str(rec.get("recipe_id") or "")
+                                    for rec in stale_cached
+                                    if rec.get("recipe_id")
+                                ),
+                            ]
                         )
-                    else:
-                        pending_bg_translate_ids = list(
-                            dict.fromkeys(
-                                [
-                                    *untranslated_fav_ids,
-                                    *(
-                                        str(rec.get("recipe_id") or "")
-                                        for rec in stale_cached
-                                        if rec.get("recipe_id")
-                                    ),
-                                ]
-                            )
-                        )
+                    )
 
                 self.store.last_synced = dt_util.utcnow().isoformat()
                 if self.store.current_week_draft:
@@ -1286,8 +1264,6 @@ class CookidooMealplannerCoordinator(
                 )
                 self.store.put_cached_detail(cached)
                 await self.store.async_save_detail_cache()
-            if cached and self.llm.is_configured and recipe_needs_translation(cached):
-                await self._async_translate_recipes_if_needed([cached])
 
         ws = str(draft.get("week_start") or self.store.selected_week_start)
         other_week_ids = self._other_planned_recipe_ids(ws)
@@ -1346,20 +1322,8 @@ class CookidooMealplannerCoordinator(
             virtual_pantry=self.store.virtual_pantry,
         )
         if self.llm.is_configured:
-            target_slot = next(
-                (s for s in (draft.get("slots") or []) if s.get("day_key") == day_key),
-                None,
-            )
-            active_rec = (target_slot or {}).get("recipe")
-            if active_rec and recipe_needs_translation(active_rec):
-                rid = str(active_rec.get("recipe_id") or "")
-                tr_map = await self._async_translate_recipes_if_needed(
-                    [pool.get(rid, active_rec)]
-                )
-                if rid in tr_map and target_slot is not None:
-                    target_slot["recipe"] = _slot_recipe_summary(tr_map[rid])
-                    pool[rid] = tr_map[rid]
-                    self._refresh_draft(draft, recipe_pool=pool)
+            # Never wait for the LLM here: the swapped-in recipe (and its new
+            # suggestions) are translated in the background and pushed to the card.
             self._schedule_background_translation(week_start=ws)
         await self.store.async_save_data()
         self._schedule_stock_check()
@@ -1667,9 +1631,9 @@ class CookidooMealplannerCoordinator(
                         is_favorite=recipe_id in self.store.favorites_pool,
                     )
                     self.store.put_cached_detail(fetched)
-                    if self.llm.is_configured and recipe_needs_translation(fetched):
-                        await self._async_translate_recipes_if_needed([fetched])
                     await self.store.async_save_detail_cache()
+                    if self.llm.is_configured and recipe_needs_translation(fetched):
+                        self._schedule_background_translation(recipe_ids=[recipe_id])
                 except Exception as err:
                     _LOGGER.debug("Optional hydration on rate skipped for %s: %s", recipe_id, err)
                     self.store.put_cached_detail(dict(hint))

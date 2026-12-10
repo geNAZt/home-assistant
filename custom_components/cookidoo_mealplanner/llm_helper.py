@@ -7,11 +7,15 @@ from collections import Counter
 import json
 import logging
 import re
-from typing import Any
+import time
+from typing import TYPE_CHECKING, Any
 
 from aiohttp import ClientError
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+
+if TYPE_CHECKING:
+    from .llm_audit import LlmAuditLog
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -191,12 +195,14 @@ class LocalLlmHelper:
         base_url: str = "",
         api_key: str = "",
         model: str = "",
+        audit_log: LlmAuditLog | None = None,
     ) -> None:
         """Initialize optional LLM client."""
         self._hass = hass
         self._base_url = base_url.strip()
         self._api_key = api_key.strip()
         self._model = model.strip() or "llama3"
+        self._audit_log = audit_log
 
     @property
     def is_configured(self) -> bool:
@@ -209,12 +215,41 @@ class LocalLlmHelper:
         user_payload: dict[str, Any],
         *,
         timeout_seconds: float = 25.0,
+        purpose: str = "unknown",
     ) -> dict[str, Any] | None:
         """Send a JSON-mode chat completion request and return parsed JSON dict."""
         if not self.is_configured:
             return None
 
         endpoint = _normalize_completions_url(self._base_url)
+        request_text = json.dumps(user_payload, ensure_ascii=False)
+        started = time.monotonic()
+
+        def _audit(
+            status: str,
+            *,
+            response: str = "",
+            error: str | None = None,
+            http_status: int | None = None,
+        ) -> None:
+            if self._audit_log is None:
+                return
+            try:
+                self._audit_log.record(
+                    purpose=purpose,
+                    model=self._model,
+                    endpoint=endpoint,
+                    duration_ms=int((time.monotonic() - started) * 1000),
+                    status=status,
+                    http_status=http_status,
+                    error=error,
+                    system_prompt=system_prompt,
+                    request=request_text,
+                    response=response,
+                )
+            except Exception:  # noqa: BLE001 - auditing must never break LLM calls
+                _LOGGER.debug("Could not record LLM audit entry", exc_info=True)
+
         headers: dict[str, str] = {"Content-Type": "application/json"}
         if self._api_key:
             headers["Authorization"] = f"Bearer {self._api_key}"
@@ -225,10 +260,7 @@ class LocalLlmHelper:
             "response_format": {"type": "json_object"},
             "messages": [
                 {"role": "system", "content": system_prompt},
-                {
-                    "role": "user",
-                    "content": json.dumps(user_payload, ensure_ascii=False),
-                },
+                {"role": "user", "content": request_text},
             ],
         }
 
@@ -244,20 +276,55 @@ class LocalLlmHelper:
                             resp.status,
                             text[:300],
                         )
+                        _audit(
+                            "http_error",
+                            response=text,
+                            error=f"HTTP {resp.status}",
+                            http_status=resp.status,
+                        )
                         return None
-                    data = await resp.json(content_type=None)
-        except (TimeoutError, ClientError, ValueError) as err:
+                    raw_body = await resp.text()
+                    http_status = resp.status
+        except TimeoutError:
+            _LOGGER.warning("LLM call timed out after %ss (%s)", timeout_seconds, endpoint)
+            _audit("timeout", error=f"Timeout nach {timeout_seconds:g}s")
+            return None
+        except (ClientError, ValueError) as err:
             _LOGGER.warning("LLM call failed (%s): %s", endpoint, err)
+            _audit("connection_error", error=f"{type(err).__name__}: {err}")
             return None
 
-        choices = data.get("choices") or []
-        if not choices or not isinstance(choices, list):
+        try:
+            data = json.loads(raw_body)
+        except ValueError as err:
+            _audit(
+                "invalid_json",
+                response=raw_body,
+                error=f"Antwort ist kein gültiges JSON: {err}",
+                http_status=http_status,
+            )
+            return None
+
+        choices = data.get("choices") if isinstance(data, dict) else None
+        if not choices or not isinstance(choices, list) or not isinstance(choices[0], dict):
+            _audit("empty", response=raw_body, error="Keine choices in der Antwort", http_status=http_status)
             return None
         message = choices[0].get("message") or {}
-        content = message.get("content")
-        if not isinstance(content, str):
+        content = message.get("content") if isinstance(message, dict) else None
+        if not isinstance(content, str) or not content.strip():
+            _audit("empty", response=raw_body, error="Leerer message.content", http_status=http_status)
             return None
-        return _extract_json_object(content)
+        parsed = _extract_json_object(content)
+        if parsed is None:
+            _audit(
+                "invalid_json",
+                response=content,
+                error="message.content enthält kein JSON-Objekt",
+                http_status=http_status,
+            )
+            return None
+        _audit("ok", response=content, http_status=http_status)
+        return parsed
 
     async def async_test_connection(self) -> tuple[bool, str | None]:
         """Test connectivity and JSON output with configured endpoint."""
@@ -267,6 +334,7 @@ class LocalLlmHelper:
             'Respond ONLY with JSON object {"ok": true}.',
             {"ping": "cookidoo_mealplanner"},
             timeout_seconds=10.0,
+            purpose="test_connection",
         )
         if result and result.get("ok") is True:
             return True, None
@@ -331,9 +399,13 @@ class LocalLlmHelper:
             "ingredients": compact_ings,
         }
 
-        res = await self._chat_json(system_prompt, payload, timeout_seconds=60.0)
+        res = await self._chat_json(
+            system_prompt, payload, timeout_seconds=60.0, purpose="translate"
+        )
         if not res:
-            res = await self._chat_json(system_prompt, payload, timeout_seconds=60.0)
+            res = await self._chat_json(
+                system_prompt, payload, timeout_seconds=60.0, purpose="translate"
+            )
         if not res:
             _LOGGER.warning(
                 "Translation of Cookidoo recipe %s (%s) returned no valid JSON",
@@ -482,7 +554,9 @@ class LocalLlmHelper:
                 if isinstance(r, dict) and r.get("title")
             ],
         }
-        res = await self._chat_json(system_prompt, payload, timeout_seconds=12.0)
+        res = await self._chat_json(
+            system_prompt, payload, timeout_seconds=12.0, purpose="expand_queries"
+        )
         if not res:
             return []
         queries = res.get("queries")
@@ -528,7 +602,9 @@ class LocalLlmHelper:
                 "existing_ai_hint": current_profile.get("ai_hint", ""),
                 "disliked_ingredients": current_profile.get("disliked_ingredients", []),
             }
-            res = await self._chat_json(system_prompt, payload, timeout_seconds=25.0)
+            res = await self._chat_json(
+                system_prompt, payload, timeout_seconds=25.0, purpose="learn_profile"
+            )
             if res:
                 ai_hint = str(res.get("ai_hint") or "").strip()
                 raw_tags = res.get("suggested_liked_tags")
@@ -660,7 +736,7 @@ class LocalLlmHelper:
             "candidates": compact_candidates,
         }
 
-        res = await self._chat_json(system_prompt, payload, timeout_seconds=25.0)
+        res = await self._chat_json(system_prompt, payload, timeout_seconds=25.0, purpose="rank_week")
         if not res:
             return None
         selected = res.get("selected_recipe_ids")
@@ -707,7 +783,7 @@ class LocalLlmHelper:
             "substitutions": clean_subs,
         }
 
-        res = await self._chat_json(system_prompt, payload, timeout_seconds=25.0)
+        res = await self._chat_json(system_prompt, payload, timeout_seconds=25.0, purpose="normalize_ingredients")
         if not res:
             return {}
         mappings = res.get("mappings")
@@ -784,7 +860,9 @@ class LocalLlmHelper:
             "candidates": compact_cands,
         }
 
-        res = await self._chat_json(system_prompt, payload, timeout_seconds=15.0)
+        res = await self._chat_json(
+            system_prompt, payload, timeout_seconds=15.0, purpose="select_sku"
+        )
         if not res:
             return None
         raw_aid = res.get("article_id")

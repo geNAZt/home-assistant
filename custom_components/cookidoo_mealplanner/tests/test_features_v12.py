@@ -867,7 +867,7 @@ class TestFeaturesV12(unittest.TestCase):
             )
             captured_payloads: list[dict] = []
 
-            async def fake_chat_json(system_prompt: str, user_payload: dict, timeout_seconds: float = 20.0):
+            async def fake_chat_json(system_prompt: str, user_payload: dict, timeout_seconds: float = 20.0, **_kwargs):
                 captured_payloads.append(user_payload)
                 if "loved_recipes" in user_payload:
                     return {

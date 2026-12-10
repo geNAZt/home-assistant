@@ -170,7 +170,7 @@ class TestLlmTranslation(unittest.TestCase):
         )
         seen_calls: list[dict] = []
 
-        async def _fake_chat_json(system_prompt: str, user_payload: dict, *, timeout_seconds: float = 25.0) -> dict:
+        async def _fake_chat_json(system_prompt: str, user_payload: dict, *, timeout_seconds: float = 25.0, **_kwargs) -> dict:
             seen_calls.append(user_payload)
             if user_payload["title"] == "Coca de cebolla":
                 return {
@@ -318,7 +318,7 @@ class TestLlmTranslation(unittest.TestCase):
         helper = llm_helper.LocalLlmHelper(None, base_url="http://localhost:11434")
         calls = 0
 
-        async def _flaky_chat(system_prompt, user_payload, timeout_seconds=60.0):
+        async def _flaky_chat(system_prompt, user_payload, timeout_seconds=60.0, **_kwargs):
             nonlocal calls
             calls += 1
             if calls == 1:

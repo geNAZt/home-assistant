@@ -14,7 +14,7 @@ import {
   formatRating,
   formatSubstitutionRuleSummary,
   parseSubstitutionRule,
-} from "./constants.js?v=1.6.5";
+} from "./constants.js?v=1.7.0";
 
 export function renderWeekNavBar(card) {
   const state = card._state;
@@ -1250,5 +1250,210 @@ export function renderTabProfile(card) {
           </button>
         </div>
       </div>
+    `;
+}
+
+const AUDIT_PURPOSE_LABELS = {
+  translate: "🌐 Übersetzung",
+  expand_queries: "🔎 Suchbegriffe",
+  rank_week: "🗓️ Wochen-Ranking",
+  learn_profile: "✨ Profil lernen",
+  normalize_ingredients: "🧂 Zutaten-Mapping",
+  select_sku: "🛒 SKU-Auswahl",
+  test_connection: "🔌 Verbindungstest",
+  unknown: "❔ Sonstiges",
+};
+
+const AUDIT_STATUS_LABELS = {
+  ok: "OK",
+  http_error: "HTTP-Fehler",
+  timeout: "Timeout",
+  connection_error: "Verbindungsfehler",
+  invalid_json: "Ungültiges JSON",
+  empty: "Leere Antwort",
+};
+
+const AUDIT_STOP_REASONS = {
+  user_activity: "pausiert (Planung/Sync aktiv)",
+  llm_failing: "abgebrochen (LLM antwortet nicht korrekt)",
+};
+
+function auditPurposeLabel(purpose) {
+  return AUDIT_PURPOSE_LABELS[purpose] || `❔ ${purpose || "Sonstiges"}`;
+}
+
+function formatAuditTime(ts) {
+  if (!ts) return "–";
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return String(ts);
+  return d.toLocaleString("de-DE", {
+    day: "2-digit",
+    month: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
+}
+
+function formatAuditDuration(ms) {
+  const n = Number(ms || 0);
+  if (n < 1000) return `${n} ms`;
+  return `${(n / 1000).toFixed(1).replace(".", ",")} s`;
+}
+
+function prettyAuditText(text) {
+  const raw = String(text ?? "");
+  const trimmed = raw.trim();
+  if (!trimmed || !(trimmed.startsWith("{") || trimmed.startsWith("["))) return raw;
+  try {
+    return JSON.stringify(JSON.parse(trimmed), null, 2);
+  } catch (_err) {
+    return raw;
+  }
+}
+
+function renderAuditTranslationStatus(tr) {
+  if (!tr) return "";
+  const lastRun = tr.last_finished_at || tr.last_started_at;
+  const stop = tr.last_stopped_reason ? AUDIT_STOP_REASONS[tr.last_stopped_reason] || tr.last_stopped_reason : "";
+  return `
+      <div class="audit-translation">
+        <div class="audit-translation-title">
+          🌐 Hintergrund-Übersetzung ${tr.is_running ? `<span class="status-pill generating">läuft…</span>` : ""}
+        </div>
+        <div class="audit-translation-meta">
+          <span>alle ${esc(tr.interval_minutes)} Min · max. ${esc(tr.batch_size)} Rezepte pro Lauf</span>
+          <span>Letzter Lauf: ${lastRun ? esc(formatAuditTime(lastRun)) : "noch keiner"}${
+            lastRun
+              ? ` · ${esc(tr.last_translated ?? 0)} übersetzt, ${esc(tr.last_failed ?? 0)} fehlgeschlagen`
+              : ""
+          }${stop ? ` · ${esc(stop)}` : ""}</span>
+          <span>Übersetzte Rezepte im Cache: ${esc(tr.translated_count ?? 0)} · Seit Start übersetzt: ${esc(
+            tr.total_translated ?? 0
+          )}</span>
+          <span>In Warteschlange: ${esc(tr.pending_queue ?? 0)} · Fehlgeschlagen (Retry nach ${esc(
+            tr.retry_after_hours
+          )} h): ${esc(tr.failed_in_cooldown ?? 0)}</span>
+          ${tr.last_error ? `<span class="audit-error-text">Fehler: ${esc(tr.last_error)}</span>` : ""}
+        </div>
+      </div>
+    `;
+}
+
+function renderAuditEntry(card, entry) {
+  const id = String(entry.id);
+  const expanded = card._auditExpanded.has(id);
+  const ok = entry.status === "ok";
+  const statusLabel = AUDIT_STATUS_LABELS[entry.status] || entry.status || "?";
+  return `
+      <div class="audit-entry ${ok ? "" : "is-error"} ${expanded ? "expanded" : ""}">
+        <button class="audit-entry-head" data-action="audit-toggle" data-id="${esc(id)}">
+          <span class="audit-time">${esc(formatAuditTime(entry.ts))}</span>
+          <span class="audit-purpose">${esc(auditPurposeLabel(entry.purpose))}</span>
+          <span class="audit-badge ${ok ? "ok" : "err"}">${esc(statusLabel)}${
+            entry.http_status && !ok ? ` ${esc(entry.http_status)}` : ""
+          }</span>
+          <span class="audit-duration">${esc(formatAuditDuration(entry.duration_ms))}</span>
+          <span class="audit-chevron">${expanded ? "▾" : "▸"}</span>
+        </button>
+        ${
+          expanded
+            ? `
+          <div class="audit-entry-body">
+            <div class="audit-kv"><strong>Modell:</strong> ${esc(entry.model || "–")} · <strong>Endpoint:</strong> ${esc(
+                entry.endpoint || "–"
+              )}${entry.http_status ? ` · <strong>HTTP:</strong> ${esc(entry.http_status)}` : ""}</div>
+            ${entry.error ? `<div class="audit-kv audit-error-text"><strong>Fehler:</strong> ${esc(entry.error)}</div>` : ""}
+            <div class="audit-block-label">System-Prompt</div>
+            <pre class="audit-pre">${esc(entry.system_prompt || "")}</pre>
+            <div class="audit-block-label">Anfrage</div>
+            <pre class="audit-pre">${esc(prettyAuditText(entry.request))}</pre>
+            <div class="audit-block-label">Antwort</div>
+            <pre class="audit-pre">${entry.response ? esc(prettyAuditText(entry.response)) : "<em>(keine Antwort)</em>"}</pre>
+          </div>
+        `
+            : ""
+        }
+      </div>
+    `;
+}
+
+export function renderTabAudit(card) {
+  const data = card._auditData;
+  const entries = data?.entries || [];
+  const maxEntries = data?.max_entries ?? 100;
+  const errors = entries.filter((e) => e.status !== "ok");
+  const avgMs = entries.length
+    ? Math.round(entries.reduce((sum, e) => sum + Number(e.duration_ms || 0), 0) / entries.length)
+    : 0;
+  const purposes = [...new Set(entries.map((e) => e.purpose || "unknown"))];
+  const filter = card._auditFilter || "all";
+  const visible =
+    filter === "all"
+      ? entries
+      : filter === "errors"
+      ? errors
+      : entries.filter((e) => (e.purpose || "unknown") === filter);
+
+  const filters = [
+    { id: "all", label: `Alle (${entries.length})` },
+    { id: "errors", label: `⚠️ Fehler (${errors.length})` },
+    ...purposes.map((p) => ({
+      id: p,
+      label: `${auditPurposeLabel(p)} (${entries.filter((e) => (e.purpose || "unknown") === p).length})`,
+    })),
+  ];
+
+  const busy = card._auditLoading;
+  return `
+      <div class="week-header">
+        <div class="week-title-group">
+          <h2>LLM-Audit</h2>
+          <div class="week-meta">
+            <span class="pool-meta">Die letzten ${esc(maxEntries)} Anfragen an das lokale LLM, inkl. Prompt, Anfrage und Antwort.</span>
+            ${data && !data.llm_enabled ? `<span class="status-pill draft">Kein LLM konfiguriert</span>` : ""}
+          </div>
+        </div>
+        <div class="header-actions">
+          <button class="btn btn-sm" data-action="audit-refresh" ${busy ? "disabled" : ""}>🔄 Aktualisieren</button>
+          <button class="btn btn-sm" data-action="audit-run-translation" ${
+            busy || !data?.llm_enabled ? "disabled" : ""
+          } title="Startet sofort einen Hintergrund-Übersetzungslauf">🌐 Jetzt übersetzen</button>
+          <button class="btn btn-sm" data-action="audit-clear" ${busy || !entries.length ? "disabled" : ""}>🗑️ Leeren</button>
+        </div>
+      </div>
+
+      ${renderAuditTranslationStatus(data?.translation)}
+
+      ${
+        !data
+          ? `<div class="empty-state"><div class="big-emoji">⏳</div><strong>Lade LLM-Log…</strong></div>`
+          : `
+        <div class="audit-stats">
+          <div class="audit-stat"><span class="audit-stat-value">${esc(entries.length)}</span><span class="audit-stat-label">Anfragen</span></div>
+          <div class="audit-stat ${errors.length ? "bad" : ""}"><span class="audit-stat-value">${
+            entries.length ? Math.round((errors.length / entries.length) * 100) : 0
+          }%</span><span class="audit-stat-label">Fehlerquote</span></div>
+          <div class="audit-stat"><span class="audit-stat-value">${esc(formatAuditDuration(avgMs))}</span><span class="audit-stat-label">Ø Dauer</span></div>
+        </div>
+        <div class="filter-chips">
+          ${filters
+            .map(
+              (f) => `
+            <button class="filter-chip ${filter === f.id ? "active" : ""}" data-action="audit-filter" data-filter="${esc(f.id)}">
+              ${esc(f.label)}
+            </button>`
+            )
+            .join("")}
+        </div>
+        <div class="audit-list">
+          ${
+            visible.length
+              ? visible.map((e) => renderAuditEntry(card, e)).join("")
+              : `<div class="empty-state"><div class="big-emoji">🧾</div><strong>Keine Einträge</strong><div>Sobald das LLM angefragt wird, erscheinen die Konversationen hier.</div></div>`
+          }
+        </div>
+      `
+      }
     `;
 }

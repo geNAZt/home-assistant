@@ -179,12 +179,14 @@ class CatalogCrawlerMixin:
                     candidate_pool[rid] = dict(cached)
 
         if translate and self.llm.is_configured and candidate_pool:
-            translated_map = await self._async_translate_recipes_if_needed(
-                list(candidate_pool.values())
+            # Never block planning on the LLM: queue for background translation
+            self._schedule_background_translation(
+                recipe_ids=[
+                    rid
+                    for rid, rec in candidate_pool.items()
+                    if recipe_needs_translation(rec)
+                ][:24]
             )
-            for rid, tr in translated_map.items():
-                if rid in candidate_pool:
-                    candidate_pool[rid] = tr
 
         return candidate_pool
 
@@ -225,10 +227,14 @@ class CatalogCrawlerMixin:
         exclude_ids: set[str] | None = None,
         max_page: int = 10,
         query: str = "",
-        translate: bool = True,
+        translate: bool = False,
         target_week_start: str | None = None,
     ) -> dict[str, dict[str, Any]]:
-        """Fetch genuinely new uncached recipes from Cookidoo catalog, hydrate & translate."""
+        """Fetch genuinely new uncached recipes from Cookidoo catalog and hydrate them.
+
+        With translate=True, non-German hits are queued for background translation
+        (never awaited inline).
+        """
         await self.cookidoo_client.async_ensure_logged_in()
         taste_profile = self.store.taste_profile
         banned_ids = {str(x) for x in (taste_profile.get("banned_recipe_ids") or [])}
@@ -309,10 +315,9 @@ class CatalogCrawlerMixin:
 
         out: dict[str, dict[str, Any]] = {rec["recipe_id"]: rec for rec in hydrated}
         if translate and self.llm.is_configured and out:
-            translated_map = await self._async_translate_recipes_if_needed(list(out.values()))
-            for rid, tr in translated_map.items():
-                if rid in out:
-                    out[rid] = tr
+            self._schedule_background_translation(
+                recipe_ids=[rid for rid, rec in out.items() if recipe_needs_translation(rec)]
+            )
         return out
 
     async def async_discover_recipes(

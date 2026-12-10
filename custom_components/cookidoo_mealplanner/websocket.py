@@ -817,6 +817,74 @@ async def ws_commit_week(
         connection.send_error(msg["id"], "error", str(err))
 
 
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "cookidoo_mealplanner/get_llm_log",
+        vol.Optional("config_entry_id"): str,
+        vol.Optional("limit"): vol.All(vol.Coerce(int), vol.Range(min=1, max=500)),
+    }
+)
+@websocket_api.async_response
+async def ws_get_llm_log(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Return the last LLM conversations (newest first) plus translation cron status."""
+    try:
+        coord = resolve_coordinator(hass, msg.get("config_entry_id"))
+        connection.send_result(msg["id"], coord.get_llm_log(msg.get("limit")))
+    except Exception as err:
+        _LOGGER.exception("Error in cookidoo_mealplanner/get_llm_log: %s", err)
+        connection.send_error(msg["id"], "error", str(err))
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "cookidoo_mealplanner/clear_llm_log",
+        vol.Optional("config_entry_id"): str,
+    }
+)
+@websocket_api.async_response
+async def ws_clear_llm_log(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Clear the persisted LLM audit log."""
+    try:
+        coord = resolve_coordinator(hass, msg.get("config_entry_id"))
+        await coord.async_clear_llm_log()
+        connection.send_result(msg["id"], coord.get_llm_log())
+    except Exception as err:
+        _LOGGER.exception("Error in cookidoo_mealplanner/clear_llm_log: %s", err)
+        connection.send_error(msg["id"], "error", str(err))
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "cookidoo_mealplanner/run_translation_sweep",
+        vol.Optional("config_entry_id"): str,
+    }
+)
+@websocket_api.async_response
+async def ws_run_translation_sweep(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Start a background translation sweep now (non-blocking)."""
+    try:
+        coord = resolve_coordinator(hass, msg.get("config_entry_id"))
+        started = coord.schedule_translation_sweep()
+        connection.send_result(
+            msg["id"], {"started": started, "translation": coord.translation_status()}
+        )
+    except Exception as err:
+        _LOGGER.exception("Error in cookidoo_mealplanner/run_translation_sweep: %s", err)
+        connection.send_error(msg["id"], "error", str(err))
+
+
 def async_register_websocket_commands(hass: HomeAssistant) -> None:
     """Register all Cookidoo Mealplanner WebSocket commands once."""
     if hass.data.get(f"{DOMAIN}_ws_registered"):
@@ -847,4 +915,7 @@ def async_register_websocket_commands(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_recheck_stock)
     websocket_api.async_register_command(hass, ws_sync_recipes)
     websocket_api.async_register_command(hass, ws_commit_week)
+    websocket_api.async_register_command(hass, ws_get_llm_log)
+    websocket_api.async_register_command(hass, ws_clear_llm_log)
+    websocket_api.async_register_command(hass, ws_run_translation_sweep)
     hass.data[f"{DOMAIN}_ws_registered"] = True

@@ -8,14 +8,20 @@ DOMAIN = "cookidoo_mealplanner"
 
 FRONTEND_URL = "/cookidoo_mealplanner"
 CARD_JS_NAME = "cookidoo-mealplanner-card.js"
-CARD_VERSION = "1.6.5"
+CARD_VERSION = "1.7.0"
 
 # Storage
 STORAGE_VERSION = 1
 STORAGE_KEY_DATA = f"{DOMAIN}.data"
 STORAGE_KEY_INGREDIENT_CACHE = f"{DOMAIN}.ingredient_cache"
 STORAGE_KEY_DETAIL_CACHE = f"{DOMAIN}.recipe_detail_cache"
+STORAGE_KEY_LLM_AUDIT = f"{DOMAIN}.llm_audit"
 RECIPE_DETAIL_CACHE_MAX_SIZE = 25000
+
+# LLM audit log (Audit tab): last N request/response pairs
+LLM_AUDIT_MAX_ENTRIES = 100
+LLM_AUDIT_MAX_TEXT_CHARS = 12000
+LLM_AUDIT_SAVE_DELAY_SECONDS = 15
 
 # Config & Options keys
 CONF_EMAIL = "email"
@@ -48,6 +54,13 @@ DEFAULT_VIRTUAL_PANTRY_RESERVE_PCT = 20
 
 # Sync intervals
 SYNC_INTERVAL = timedelta(hours=24)
+
+# Background translation cron (runs even when no user is active)
+TRANSLATION_CRON_INTERVAL = timedelta(minutes=10)
+TRANSLATION_CRON_STARTUP_DELAY_SECONDS = 90
+TRANSLATION_CRON_BATCH_SIZE = 12
+# Failed translations are retried by the cron after this cooldown
+TRANSLATION_RETRY_AFTER = timedelta(hours=24)
 
 # Number of weeks after the opened/current week that are planned automatically
 AUTO_PLAN_LOOKAHEAD_WEEKS = 3

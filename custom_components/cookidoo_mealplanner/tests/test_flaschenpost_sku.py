@@ -1283,17 +1283,26 @@ class TestFlaschenpostSku(unittest.TestCase):
                 ui_state1 = coord.get_full_ui_state()
                 self.assertEqual(ui_state1["pool_stats"]["total"], st.recipe_pool_size)
 
-            # Wait for background translation task triggered by get_full_ui_state
-            if coord._translate_task:
-                await coord._translate_task
+            # Reading the UI state must never trigger LLM translation work
+            self.assertIsNone(coord._translate_task)
+            self.assertEqual(llm_calls, 0)
+
+            # The periodic translation cron sweep picks up the untranslated cache entry
+            await coord._async_translation_sweep()
             self.assertEqual(llm_calls, 1)
             self.assertIn("pl_1", coord._attempted_translate_ids)
+            self.assertEqual(coord.translation_status()["last_failed"], 1)
 
-            # Calling get_full_ui_state again must NOT re-queue failed 'pl_1'
-            coord._translate_task = None
-            coord.get_full_ui_state()
-            self.assertIsNone(coord._translate_task)
+            # A second sweep must NOT retry the failed 'pl_1' within the cooldown
+            await coord._async_translation_sweep()
             self.assertEqual(llm_calls, 1)
+
+            # ...but after the retry cooldown it is attempted again
+            for rid in list(coord._translate_failed_at):
+                coord._translate_failed_at[rid] -= const.TRANSLATION_RETRY_AFTER.total_seconds() + 1
+            self.assertNotIn("pl_1", coord._attempted_translate_ids)
+            await coord._async_translation_sweep()
+            self.assertEqual(llm_calls, 2)
 
             await coord.async_shutdown()
 
@@ -1690,7 +1699,7 @@ class TestFlaschenpostSku(unittest.TestCase):
             )
             captured_payloads: list[dict] = []
 
-            async def _fake_chat_json(sys_prompt, payload, timeout_seconds=25.0):
+            async def _fake_chat_json(sys_prompt, payload, timeout_seconds=25.0, **_kwargs):
                 captured_payloads.append(payload)
                 return {"mappings": {"ingwer": {"category": "Obst & Gemüse", "product": "Ingwer"}}}
 

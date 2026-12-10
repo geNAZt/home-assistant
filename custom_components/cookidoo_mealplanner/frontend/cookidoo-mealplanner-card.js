@@ -1,7 +1,7 @@
 /**
  * Cookidoo Mealplanner - HelloFresh-style Weekly Meal Planner Card
  * Zero-build Vanilla ES Module Web Component for Home Assistant
- * Version: 1.6.5
+ * Version: 1.7.0
  */
 
 import {
@@ -13,22 +13,23 @@ import {
   findSubstitutionRule,
   formatPackQty,
   matchCustomUnitEntry,
-} from "./constants.js?v=1.6.5";
-import { CARD_STYLES } from "./styles.js?v=1.6.5";
+} from "./constants.js?v=1.7.0";
+import { CARD_STYLES } from "./styles.js?v=1.7.0";
 import {
+  renderTabAudit,
   renderTabProfile,
   renderTabShop,
   renderTabTrainer,
   renderTabWeek,
   renderTrainerChipsHtml,
   renderTrainerResultsHtml,
-} from "./render-tabs.js?v=1.6.5";
+} from "./render-tabs.js?v=1.7.0";
 import {
   renderModals,
   renderPickerChipsHtml,
   renderPickerResultsHtml,
   renderSkuResultsHtml,
-} from "./render-modals.js?v=1.6.5";
+} from "./render-modals.js?v=1.7.0";
 
 const VP_VISIBLE_STORAGE_KEY = "cookidoo_mealplanner.vp_visible";
 
@@ -41,7 +42,7 @@ class CookidooMealplannerCard extends HTMLElement {
     this._state = null;
     this._loading = true;
     this._busy = false;
-    this._activeTab = "week"; // "week" | "shop" | "trainer" | "profile"
+    this._activeTab = "week"; // "week" | "shop" | "trainer" | "profile" | "audit"
     this._lastStatusStamp = null;
 
     // UI transient states
@@ -63,6 +64,12 @@ class CookidooMealplannerCard extends HTMLElement {
     this._trainerLoading = false;
     this._trainerSearchTimer = null;
     this._trainerLastLearned = null;
+
+    // Audit tab state (LLM conversation log)
+    this._auditData = null; // { entries, max_entries, llm_enabled, translation }
+    this._auditLoading = false;
+    this._auditFilter = "all"; // "all" | "errors" | <purpose>
+    this._auditExpanded = new Set();
 
     // Modals
     this._pickerModal = null; // { dayKey, dayLabel, query, category, maxActiveTime, minRating, onlyFavorites, page, totalPages, totalHits, backend, results, loading }
@@ -107,6 +114,9 @@ class CookidooMealplannerCard extends HTMLElement {
       this._lastStatusStamp = statusStamp;
       if (!this._busy && !this._profileDirty) {
         this._fetchState(true);
+      }
+      if (this._activeTab === "audit") {
+        this._fetchAuditLog(true);
       }
     }
   }
@@ -681,6 +691,20 @@ class CookidooMealplannerCard extends HTMLElement {
     return resp;
   }
 
+  async _fetchAuditLog(silent = false) {
+    if (!this._hass || (this._auditLoading && silent)) return;
+    this._auditLoading = true;
+    if (!silent) this._render();
+    try {
+      this._auditData = await this._hass.callWS({ type: "cookidoo_mealplanner/get_llm_log" });
+    } catch (err) {
+      if (!silent) this._showToast(`LLM-Log konnte nicht geladen werden: ${err?.message || err}`, true);
+    } finally {
+      this._auditLoading = false;
+      if (this._activeTab === "audit") this._render();
+    }
+  }
+
   async _flushDirtyProfileIfNeeded() {
     if (this._profileDirty && this._profileDraft && this._pantryDraft) {
       await this._saveProfile(false, false);
@@ -700,6 +724,8 @@ class CookidooMealplannerCard extends HTMLElement {
         ? renderTabShop(this)
         : this._activeTab === "trainer"
         ? renderTabTrainer(this)
+        : this._activeTab === "audit"
+        ? renderTabAudit(this)
         : renderTabProfile(this);
 
     this.shadowRoot.innerHTML = `
@@ -718,6 +744,9 @@ class CookidooMealplannerCard extends HTMLElement {
             </button>
             <button class="tab-btn ${this._activeTab === "profile" ? "active" : ""}" data-action="tab" data-tab="profile">
               ✨ Profil
+            </button>
+            <button class="tab-btn ${this._activeTab === "audit" ? "active" : ""}" data-action="tab" data-tab="audit">
+              🧾 Audit
             </button>
           </div>
           ${tabHtml}
@@ -1053,6 +1082,54 @@ class CookidooMealplannerCard extends HTMLElement {
           await this._flushDirtyProfileIfNeeded();
         }
         this._activeTab = nextTab;
+        this._render();
+        if (nextTab === "audit") {
+          this._fetchAuditLog(Boolean(this._auditData));
+        }
+        break;
+      }
+      case "audit-refresh":
+        await this._fetchAuditLog();
+        break;
+      case "audit-filter":
+        this._auditFilter = el.dataset.filter || "all";
+        this._render();
+        break;
+      case "audit-toggle": {
+        const id = String(el.dataset.id || "");
+        if (this._auditExpanded.has(id)) this._auditExpanded.delete(id);
+        else this._auditExpanded.add(id);
+        this._render();
+        break;
+      }
+      case "audit-clear": {
+        if (!window.confirm("LLM-Log wirklich leeren?")) break;
+        try {
+          this._auditLoading = true;
+          this._render();
+          this._auditData = await this._hass.callWS({ type: "cookidoo_mealplanner/clear_llm_log" });
+          this._auditExpanded.clear();
+          this._showToast("LLM-Log geleert ✓");
+        } catch (err) {
+          this._showToast(`Fehler: ${err?.message || err}`, true);
+        } finally {
+          this._auditLoading = false;
+          this._render();
+        }
+        break;
+      }
+      case "audit-run-translation": {
+        try {
+          const resp = await this._hass.callWS({ type: "cookidoo_mealplanner/run_translation_sweep" });
+          if (this._auditData && resp?.translation) this._auditData.translation = resp.translation;
+          this._showToast(
+            resp?.started
+              ? "Hintergrund-Übersetzung gestartet 🌐"
+              : "Übersetzung läuft bereits oder LLM ist gerade beschäftigt"
+          );
+        } catch (err) {
+          this._showToast(`Fehler: ${err?.message || err}`, true);
+        }
         this._render();
         break;
       }

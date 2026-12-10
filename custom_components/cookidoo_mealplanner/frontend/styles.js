@@ -43,7 +43,7 @@ export const CARD_STYLES = `
       /* Top Tabs */
       .tabs-bar {
         display: grid;
-        grid-template-columns: repeat(4, 1fr);
+        grid-template-columns: repeat(5, 1fr);
         gap: 6px;
         background: var(--mp-bg-subtle);
         padding: 5px;
@@ -1575,9 +1575,128 @@ export const CARD_STYLES = `
         cursor: pointer;
       }
 
+      /* ---------- Audit tab ---------- */
+      .audit-translation {
+        border: 1px solid var(--mp-border);
+        background: var(--mp-bg-subtle);
+        border-radius: 12px;
+        padding: 10px 12px;
+        margin-bottom: 12px;
+      }
+      .audit-translation-title {
+        font-weight: 700;
+        font-size: 13.5px;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin-bottom: 4px;
+      }
+      .audit-translation-meta {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        font-size: 12.5px;
+        color: var(--mp-muted);
+      }
+      .audit-stats {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 8px;
+        margin-bottom: 12px;
+      }
+      .audit-stat {
+        border: 1px solid var(--mp-border);
+        border-radius: 12px;
+        padding: 8px 10px;
+        display: flex;
+        flex-direction: column;
+        align-items: flex-start;
+      }
+      .audit-stat.bad { background: var(--mp-red-soft); border-color: rgba(220, 38, 38, 0.25); }
+      .audit-stat-value { font-size: 18px; font-weight: 800; }
+      .audit-stat.bad .audit-stat-value { color: var(--mp-red); }
+      .audit-stat-label { font-size: 12px; color: var(--mp-muted); }
+      .audit-list {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        margin-top: 10px;
+      }
+      .audit-entry {
+        border: 1px solid var(--mp-border);
+        border-left: 4px solid var(--mp-green);
+        border-radius: 10px;
+        background: var(--mp-card-bg);
+        overflow: hidden;
+      }
+      .audit-entry.is-error { border-left-color: var(--mp-red); }
+      .audit-entry-head {
+        appearance: none;
+        width: 100%;
+        border: none;
+        background: transparent;
+        color: var(--mp-text);
+        font: inherit;
+        cursor: pointer;
+        display: grid;
+        grid-template-columns: auto 1fr auto auto auto;
+        align-items: center;
+        gap: 10px;
+        padding: 8px 10px;
+        text-align: left;
+        font-size: 13px;
+      }
+      .audit-entry-head:hover { background: var(--mp-bg-subtle); }
+      .audit-time { color: var(--mp-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+      .audit-purpose { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .audit-duration { color: var(--mp-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+      .audit-chevron { color: var(--mp-muted); }
+      .audit-badge {
+        padding: 2px 8px;
+        border-radius: 999px;
+        font-size: 11.5px;
+        font-weight: 700;
+        white-space: nowrap;
+      }
+      .audit-badge.ok { background: var(--mp-green-soft); color: var(--mp-green); }
+      .audit-badge.err { background: var(--mp-red-soft); color: var(--mp-red); }
+      .audit-entry-body {
+        border-top: 1px solid var(--mp-border);
+        padding: 8px 10px 10px;
+        font-size: 12.5px;
+      }
+      .audit-kv { margin-bottom: 6px; word-break: break-all; }
+      .audit-error-text { color: var(--mp-red); }
+      .audit-block-label {
+        font-size: 11.5px;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        color: var(--mp-muted);
+        margin: 8px 0 3px;
+      }
+      .audit-pre {
+        margin: 0;
+        padding: 8px;
+        border-radius: 8px;
+        background: var(--mp-bg-subtle);
+        border: 1px solid var(--mp-border);
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 11.5px;
+        line-height: 1.45;
+        white-space: pre-wrap;
+        word-break: break-word;
+        max-height: 320px;
+        overflow: auto;
+        user-select: text;
+      }
+
       @media (max-width: 600px) {
         .shell { padding: 12px; }
-        .tabs-bar { grid-template-columns: repeat(2, 1fr); }
+        .tabs-bar { grid-template-columns: repeat(3, 1fr); }
+        .audit-entry-head { grid-template-columns: 1fr auto auto; }
+        .audit-entry-head .audit-time { grid-column: 1 / -1; font-size: 11.5px; }
+        .audit-entry-head .audit-chevron { display: none; }
         .tab-btn { font-size: 12.5px; padding: 8px 4px; }
         .cards-grid { grid-template-columns: 1fr; }
         .sub-row { grid-template-columns: 1fr; }
