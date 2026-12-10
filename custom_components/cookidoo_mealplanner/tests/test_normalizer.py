@@ -523,5 +523,106 @@ class TestNormalizer(unittest.TestCase):
         self.assertEqual(usage_by_id["vp_sahne"]["remaining_amount"], 0.0)
 
 
+    def test_virtual_pantry_strict_threshold_week_scoping_and_no_self_consumption(self) -> None:
+        # 1. Strict > reserve_pct threshold: 320g/400g = 20% surplus <= 20% reserve -> None
+        tomato_pack = {
+            "canonical_name": "Cherrytomaten",
+            "amount": 320.0,
+            "unit": "g",
+            "stock_status": "in_stock",
+            "stock_packs": 1,
+            "stock_package_weight_g": 400.0,
+        }
+        self.assertIsNone(
+            normalizer.compute_item_pack_leftover(tomato_pack, reserve_pct=20.0)
+        )
+
+        # 318g/400g = 20.5% (> 20%), raw leftover after 20% reserve = 2g < 5g min threshold -> None
+        self.assertIsNone(
+            normalizer.compute_item_pack_leftover({**tomato_pack, "amount": 318.0}, reserve_pct=20.0)
+        )
+
+        # 310g/400g = 22.5% (> 20%), leftover = 90 - 80 = 10g (>= 5g) -> valid
+        edge_ok = normalizer.compute_item_pack_leftover(
+            {**tomato_pack, "amount": 310.0}, reserve_pct=20.0
+        )
+        self.assertIsNotNone(edge_ok)
+        assert edge_ok is not None
+        self.assertEqual(edge_ok["amount"], 10.0)
+        self.assertEqual(edge_ok["surplus_pct"], 22.5)
+
+        # 2. Week-scoped eligibility
+        imm = {"id": "vp_imm", "canonical_name": "Feta", "amount": 150.0, "unit": "g"}
+        w1 = {
+            "id": "vp_w1",
+            "canonical_name": "Cherrytomaten",
+            "amount": 250.0,
+            "unit": "g",
+            "source_week_start": "2026-12-14",
+        }
+        self.assertTrue(normalizer.is_vp_entry_eligible_for_week(imm, "2026-12-14"))
+        self.assertTrue(normalizer.is_vp_entry_eligible_for_week(imm, None))
+        self.assertTrue(normalizer.is_vp_entry_eligible_for_week(w1, None))  # unspecified target falls back to True
+        self.assertFalse(normalizer.is_vp_entry_eligible_for_week(w1, "2026-12-07"))
+        self.assertFalse(normalizer.is_vp_entry_eligible_for_week(w1, "2026-12-14"))
+        self.assertTrue(normalizer.is_vp_entry_eligible_for_week(w1, "2026-12-21"))
+        self.assertEqual(
+            [e["id"] for e in normalizer.filter_virtual_pantry_for_week([imm, w1], "2026-12-14")],
+            ["vp_imm"],
+        )
+        self.assertEqual(
+            [e["id"] for e in normalizer.filter_virtual_pantry_for_week([imm, w1], "2026-12-21")],
+            ["vp_imm", "vp_w1"],
+        )
+
+        # 3. Same-week Cherrytomaten 250g surplus (from 2026-12-14) must NOT self-consume 150g in 2026-12-14
+        slots = [
+            {
+                "day_key": "mon",
+                "day_short": "Mo",
+                "portions_override": 2,
+                "recipe": {
+                    "recipe_id": "r_tom",
+                    "portions": 2,
+                    "ingredients": [
+                        {"name": "Cherrytomaten", "description": "150 g"},
+                        {"name": "Salz", "description": "10 g"},  # always_ignore must skip VP
+                    ],
+                },
+            }
+        ]
+        vp_with_salt = [
+            w1,
+            {"id": "vp_salz", "canonical_name": "Salz", "amount": 100.0, "unit": "g"},
+        ]
+        agg_same = normalizer.aggregate_week_ingredients(
+            slots,
+            taste_profile=self.profile,
+            pantry_config=self.pantry,
+            virtual_pantry=vp_with_salt,
+            week_start="2026-12-14",
+        )
+        to_buy_same = {it["canonical_name"]: it for it in agg_same["to_buy"]}
+        self.assertIn("Cherrytomaten", to_buy_same)
+        self.assertEqual(to_buy_same["Cherrytomaten"]["amount"], 150.0)
+        self.assertEqual(agg_same["pantry_covered"], [])
+        self.assertEqual(agg_same["virtual_pantry_usage"], [])
+
+        # In week 2026-12-21, Cherrytomaten 250g covers 150g cleanly, while Salz remains ignored
+        agg_next = normalizer.aggregate_week_ingredients(
+            slots,
+            taste_profile=self.profile,
+            pantry_config=self.pantry,
+            virtual_pantry=vp_with_salt,
+            week_start="2026-12-21",
+        )
+        self.assertEqual(agg_next["to_buy"], [])
+        self.assertEqual(
+            [it["canonical_name"] for it in agg_next["pantry_covered"]], ["Cherrytomaten"]
+        )
+        self.assertEqual(agg_next["virtual_pantry_usage"][0]["used_amount"], 150.0)
+        self.assertEqual(agg_next["virtual_pantry_usage"][0]["remaining_amount"], 100.0)
+
+
 if __name__ == "__main__":
     unittest.main()

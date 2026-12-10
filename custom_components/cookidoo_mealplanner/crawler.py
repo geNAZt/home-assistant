@@ -18,6 +18,7 @@ from .const import (
     DEFAULT_MIN_RATING,
 )
 from .llm_helper import recipe_needs_translation
+from .normalizer import filter_virtual_pantry_for_week
 from .planner import (
     _recipe_contains_disliked,
     _recipe_matches_preferred_categories,
@@ -88,6 +89,7 @@ class CatalogCrawlerMixin:
         extra_exclude_ids: set[str] | None = None,
         max_page: int = 4,
         translate: bool = False,
+        target_week_start: str | None = None,
     ) -> dict[str, dict[str, Any]]:
         """Sample full Cookidoo catalog in parallel, hydrate details, and blend favorites."""
         await self.cookidoo_client.async_ensure_logged_in()
@@ -104,7 +106,7 @@ class CatalogCrawlerMixin:
         discovery_ratio = int(
             raw_ratio if raw_ratio is not None else DEFAULT_DISCOVERY_RATIO
         )
-        vp_items = self.store.virtual_pantry
+        vp_items = filter_virtual_pantry_for_week(self.store.virtual_pantry, target_week_start)
 
         llm_queries: list[str] = []
         if self.llm.is_configured:
@@ -127,6 +129,7 @@ class CatalogCrawlerMixin:
                     taste_profile,
                     llm_queries=llm_queries,
                     virtual_pantry=vp_items,
+                    target_week_start=target_week_start,
                     per_query_hits=12,
                     max_page=max_page,
                 )
@@ -204,6 +207,7 @@ class CatalogCrawlerMixin:
                 self.store.taste_profile,
                 target_hydrate_count=18,
                 extra_exclude_ids=extra_cooldown,
+                target_week_start=ws,
             )
             if not draft or not extra_pool:
                 return
@@ -222,6 +226,7 @@ class CatalogCrawlerMixin:
         max_page: int = 10,
         query: str = "",
         translate: bool = True,
+        target_week_start: str | None = None,
     ) -> dict[str, dict[str, Any]]:
         """Fetch genuinely new uncached recipes from Cookidoo catalog, hydrate & translate."""
         await self.cookidoo_client.async_ensure_logged_in()
@@ -259,7 +264,10 @@ class CatalogCrawlerMixin:
         else:
             hits = await self.catalog_search.async_sample_weekly_candidates(
                 taste_profile,
-                virtual_pantry=self.store.virtual_pantry,
+                virtual_pantry=filter_virtual_pantry_for_week(
+                    self.store.virtual_pantry, target_week_start
+                ),
+                target_week_start=target_week_start,
                 per_query_hits=14,
                 max_page=max_page,
             )
@@ -520,6 +528,7 @@ class CatalogCrawlerMixin:
         exclude_ids: set[str],
         limit: int = 24,
         require_profile_match_if_tags: bool = False,
+        target_week_start: str | None = None,
     ) -> dict[str, dict[str, Any]]:
         """Select diverse profile-matching and leftover-using recipes from the local cache."""
         if not self.store.recipe_detail_cache:
@@ -542,7 +551,7 @@ class CatalogCrawlerMixin:
             for c in (taste_profile.get("preferred_categories") or [])
             if str(c).strip()
         ]
-        vp_items = self.store.virtual_pantry
+        vp_items = filter_virtual_pantry_for_week(self.store.virtual_pantry, target_week_start)
         has_vp = bool(vp_items)
         raw_syn = taste_profile.get("synergy_weight")
         synergy_w = int(raw_syn if raw_syn is not None else 50)
@@ -566,7 +575,11 @@ class CatalogCrawlerMixin:
                     has_vp
                     and synergy_w > 0
                     and recipe_matches_virtual_pantry(
-                        rec, taste_profile, self.store.pantry_config, vp_items
+                        rec,
+                        taste_profile,
+                        self.store.pantry_config,
+                        vp_items,
+                        target_week_start=target_week_start,
                     )
                 )
                 if not (tag_hit or cat_hit or vp_hit):
@@ -595,6 +608,7 @@ class CatalogCrawlerMixin:
                     ingredient_cache=self.store.ingredient_cache,
                     availability_cache=availability_cache,
                     virtual_pantry=vp_items,
+                    target_week_start=target_week_start,
                     jitter=6.0,
                 ),
                 r,

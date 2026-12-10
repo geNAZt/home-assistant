@@ -60,6 +60,30 @@ class TestVirtualPantry(unittest.TestCase):
         queries_100 = [s["query"] for s in specs_100 if s.get("query")]
         self.assertEqual(queries_100[:3], ["Schweine Steak", "Schlagsahne", "Paprika"])
 
+        # Week-scoped entry from 2026-12-14 is skipped in 2026-12-14, prioritized in 2026-12-21
+        vp_scoped = [
+            {
+                "id": "vp_w1",
+                "canonical_name": "Cherrytomaten",
+                "amount": 250.0,
+                "unit": "g",
+                "source_week_start": "2026-12-14",
+            },
+            *vp,
+        ]
+        specs_same_week = catalog_search.build_sampling_queries(
+            prof_100, virtual_pantry=vp_scoped, target_week_start="2026-12-14", count=7
+        )
+        queries_same = [s["query"] for s in specs_same_week if s.get("query")]
+        self.assertNotIn("Cherrytomaten", queries_same)
+        self.assertEqual(queries_same[:3], ["Schweine Steak", "Schlagsahne", "Paprika"])
+
+        specs_next_week = catalog_search.build_sampling_queries(
+            prof_100, virtual_pantry=vp_scoped, target_week_start="2026-12-21", count=7
+        )
+        queries_next = [s["query"] for s in specs_next_week if s.get("query")]
+        self.assertEqual(queries_next[:3], ["Cherrytomaten", "Schweine Steak", "Schlagsahne"])
+
     def test_planner_branch_and_bound_parity_with_virtual_pantry(self) -> None:
         """Ensure branch-and-bound top-K pruning matches brute force with active Virtual Pantry."""
         raw_prods = dict(_sample_catalog_products())
@@ -272,25 +296,32 @@ class TestVirtualPantry(unittest.TestCase):
             await coord._async_run_stock_check()
 
             # Schweinesteak is in pantry_covered; Schlagsahne is in to_buy with expected_leftover
+            # AND live auto_pack sync already persisted Schlagsahne (100ml) scoped to 2026-12-14 without self-consumption
             self.assertEqual(
                 [c["canonical_name"] for c in draft["pantry_covered"]], ["Schweinesteak"]
             )
             self.assertIn("Schweine Steak", draft["slots"][0]["pantry_badge"])
             sahne = next(it for it in draft["to_buy"] if it["canonical_name"] == "Schlagsahne")
             self.assertEqual(sahne["stock_article_id"], 4002)
+            self.assertEqual(sahne["amount"], 100.0)
             self.assertIsNotNone(sahne["expected_leftover"])
             self.assertEqual(sahne["expected_leftover"]["amount"], 100.0)  # 250 - 100 - 50 (20%)
+            vp_live = {e["canonical_name"]: e for e in st.virtual_pantry}
+            self.assertIn("Schlagsahne", vp_live)
+            self.assertEqual(vp_live["Schlagsahne"]["amount"], 100.0)
+            self.assertEqual(vp_live["Schlagsahne"]["source"], "auto_pack")
+            self.assertEqual(vp_live["Schlagsahne"]["source_week_start"], "2026-12-14")
 
             # Unchecked item (e.g. Paprika if unchecked with expected_leftover) must NOT auto-add
             paprika = next(it for it in draft["to_buy"] if it["canonical_name"] == "Paprika")
             paprika["checked"] = False
             paprika["expected_leftover"] = {"canonical_name": "Paprika", "amount": 2.0, "unit": "stk"}
 
-            # 6. First commit: deducts 150g Steak (400 -> 250, NO second reserve deduction) + auto-adds 100ml Schlagsahne
+            # 6. First commit: deducts 150g Steak (400 -> 250, NO second reserve deduction); Schlagsahne already synced live (added=0)
             res1 = await coord.async_commit_week(add_to_cart=False, clear_calendar=False)
             self.assertTrue(draft["virtual_pantry_committed"])
             self.assertEqual(res1["virtual_pantry_deducted"], 1)
-            self.assertEqual(res1["virtual_pantry_added"], 1)
+            self.assertEqual(res1["virtual_pantry_added"], 0)
             vp_after = {e["canonical_name"]: e for e in st.virtual_pantry}
             self.assertEqual(vp_after["Schweine Steak"]["amount"], 250.0)
             self.assertEqual(vp_after["Schlagsahne"]["amount"], 100.0)
@@ -304,11 +335,12 @@ class TestVirtualPantry(unittest.TestCase):
             self.assertEqual(vp_after2["Schweine Steak"]["amount"], 250.0)
             self.assertEqual(vp_after2["Schlagsahne"]["amount"], 100.0)
 
-            # 8. Test virtual_pantry_auto_leftovers=False skips auto-adding surpluses on new draft
+            # 8. Test virtual_pantry_auto_leftovers=False skips auto-adding surpluses on new uncommitted week draft
             await coord.async_update_profile(
                 taste_profile={"virtual_pantry_auto_leftovers": False}
             )
             draft2 = deepcopy(draft)
+            draft2["week_start"] = "2026-12-21"
             draft2["virtual_pantry_committed"] = False
             draft2["virtual_pantry_usage"] = []
             st.set_week_draft(draft2, select=True)
@@ -324,6 +356,184 @@ class TestVirtualPantry(unittest.TestCase):
             self.assertFalse(any(e["canonical_name"] == "Schweine Steak" for e in st.virtual_pantry))
             await coord.async_delete_virtual_pantry_item(item_id=vp_after3["Schlagsahne"]["id"])
             self.assertEqual(st.virtual_pantry, [])
+
+            await coord.async_shutdown()
+
+        asyncio.run(_run())
+
+
+    def test_live_auto_pack_override_anti_doubling_and_no_same_week_self_consumption(self) -> None:
+        async def _run() -> None:
+            cherry_sku = {
+                "article_id": 5001,
+                "name": "Bio Cherrytomaten 400g",
+                "description": "400 g Schale",
+                "categories": ["Obst & Gemüse"],
+                "is_available": True,
+                "price_eur": 2.99,
+                "package_weight_g": 400.0,
+            }
+            cream_sku = {
+                "article_id": 5002,
+                "name": "Bio Schlagsahne 250ml",
+                "description": "250 ml Becher",
+                "categories": ["Eier & Molkerei"],
+                "is_available": True,
+                "price_eur": 1.49,
+                "package_volume_ml": 250.0,
+            }
+            hass = _FakeFpHass(
+                live_search_results=[cherry_sku, cream_sku],
+                catalog_products=[cherry_sku, cream_sku],
+            )
+            entry = types.SimpleNamespace(
+                entry_id="entry_vp_cherry",
+                data={const.CONF_VERIFY_WAREHOUSE_STOCK: True},
+                options={},
+            )
+            st = store_mod.CookidooMealplannerStore(hass, "entry_vp_cherry")
+            await st.async_load()
+
+            r_w1 = {
+                "recipe_id": "r_cherry_w1",
+                "title": "Tomaten-Sahne-Pasta",
+                "portions": 2,
+                "rating": 4.8,
+                "active_time_min": 20,
+                "categories": ["Pasta"],
+                "ingredients": [
+                    {"name": "Cherrytomaten", "description": "150 g"},
+                    {"name": "Schlagsahne", "description": "100 ml"},
+                ],
+            }
+            st.put_cached_detail(r_w1)
+            st.ingredient_cache["cherrytomaten"] = {
+                "category": "Obst & Gemüse",
+                "product": "Bio Cherrytomaten 400g",
+                "article_id": 5001,
+                "stock_product_name": "Bio Cherrytomaten 400g",
+                "not_available": False,
+            }
+            st.ingredient_cache["schlagsahne"] = {
+                "category": "Eier & Molkerei",
+                "product": "Bio Schlagsahne 250ml",
+                "article_id": 5002,
+                "stock_product_name": "Bio Schlagsahne 250ml",
+                "not_available": False,
+            }
+
+            fake_client = types.SimpleNamespace(
+                cookidoo=object(),
+                session=object(),
+                async_ensure_logged_in=lambda: asyncio.sleep(0),
+            )
+            llm = llm_helper.LocalLlmHelper(hass, base_url="", api_key="", model="")
+            coord = coordinator_mod.CookidooMealplannerCoordinator(
+                hass, entry, st, fake_client, llm
+            )
+
+            draft_w1 = {
+                "week_start": "2026-12-14",
+                "week_label": "KW 51",
+                "status": "draft",
+                "slots": [
+                    {
+                        "day_key": "mon",
+                        "day_label": "Montag",
+                        "day_short": "Mo",
+                        "date": "2026-12-14",
+                        "recipe": planner._slot_recipe_summary(r_w1),
+                        "locked": False,
+                        "portions_override": 2,
+                        "suggestions": [],
+                        "alternatives_queue": [],
+                    }
+                ],
+            }
+            st.set_week_draft(draft_w1, select=True)
+            coord._refresh_draft(draft_w1)
+            await coord._async_run_stock_check()
+
+            # 1. Both Cherrytomaten (400-150-80 = 170g) and Schlagsahne (250-100-50 = 100ml) auto-added live
+            vp_by_name = {e["canonical_name"]: e for e in st.virtual_pantry}
+            self.assertEqual(vp_by_name["Cherrytomaten"]["amount"], 170.0)
+            self.assertEqual(vp_by_name["Cherrytomaten"]["source"], "auto_pack")
+            self.assertEqual(vp_by_name["Cherrytomaten"]["source_week_start"], "2026-12-14")
+            self.assertEqual(vp_by_name["Cherrytomaten"]["source_item_key"], "cherrytomaten::g")
+            self.assertEqual(vp_by_name["Schlagsahne"]["amount"], 100.0)
+
+            # Current week 2026-12-14 does NOT self-consume either surplus
+            to_buy_w1 = {it["canonical_name"]: it for it in draft_w1["to_buy"]}
+            self.assertEqual(to_buy_w1["Cherrytomaten"]["amount"], 150.0)
+            self.assertEqual(draft_w1["pantry_covered"], [])
+
+            # 2. Manual override of Cherrytomaten to 250g (available_next_week=True, source_item_key="cherrytomaten::g")
+            # replaces the auto_pack entry in-place WITHOUT doubling (not 170 + 250 = 420)
+            await coord.async_save_virtual_pantry_item(
+                name="Cherrytomaten",
+                amount=250.0,
+                unit="g",
+                deduct_reserve=False,
+                available_next_week=True,
+                source_item_key="cherrytomaten::g",
+            )
+            cherry_entries = [e for e in st.virtual_pantry if e["canonical_name"] == "Cherrytomaten"]
+            self.assertEqual(len(cherry_entries), 1)
+            self.assertEqual(cherry_entries[0]["amount"], 250.0)
+            self.assertTrue(cherry_entries[0]["manual_override"])
+            self.assertEqual(cherry_entries[0]["source_week_start"], "2026-12-14")
+
+            # Current week STILL buys 150g Cherrytomaten!
+            to_buy_w1_after = {it["canonical_name"]: it for it in draft_w1["to_buy"]}
+            self.assertEqual(to_buy_w1_after["Cherrytomaten"]["amount"], 150.0)
+            self.assertEqual(draft_w1["pantry_covered"], [])
+
+            # 3. Unchecking Schlagsahne removes its non-overridden auto_pack entry immediately
+            await coord.async_update_ingredient_mapping(
+                item_key="schlagsahne::ml", checked=False
+            )
+            self.assertFalse(
+                any(e["canonical_name"] == "Schlagsahne" for e in st.virtual_pantry)
+            )
+            # Re-checking restores it; deleting it suppresses re-creation on stock check
+            await coord.async_update_ingredient_mapping(
+                item_key="schlagsahne::ml", checked=True
+            )
+            sahne_vp = next(e for e in st.virtual_pantry if e["canonical_name"] == "Schlagsahne")
+            await coord.async_delete_virtual_pantry_item(item_id=sahne_vp["id"])
+            self.assertIn("schlagsahne::ml", draft_w1.get("suppressed_auto_vp_keys", []))
+            await coord._async_run_stock_check()
+            self.assertFalse(
+                any(e["canonical_name"] == "Schlagsahne" for e in st.virtual_pantry)
+            )
+
+            # 4. Next week 2026-12-21 DOES consume Cherrytomaten (150g from 250g -> pantry_covered, 100g remaining)
+            draft_w2 = {
+                "week_start": "2026-12-21",
+                "week_label": "KW 52",
+                "status": "draft",
+                "slots": [
+                    {
+                        "day_key": "mon",
+                        "day_label": "Montag",
+                        "day_short": "Mo",
+                        "date": "2026-12-21",
+                        "recipe": planner._slot_recipe_summary(r_w1),
+                        "locked": False,
+                        "portions_override": 2,
+                        "suggestions": [],
+                        "alternatives_queue": [],
+                    }
+                ],
+            }
+            st.set_week_draft(draft_w2, select=True)
+            coord._refresh_draft(draft_w2)
+            self.assertEqual(
+                [c["canonical_name"] for c in draft_w2["pantry_covered"]],
+                ["Cherrytomaten"],
+            )
+            self.assertEqual(draft_w2["virtual_pantry_usage"][0]["used_amount"], 150.0)
+            self.assertEqual(draft_w2["virtual_pantry_usage"][0]["remaining_amount"], 100.0)
 
             await coord.async_shutdown()
 

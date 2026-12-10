@@ -14,7 +14,7 @@ import {
   formatRating,
   formatSubstitutionRuleSummary,
   parseSubstitutionRule,
-} from "./constants.js?v=1.6.2";
+} from "./constants.js?v=1.6.3";
 
 export function renderWeekNavBar(card) {
   const state = card._state;
@@ -332,7 +332,7 @@ export function renderIngredientRow(card, item) {
               ${hasVpUsed ? `<span class="vp-pill">🧊 −${esc(item.virtual_pantry_used_display)} aus Vorrat</span>` : ""}
               ${
                 elObj
-                  ? `<span class="vp-leftover-badge" title="Nach Kochen & ${esc(elObj.reserve_pct)}% Reserve übrig">♻️ +${esc(elObj.display_amount)} Rest (${esc(elObj.reserve_pct)}% Res.)</span>`
+                  ? `<span class="vp-leftover-badge" title="Nach Kochen & ${esc(elObj.reserve_pct)}% Reserve ab Folgewoche automatisch verfügbar">♻️ +${esc(elObj.display_amount)} Rest (${esc(elObj.reserve_pct)}% Res.)</span>`
                   : ""
               }
             </div>
@@ -412,7 +412,7 @@ export function renderTabShop(card) {
   const virtualPantry = card._state?.virtual_pantry || [];
   const vpUsageById = buildVpUsageById(draft.virtual_pantry_usage || []);
   const reservePct = Number(card._state?.profile?.virtual_pantry_reserve_pct ?? 20);
-  const vpForm = card._vpForm || { name: "", amount: "", unit: "g", deductReserve: true };
+  const vpForm = card._vpForm || { name: "", amount: "", unit: "g", deductReserve: true, availableNextWeek: false, sourceItemKey: null };
 
   const checkedTotalEur = [...toBuy, ...pantryCheck, ...ignored].reduce((sum, it) => {
     if (!it.checked) return sum;
@@ -487,6 +487,10 @@ export function renderTabShop(card) {
             <input type="checkbox" id="vp-add-deduct-reserve" ${vpForm.deductReserve ? "checked" : ""} />
             <span>−${reservePct}% Reserve abziehen</span>
           </label>
+          <label class="toggle-check-row" style="font-size:12px;" title="Erst für spätere Wochen verwenden – aktuelle Woche bleibt unverändert">
+            <input type="checkbox" id="vp-add-next-week" ${vpForm.availableNextWeek ? "checked" : ""} />
+            <span>⏭️ Erst ab Folgewoche</span>
+          </label>
           <button class="btn btn-sm btn-primary" data-action="vp-save" ${card._busy ? "disabled" : ""}>
             + Vorrat speichern
           </button>
@@ -507,6 +511,8 @@ export function renderTabShop(card) {
                     <div class="shop-main">
                       <div class="shop-title">
                         <span><strong>${esc(vp.display_amount)}</strong> ${esc(vp.canonical_name || vp.name)}</span>
+                        ${vp.source === "auto_pack" && !vp.manual_override ? `<span class="sub-rule-badge">🤖 Auto-Rest</span>` : ""}
+                        ${vp.source_week_start ? `<span class="vp-pill" title="Erst nach Woche ab ${esc(vp.source_week_start)} nutzbar">⏭️ Nach ${esc(vp.source_week_start)}</span>` : ""}
                         ${vp.reserve_pct > 0 ? `<span class="pool-meta">(inkl. −${esc(vp.reserve_pct)}% Reserve)</span>` : ""}
                         ${usedStr ? `<span class="vp-pill">✓ −${esc(usedStr)} verplant</span>` : ""}
                       </div>
@@ -1168,7 +1174,7 @@ export function renderTabProfile(card) {
           <div class="pool-meta">Sicherheitsreserve für Verschnitt/Schwund bei Packungsresten (z. B. 500 g − 150 g − 20% = 250 g nutzbar für nächste Woche).</div>
           <label class="toggle-check-row">
             <input type="checkbox" data-action="profile-vp-auto-leftovers" ${vpAutoLeftovers ? "checked" : ""} />
-            <span>♻️ Flaschenpost-Packungsreste automatisch nach Wochen-Abschluss übernehmen</span>
+            <span>♻️ Flaschenpost-Packungsreste (&gt; ${vpReservePct}%) automatisch für Folgewoche übernehmen</span>
           </label>
         </div>
 

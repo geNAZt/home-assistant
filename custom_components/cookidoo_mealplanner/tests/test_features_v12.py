@@ -623,7 +623,7 @@ class TestFeaturesV12(unittest.TestCase):
 
             sample_calls: list[dict] = []
 
-            async def fake_sample_weekly_candidates(taste_profile, *, llm_queries=None, virtual_pantry=None, per_query_hits=12, max_page=4):
+            async def fake_sample_weekly_candidates(taste_profile, *, llm_queries=None, virtual_pantry=None, target_week_start=None, per_query_hits=12, max_page=4):
                 sample_calls.append({"max_page": max_page, "per_query_hits": per_query_hits})
                 if len(sample_calls) == 1:
                     return [_make_recipe(1), *[_make_recipe(f"disc_{k}") for k in range(1, 9)]]
@@ -713,7 +713,7 @@ class TestFeaturesV12(unittest.TestCase):
                 for i in range(1, 19)
             ]
 
-            async def fake_sample_weekly_candidates(taste_profile, *, llm_queries=None, virtual_pantry=None, per_query_hits=12, max_page=4):
+            async def fake_sample_weekly_candidates(taste_profile, *, llm_queries=None, virtual_pantry=None, target_week_start=None, per_query_hits=12, max_page=4):
                 return list(fresh_med)
 
             async def fake_fetch_details(hits, get_cached, put_cached, *, favorites_ids=None, concurrency=5):

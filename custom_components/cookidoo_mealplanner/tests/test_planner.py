@@ -390,5 +390,81 @@ class TestPlanner(unittest.TestCase):
         self.assertNotIn("tue", badges)
 
 
+    def test_virtual_pantry_week_scoping_in_planner(self) -> None:
+        vp_scoped = [
+            {
+                "id": "vp_feta_w1",
+                "canonical_name": "Feta",
+                "amount": 150.0,
+                "unit": "g",
+                "source_week_start": "2026-12-14",
+            }
+        ]
+        # Same week (2026-12-14) or None -> not eligible
+        self.assertFalse(
+            planner.recipe_matches_virtual_pantry(
+                self.pool["r_med"],
+                self.profile,
+                self.pantry,
+                vp_scoped,
+                target_week_start="2026-12-14",
+            )
+        )
+        # Subsequent week (2026-12-21) -> eligible
+        self.assertTrue(
+            planner.recipe_matches_virtual_pantry(
+                self.pool["r_med"],
+                self.profile,
+                self.pantry,
+                vp_scoped,
+                target_week_start="2026-12-21",
+            )
+        )
+
+        prof_100 = {**deepcopy(self.profile), "synergy_weight": 100, "tag_weight": 0}
+        sc_same = planner.score_recipe_for_slot(
+            self.pool["r_med"],
+            "mon",
+            prof_100,
+            [],
+            self.pantry,
+            set(),
+            {},
+            virtual_pantry=vp_scoped,
+            target_week_start="2026-12-14",
+        )
+        sc_next = planner.score_recipe_for_slot(
+            self.pool["r_med"],
+            "mon",
+            prof_100,
+            [],
+            self.pantry,
+            set(),
+            {},
+            virtual_pantry=vp_scoped,
+            target_week_start="2026-12-21",
+        )
+        self.assertGreater(sc_next, sc_same)
+
+        badges_same = planner.compute_slot_pantry_badges(
+            [{"day_key": "mon", "portions_override": 2, "recipe": self.pool["r_med"]}],
+            self.profile,
+            self.pantry,
+            virtual_pantry=vp_scoped,
+            week_start="2026-12-14",
+        )
+        self.assertEqual(badges_same, {})
+
+        badges_next = planner.compute_slot_pantry_badges(
+            [{"day_key": "mon", "portions_override": 2, "recipe": self.pool["r_med"]}],
+            self.profile,
+            self.pantry,
+            virtual_pantry=vp_scoped,
+            week_start="2026-12-21",
+        )
+        self.assertIn("mon", badges_next)
+        self.assertIn("Feta", badges_next["mon"])
+
+
 if __name__ == "__main__":
     unittest.main()

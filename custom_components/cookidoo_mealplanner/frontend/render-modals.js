@@ -10,7 +10,7 @@ import {
   formatPackQty,
   formatRating,
   matchCustomUnitEntry,
-} from "./constants.js?v=1.6.2";
+} from "./constants.js?v=1.6.3";
 
 export function renderPickerChipsHtml(card) {
   const pm = card._pickerModal;
@@ -341,6 +341,8 @@ export function renderModals(card) {
       (em.unit === "g" || em.unit === "ml" || em.unit === "stk" ? em.unit : "stk");
     const vpDeductRes =
       em.vpDeductReserve !== undefined ? Boolean(em.vpDeductReserve) : !Boolean(elObj);
+    const vpNextWeek =
+      em.vpAvailableNextWeek !== undefined ? Boolean(em.vpAvailableNextWeek) : Boolean(elObj);
 
     return `
         <div class="modal-backdrop" data-action="close-modals">
@@ -375,7 +377,11 @@ export function renderModals(card) {
                 </div>
                 <div class="pool-meta">
                   ${
-                    elObj
+                    vpNextWeek
+                      ? elObj
+                        ? `Aus Packungsrest vorbelegt (${esc(elObj.reserve_pct)}% Reserve bereits abgezogen). Wird erst ab der Folgewoche als Vorrat gezählt – aktuelle Einkaufsliste bleibt unverändert.`
+                        : `Wird erst ab der Folgewoche als Vorrat gezählt – aktuelle Einkaufsliste bleibt unverändert.`
+                      : elObj
                       ? `Aus Packungsrest vorbelegt (${esc(elObj.reserve_pct)}% Reserve bereits abgezogen). Wird sofort als vorhandener Vorrat gezählt und von der aktuellen Einkaufsliste abgezogen.`
                       : `Speichert einen vorhandenen Rest von „${esc(em.canonical_name)}“ als Vorrat und zieht ihn sofort von der aktuellen Einkaufsliste ab.`
                   }
@@ -390,6 +396,10 @@ export function renderModals(card) {
                   <label class="toggle-check-row" style="font-size:12px;">
                     <input type="checkbox" id="modal-vp-deduct-reserve" ${vpDeductRes ? "checked" : ""} />
                     <span>−${reservePct}% Reserve abziehen</span>
+                  </label>
+                  <label class="toggle-check-row" style="font-size:12px;" title="Erst für spätere Wochen verwenden – aktuelle Woche bleibt unverändert">
+                    <input type="checkbox" id="modal-vp-next-week" ${vpNextWeek ? "checked" : ""} />
+                    <span>⏭️ Erst ab Folgewoche</span>
                   </label>
                   <button class="btn btn-sm btn-primary" style="margin-left:auto;" data-action="modal-save-vp" ${card._busy ? "disabled" : ""}>
                     🧊 In Pantry speichern

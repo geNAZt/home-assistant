@@ -296,9 +296,11 @@ def recipe_matches_virtual_pantry(
     taste_profile: dict[str, Any],
     pantry_config: dict[str, list[str]],
     virtual_pantry: list[dict[str, Any]] | None,
+    *,
+    target_week_start: str | None = None,
 ) -> bool:
     """Return True if recipe uses at least one active ingredient from virtual_pantry."""
-    vp_map = build_virtual_pantry_map(virtual_pantry)
+    vp_map = build_virtual_pantry_map(virtual_pantry, target_week_start=target_week_start)
     if not vp_map.get("entries"):
         return False
     return bool(_extract_recipe_vp_matches(recipe, taste_profile, pantry_config, vp_map))
@@ -456,6 +458,7 @@ class _ScoringContext:
         "ingredient_cache",
         "availability_cache",
         "searchable_cache",
+        "target_week_start",
         "vp_map",
         "vp_entries",
         "vp_matches_cache",
@@ -495,6 +498,7 @@ class _ScoringContext:
         availability_cache: dict[str, tuple[list[str], int | None]] | None = None,
         searchable_cache: dict[str, str] | None = None,
         virtual_pantry: list[dict[str, Any]] | None = None,
+        target_week_start: str | None = None,
     ) -> None:
         self.taste_profile = taste_profile
         self.pantry_config = pantry_config
@@ -508,7 +512,10 @@ class _ScoringContext:
         self.ingredient_cache = ingredient_cache
         self.availability_cache = availability_cache if availability_cache is not None else {}
         self.searchable_cache = searchable_cache if searchable_cache is not None else {}
-        self.vp_map = build_virtual_pantry_map(virtual_pantry)
+        self.target_week_start = str(target_week_start or "").strip()[:10] or None
+        self.vp_map = build_virtual_pantry_map(
+            virtual_pantry, target_week_start=self.target_week_start
+        )
         self.vp_entries: dict[str, dict[str, Any]] = self.vp_map.get("entries") or {}
         self.vp_matches_cache: dict[str, dict[str, tuple[str, float, str]]] = {}
         self.vp_base_cache: dict[str, float] = {}
@@ -938,6 +945,7 @@ def score_recipe_for_slot(
     ingredient_cache: dict[str, dict[str, Any]] | None = None,
     availability_cache: dict[str, tuple[list[str], int | None]] | None = None,
     virtual_pantry: list[dict[str, Any]] | None = None,
+    target_week_start: str | None = None,
     jitter: float = 0.0,
 ) -> float:
     """Compute composite preference + synergy + leftover + rating + discovery + time-fit score."""
@@ -951,6 +959,7 @@ def score_recipe_for_slot(
         ingredient_cache=ingredient_cache,
         availability_cache=availability_cache,
         virtual_pantry=virtual_pantry,
+        target_week_start=target_week_start,
     )
     return _score_with_context(
         recipe,
@@ -1084,9 +1093,11 @@ def compute_slot_pantry_badges(
     taste_profile: dict[str, Any],
     pantry_config: dict[str, list[str]],
     virtual_pantry: list[dict[str, Any]] | None = None,
+    *,
+    week_start: str | None = None,
 ) -> dict[str, str]:
     """Compute human-readable German Virtual Pantry consumption badges per day_key."""
-    vp_map = build_virtual_pantry_map(virtual_pantry)
+    vp_map = build_virtual_pantry_map(virtual_pantry, target_week_start=week_start)
     entries = vp_map.get("entries") or {}
     if not entries:
         return {}
@@ -1151,6 +1162,7 @@ def build_alternatives_queue(
     ingredient_cache: dict[str, dict[str, Any]] | None = None,
     availability_cache: dict[str, tuple[list[str], int | None]] | None = None,
     virtual_pantry: list[dict[str, Any]] | None = None,
+    target_week_start: str | None = None,
     exclude_ids: set[str] | None = None,
     boost_ids: set[str] | None = None,
     limit: int = 12,
@@ -1174,6 +1186,7 @@ def build_alternatives_queue(
         ingredient_cache=ingredient_cache,
         availability_cache=availability_cache,
         virtual_pantry=virtual_pantry,
+        target_week_start=target_week_start,
     )
     top = _rank_top_k_with_ctx(
         effective_pool,
@@ -1269,6 +1282,7 @@ def refresh_draft_metadata(
     _pre_recent: set[str] | None = None,
 ) -> dict[str, Any]:
     """Recompute aggregated shopping lists, synergy/pantry badges, substitutions, and alternatives."""
+    ws = str(draft.get("week_start") or "").strip()[:10] or None
     slots = draft.get("slots") or []
     prev_checked: dict[str, bool] = {}
     prev_items_map: dict[str, dict[str, Any]] = {}
@@ -1288,6 +1302,7 @@ def refresh_draft_metadata(
         previous_checked_map=prev_checked,
         previous_items_map=prev_items_map,
         virtual_pantry=virtual_pantry,
+        week_start=ws,
     )
     synergy_cache = _pre_ctx.synergy_cache if _pre_ctx is not None else {}
     synergies = compute_slot_synergy_badges(
@@ -1302,6 +1317,7 @@ def refresh_draft_metadata(
         taste_profile,
         pantry_config,
         virtual_pantry=virtual_pantry,
+        week_start=ws,
     )
 
     searchable_cache = _pre_ctx.searchable_cache if _pre_ctx is not None else {}
@@ -1338,7 +1354,11 @@ def refresh_draft_metadata(
                     confirmed_in_stock.add(str(it["canonical_name"]).lower())
 
     avail_checker = flaschenpost_catalog_index or FlaschenpostCatalogIndex()
-    if _pre_ctx is not None and effective_oos == (_pre_ctx.out_of_stock_terms or set()):
+    if (
+        _pre_ctx is not None
+        and effective_oos == (_pre_ctx.out_of_stock_terms or set())
+        and _pre_ctx.target_week_start == ws
+    ):
         scoring_ctx = _pre_ctx
     else:
         scoring_ctx = _ScoringContext(
@@ -1352,6 +1372,7 @@ def refresh_draft_metadata(
             availability_cache=availability_cache,
             searchable_cache=searchable_cache,
             virtual_pantry=virtual_pantry,
+            target_week_start=ws,
         )
         if _pre_ctx is not None:
             scoring_ctx.type_cache = _pre_ctx.type_cache
@@ -1402,6 +1423,7 @@ def refresh_draft_metadata(
             ingredient_cache=ingredient_cache,
             availability_cache=availability_cache,
             virtual_pantry=virtual_pantry,
+            target_week_start=ws,
             exclude_ids=exclude_suggestion_ids if is_force_day else None,
             boost_ids=boost_recipe_ids if is_force_day else None,
             _scoring_ctx=scoring_ctx,
@@ -1483,6 +1505,7 @@ def generate_week_plan(
         availability_cache=availability_cache,
         searchable_cache=searchable_cache,
         virtual_pantry=virtual_pantry,
+        target_week_start=week_start.isoformat(),
     )
 
     # Pass 1: Keep locked slots first so unlocked slots synergize with them
@@ -1663,6 +1686,7 @@ def swap_slot_recipe(
     virtual_pantry: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Swap a single day slot either with next smart alternative or explicit recipe_id."""
+    ws = str(draft.get("week_start") or "").strip()[:10] or None
     slots = draft.get("slots") or []
     target_slot = next((s for s in slots if s["day_key"] == day_key), None)
     if target_slot is None:
@@ -1716,6 +1740,7 @@ def swap_slot_recipe(
                     ingredient_cache=ingredient_cache,
                     availability_cache=availability_cache_sw,
                     virtual_pantry=virtual_pantry,
+                    target_week_start=ws,
                 )
                 top = _rank_top_k_with_ctx(
                     fresh_pool,
@@ -1781,6 +1806,7 @@ def swap_slot_recipe(
                     ingredient_cache=ingredient_cache,
                     availability_cache=availability_cache_fb,
                     virtual_pantry=virtual_pantry,
+                    target_week_start=ws,
                 )
                 top_fb = _rank_top_k_with_ctx(
                     pool,

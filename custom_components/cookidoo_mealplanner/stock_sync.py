@@ -654,6 +654,9 @@ class FlaschenpostStockMixin:
                     self._clear_sku_on_item(item, not_found=True)
 
             self._update_slot_availability_warnings(draft)
+            vp_changed, _ = self._sync_auto_virtual_pantry_from_draft(draft)
+            if vp_changed:
+                self._refresh_subsequent_drafts(str(draft.get("week_start") or ""))
             await self.store.async_save_data()
             self.async_set_updated_data(self.build_status_summary())
 
@@ -800,14 +803,14 @@ class FlaschenpostStockMixin:
             if isinstance(d, dict) and d not in drafts:
                 drafts.append(d)
 
-        matching_items: list[dict[str, Any]] = []
+        matching_pairs: list[tuple[dict[str, Any], dict[str, Any]]] = []
         for d in drafts:
             for bucket in ("to_buy", "pantry_check", "ignored"):
                 for item in d.get(bucket) or []:
                     if item.get("stock_article_id") == aid:
-                        matching_items.append(item)
+                        matching_pairs.append((d, item))
 
-        if matching_items:
+        if matching_pairs:
             res_list = await self._async_resolve_items(
                 [
                     {
@@ -815,19 +818,26 @@ class FlaschenpostStockMixin:
                         "amount": float(it.get("amount") or 1.0),
                         "unit": str(it.get("unit") or ""),
                     }
-                    for it in matching_items
+                    for _, it in matching_pairs
                 ],
                 only_available=False,
             )
             if res_list:
                 cat_prod = self._fp_catalog_index().get_by_article_id(aid) or {}
-                for it, re_entry in zip(matching_items, res_list):
+                touched_drafts: list[dict[str, Any]] = []
+                for (parent_draft, it), re_entry in zip(matching_pairs, res_list):
                     if not isinstance(re_entry, dict) or re_entry.get("status") != "resolved":
                         continue
                     merged_prod = self._merge_resolved_product(
                         cat_prod, re_entry, article_id=aid
                     )
                     self._apply_sku_to_item(it, merged_prod, resolved_entry=re_entry)
+                    if parent_draft not in touched_drafts:
+                        touched_drafts.append(parent_draft)
+                for td in touched_drafts:
+                    vp_changed, _ = self._sync_auto_virtual_pantry_from_draft(td)
+                    if vp_changed:
+                        self._refresh_subsequent_drafts(str(td.get("week_start") or ""))
 
         await self.store.async_save_data()
         self.async_set_updated_data(self.build_status_summary())

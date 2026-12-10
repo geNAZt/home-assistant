@@ -1,7 +1,7 @@
 /**
  * Cookidoo Mealplanner - HelloFresh-style Weekly Meal Planner Card
  * Zero-build Vanilla ES Module Web Component for Home Assistant
- * Version: 1.6.2
+ * Version: 1.6.3
  */
 
 import {
@@ -13,8 +13,8 @@ import {
   findSubstitutionRule,
   formatPackQty,
   matchCustomUnitEntry,
-} from "./constants.js?v=1.6.2";
-import { CARD_STYLES } from "./styles.js?v=1.6.2";
+} from "./constants.js?v=1.6.3";
+import { CARD_STYLES } from "./styles.js?v=1.6.3";
 import {
   renderTabProfile,
   renderTabShop,
@@ -22,13 +22,13 @@ import {
   renderTabWeek,
   renderTrainerChipsHtml,
   renderTrainerResultsHtml,
-} from "./render-tabs.js?v=1.6.2";
+} from "./render-tabs.js?v=1.6.3";
 import {
   renderModals,
   renderPickerChipsHtml,
   renderPickerResultsHtml,
   renderSkuResultsHtml,
-} from "./render-modals.js?v=1.6.2";
+} from "./render-modals.js?v=1.6.3";
 
 class CookidooMealplannerCard extends HTMLElement {
   constructor() {
@@ -47,7 +47,7 @@ class CookidooMealplannerCard extends HTMLElement {
     this._toastTimer = null;
     this._ignoredExpanded = false;
     this._vpCoveredExpanded = false;
-    this._vpForm = { name: "", amount: "", unit: "g", deductReserve: true };
+    this._vpForm = { name: "", amount: "", unit: "g", deductReserve: true, availableNextWeek: false, sourceItemKey: null };
     this._addToCartChecked = false;
     this._commitProgress = null;
 
@@ -339,6 +339,7 @@ class CookidooMealplannerCard extends HTMLElement {
     const vpAmtEl = root.getElementById("modal-vp-amount");
     const vpUnitEl = root.getElementById("modal-vp-unit");
     const vpResEl = root.getElementById("modal-vp-deduct-reserve");
+    const vpNextEl = root.getElementById("modal-vp-next-week");
     if (amtEl) em.amount = amtEl.value;
     if (unitEl) em.unit = unitEl.value;
     if (catEl) em.category = catEl.value;
@@ -353,6 +354,7 @@ class CookidooMealplannerCard extends HTMLElement {
     if (vpAmtEl) em.vpAmountInput = vpAmtEl.value;
     if (vpUnitEl) em.vpUnitInput = vpUnitEl.value;
     if (vpResEl) em.vpDeductReserve = Boolean(vpResEl.checked);
+    if (vpNextEl) em.vpAvailableNextWeek = Boolean(vpNextEl.checked);
   }
 
   _syncEditItemModalFromState() {
@@ -715,6 +717,7 @@ class CookidooMealplannerCard extends HTMLElement {
 
       if (target.id === "vp-add-name") {
         this._vpForm.name = target.value;
+        this._vpForm.sourceItemKey = null;
         return;
       }
       if (target.id === "vp-add-amount") {
@@ -765,6 +768,10 @@ class CookidooMealplannerCard extends HTMLElement {
         this._vpForm.deductReserve = Boolean(target.checked);
         return;
       }
+      if (target.id === "vp-add-next-week") {
+        this._vpForm.availableNextWeek = Boolean(target.checked);
+        return;
+      }
 
       if (this._editItemModal) {
         if (target.id === "edit-item-unit") {
@@ -785,6 +792,12 @@ class CookidooMealplannerCard extends HTMLElement {
         }
         if (target.id === "modal-vp-deduct-reserve") {
           this._editItemModal.vpDeductReserve = Boolean(target.checked);
+          return;
+        }
+        if (target.id === "modal-vp-next-week") {
+          this._snapshotEditItemForm();
+          this._editItemModal.vpAvailableNextWeek = Boolean(target.checked);
+          this._render();
           return;
         }
         if (target.id === "sku-custom-unit") {
@@ -1224,6 +1237,11 @@ class CookidooMealplannerCard extends HTMLElement {
         const deductReserve = deductReserveEl
           ? Boolean(deductReserveEl.checked)
           : Boolean(this._vpForm.deductReserve);
+        const nextWeekEl = root?.getElementById("vp-add-next-week");
+        const availableNextWeek = nextWeekEl
+          ? Boolean(nextWeekEl.checked)
+          : Boolean(this._vpForm.availableNextWeek);
+        const sourceItemKey = availableNextWeek ? this._vpForm.sourceItemKey || null : null;
         if (!name) {
           this._showToast("Bitte eine Zutat angeben.", true);
           break;
@@ -1240,11 +1258,20 @@ class CookidooMealplannerCard extends HTMLElement {
             amount: amt,
             unit,
             deduct_reserve: deductReserve,
+            available_next_week: availableNextWeek,
+            ...(sourceItemKey ? { source_item_key: sourceItemKey } : {}),
           },
           `„${name}“ in Virtueller Pantry gespeichert 🧊`
         );
         if (resp) {
-          this._vpForm = { name: "", amount: "", unit: "g", deductReserve: true };
+          this._vpForm = {
+            name: "",
+            amount: "",
+            unit: "g",
+            deductReserve: true,
+            availableNextWeek: false,
+            sourceItemKey: null,
+          };
           this._render();
         }
         break;
@@ -1301,6 +1328,8 @@ class CookidooMealplannerCard extends HTMLElement {
             amount: String(elObj.amount),
             unit: elObj.unit === "g" || elObj.unit === "ml" || elObj.unit === "stk" ? elObj.unit : "g",
             deductReserve: false,
+            availableNextWeek: true,
+            sourceItemKey: found.item_key || null,
           };
         } else {
           const u = found.unit === "g" || found.unit === "ml" || found.unit === "stk" ? found.unit : "stk";
@@ -1310,6 +1339,8 @@ class CookidooMealplannerCard extends HTMLElement {
             amount: a,
             unit: u,
             deductReserve: true,
+            availableNextWeek: false,
+            sourceItemKey: null,
           };
         }
         this._render();
@@ -1339,6 +1370,11 @@ class CookidooMealplannerCard extends HTMLElement {
         const unit = root.getElementById("modal-vp-unit")?.value ?? em.vpUnitInput ?? "g";
         const deductResEl = root.getElementById("modal-vp-deduct-reserve");
         const deductReserve = deductResEl ? Boolean(deductResEl.checked) : Boolean(em.vpDeductReserve);
+        const nextWeekEl = root.getElementById("modal-vp-next-week");
+        const availableNextWeek = nextWeekEl
+          ? Boolean(nextWeekEl.checked)
+          : Boolean(em.vpAvailableNextWeek);
+        const sourceItemKey = availableNextWeek && em.item_key ? em.item_key : null;
         const amt = Number(amtRaw);
         if (!amtRaw || !Number.isFinite(amt) || amt <= 0) {
           this._showToast("Bitte eine gültige Vorrats-Menge (> 0) eingeben.", true);
@@ -1353,6 +1389,8 @@ class CookidooMealplannerCard extends HTMLElement {
             amount: amt,
             unit,
             deduct_reserve: deductReserve,
+            available_next_week: availableNextWeek,
+            ...(sourceItemKey ? { source_item_key: sourceItemKey } : {}),
           },
           `„${itemName}“ in Virtuelle Pantry übernommen 🧊`
         );
@@ -1499,6 +1537,7 @@ class CookidooMealplannerCard extends HTMLElement {
             vpAmountInput: defaultVpAmount,
             vpUnitInput: defaultVpUnit,
             vpDeductReserve: defaultVpReserve,
+            vpAvailableNextWeek: Boolean(elObj),
           };
           this._render();
           await this._runSkuSearch();

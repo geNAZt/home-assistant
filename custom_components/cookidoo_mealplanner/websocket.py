@@ -539,6 +539,9 @@ async def ws_save_ingredient_replacement(
         ),
         vol.Optional("deduct_reserve", default=False): bool,
         vol.Optional("note"): vol.Any(None, str),
+        vol.Optional("available_next_week", default=False): bool,
+        vol.Optional("source_week_start"): vol.Any(None, str),
+        vol.Optional("source_item_key"): vol.Any(None, str),
         vol.Optional("config_entry_id"): str,
     }
 )
@@ -558,6 +561,9 @@ async def ws_save_virtual_pantry_item(
             unit=str(msg.get("unit") or "g"),
             deduct_reserve=bool(msg.get("deduct_reserve", False)),
             note=msg.get("note"),
+            available_next_week=bool(msg.get("available_next_week", False)),
+            source_week_start=msg.get("source_week_start"),
+            source_item_key=msg.get("source_item_key"),
         )
         connection.send_result(msg["id"], state)
     except Exception as err:

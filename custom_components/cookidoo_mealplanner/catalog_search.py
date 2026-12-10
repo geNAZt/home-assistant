@@ -15,6 +15,7 @@ from urllib.parse import quote, quote_plus, urlencode, urlsplit
 from aiohttp import ClientError, ClientSession
 from cookidoo_api import Cookidoo
 
+from .normalizer import filter_virtual_pantry_for_week
 from .const import (
     ALL_COOKIDOO_CATEGORIES,
     COOKIDOO_ALGOLIA_APP_ID,
@@ -393,6 +394,7 @@ def build_sampling_queries(
     *,
     llm_queries: list[str] | None = None,
     virtual_pantry: list[dict[str, Any]] | None = None,
+    target_week_start: str | None = None,
     count: int = 7,
     max_page: int = 4,
 ) -> list[dict[str, Any]]:
@@ -412,10 +414,11 @@ def build_sampling_queries(
     # 0. Prioritize active Virtual Pantry leftover ingredients weighted by synergy_weight
     raw_syn = taste_profile.get("synergy_weight")
     synergy_w = int(raw_syn if raw_syn is not None else 50)
-    if synergy_w > 0 and virtual_pantry:
+    vp_eligible = filter_virtual_pantry_for_week(virtual_pantry, target_week_start)
+    if synergy_w > 0 and vp_eligible:
         active_vp = [
             e
-            for e in virtual_pantry
+            for e in vp_eligible
             if isinstance(e, dict)
             and float(e.get("amount") or 0.0) > 0.01
             and str(e.get("canonical_name") or e.get("name") or "").strip()
@@ -911,6 +914,7 @@ class CookidooCatalogSearchClient:
         *,
         llm_queries: list[str] | None = None,
         virtual_pantry: list[dict[str, Any]] | None = None,
+        target_week_start: str | None = None,
         per_query_hits: int = 12,
         max_page: int = 4,
     ) -> list[dict[str, Any]]:
@@ -938,6 +942,7 @@ class CookidooCatalogSearchClient:
             taste_profile,
             llm_queries=llm_queries,
             virtual_pantry=virtual_pantry,
+            target_week_start=target_week_start,
             count=7,
             max_page=max_page,
         )

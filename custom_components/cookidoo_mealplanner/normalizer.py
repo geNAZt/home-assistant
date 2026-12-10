@@ -1355,6 +1355,39 @@ def _vp_min_threshold(unit: str) -> float:
     return 1.0 if unit == "stk" else 5.0
 
 
+def is_vp_entry_eligible_for_week(
+    entry: dict[str, Any], target_week_start: str | None
+) -> bool:
+    """Return True if a Virtual Pantry entry is available for target_week_start.
+
+    Entries without ``source_week_start`` represent existing household leftovers and are
+    immediately eligible in every week. Entries tagged with ``source_week_start`` only
+    become eligible in strictly later weeks (``target_week_start > source_week_start``)
+    so a week never consumes surplus created by its own orders.
+    """
+    if not isinstance(entry, dict):
+        return False
+    src_ws = str(entry.get("source_week_start") or "").strip()[:10]
+    if not src_ws:
+        return True
+    target_ws = str(target_week_start or "").strip()[:10]
+    if not target_ws:
+        return True
+    return target_ws > src_ws
+
+
+def filter_virtual_pantry_for_week(
+    virtual_pantry: list[dict[str, Any]] | None,
+    target_week_start: str | None,
+) -> list[dict[str, Any]]:
+    """Return subset of Virtual Pantry entries eligible for ``target_week_start``."""
+    return [
+        entry
+        for entry in (virtual_pantry or [])
+        if isinstance(entry, dict) and is_vp_entry_eligible_for_week(entry, target_week_start)
+    ]
+
+
 def normalize_virtual_pantry_input(
     name: str,
     amount: float,
@@ -1364,6 +1397,9 @@ def normalize_virtual_pantry_input(
     reserve_pct: float = 20.0,
     item_id: str | None = None,
     source: str = "manual",
+    source_week_start: str | None = None,
+    source_item_key: str | None = None,
+    manual_override: bool = False,
     note: str | None = None,
     created_at: str | None = None,
     updated_at: str | None = None,
@@ -1390,6 +1426,9 @@ def normalize_virtual_pantry_input(
         if norm_unit == "stk":
             disp = f"{disp} Stk."
 
+    src_ws = str(source_week_start or "").strip()[:10] or None
+    src_ik = str(source_item_key or "").strip() or None
+
     return {
         "id": item_id or uuid4().hex[:12],
         "canonical_name": canonical,
@@ -1401,6 +1440,9 @@ def normalize_virtual_pantry_input(
         "unit": norm_unit,
         "display_amount": disp,
         "source": source,
+        "source_week_start": src_ws,
+        "source_item_key": src_ik,
+        "manual_override": bool(manual_override),
         "note": (str(note).strip() if note else None) or None,
         "created_at": created_at,
         "updated_at": updated_at,
@@ -1479,6 +1521,10 @@ def compute_item_pack_leftover(
         return None
 
     pct = max(0.0, min(90.0, float(reserve_pct)))
+    surplus_pct = ((delivered_total - needed) / delivered_total) * 100.0
+    if surplus_pct <= pct + 1e-9:
+        return None
+
     reserve_amt = delivered_total * (pct / 100.0)
     raw_usable = delivered_total - needed - reserve_amt
     if raw_usable <= 0:
@@ -1504,11 +1550,14 @@ def compute_item_pack_leftover(
         "used_amount": round(needed, 1) if unit in ("g", "ml") else round(needed, 2),
         "reserve_pct": round(pct, 1),
         "reserve_amount": round(reserve_amt, 1) if unit in ("g", "ml") else round(reserve_amt, 2),
+        "surplus_pct": round(surplus_pct, 1),
     }
 
 
 def build_virtual_pantry_map(
     virtual_pantry: list[dict[str, Any]] | None,
+    *,
+    target_week_start: str | None = None,
 ) -> dict[str, Any]:
     """Build fast lookup structure for virtual pantry matching and depletion."""
     entries: dict[str, dict[str, Any]] = {}
@@ -1516,7 +1565,7 @@ def build_virtual_pantry_map(
     compact: dict[tuple[str, str], str] = {}
 
     for raw in virtual_pantry or []:
-        if not isinstance(raw, dict):
+        if not is_vp_entry_eligible_for_week(raw, target_week_start):
             continue
         try:
             amt = float(raw.get("amount") or 0.0)
@@ -1620,6 +1669,7 @@ def aggregate_week_ingredients(
     previous_checked_map: dict[str, bool] | None = None,
     previous_items_map: dict[str, dict[str, Any]] | None = None,
     virtual_pantry: list[dict[str, Any]] | None = None,
+    week_start: str | None = None,
 ) -> dict[str, Any]:
     """Aggregate, scale, substitute, and classify ingredients across planned week slots.
 
@@ -1789,7 +1839,7 @@ def aggregate_week_ingredients(
     ignored: list[dict[str, Any]] = []
     pantry_covered: list[dict[str, Any]] = []
 
-    vp_map = build_virtual_pantry_map(virtual_pantry)
+    vp_map = build_virtual_pantry_map(virtual_pantry, target_week_start=week_start)
     prev_items = previous_items_map or {}
     cache_map = ingredient_cache or {}
 
@@ -1807,7 +1857,12 @@ def aggregate_week_ingredients(
         vp_used = 0.0
         vp_id: str | None = None
         vp_item_name: str | None = None
-        if entry["pantry_bucket"] in ("to_buy", "pantry_check") and total_needed > 0 and vp_map["entries"]:
+        if (
+            entry["pantry_bucket"] in ("to_buy", "pantry_check")
+            and total_needed > 0
+            and unit in ("g", "ml", "stk")
+            and vp_map["entries"]
+        ):
             vp_hit = match_virtual_pantry_entry(vp_map, entry["canonical_name"], unit)
             if vp_hit is not None and vp_hit["remaining_amount"] > 0.01:
                 deduct = min(total_needed, float(vp_hit["remaining_amount"]))
