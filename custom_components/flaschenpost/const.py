@@ -7,6 +7,8 @@ from datetime import timedelta
 DOMAIN = "flaschenpost"
 
 BASE_URL = "https://www.flaschenpost.de"
+FLASCHENPOST_LOGIN_URL = f"{BASE_URL}/auth/login"
+FLASCHENPOST_TOKEN_REFRESH_URL = f"{BASE_URL}/api/account/refresh"
 FRONTEND_VERSION = "v-2026-12-08t19:43:23.931z"
 APP_USER_AGENT = (
     "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 "
@@ -60,15 +62,18 @@ SORT_OPTIONS = [
 
 # Shopping list item amount/unit categories
 UNIT_TYPE_UNIT = "unit"
+UNIT_TYPE_PACK = "pack"
 UNIT_TYPE_WEIGHT_G = "weight_g"
 UNIT_TYPE_VOLUME_ML = "volume_ml"
 UNIT_TYPE_CRATE = "crate"
+UNIT_TYPE_CUSTOM_PREFIX = "custom:"
 
 DEFAULT_SHOPPING_LIST_NAME = "Shopping list"
 
-# Polling intervals
+# Polling & cache intervals
 SCAN_INTERVAL_IDLE = timedelta(minutes=5)
 SCAN_INTERVAL_ACTIVE_DELIVERY = timedelta(seconds=60)
+CATALOG_CACHE_DEFAULT_MAX_AGE_HOURS = 24.0
 
 # Article origin enum (_b in webshop bundle)
 ORIGIN_UNKNOWN = 0
@@ -77,13 +82,21 @@ ORIGIN_FAVORITES = 15
 ORIGIN_CART = 16
 ORIGIN_REORDER = 20
 
-# Storage for local HA Flaschenpost shopping lists
+# Storage for local HA Flaschenpost shopping lists and persisted auth session
 STORAGE_VERSION = 2
 STORAGE_KEY_PREFIX = f"{DOMAIN}_shopping_list"
+AUTH_STORAGE_VERSION = 1
+AUTH_STORAGE_KEY_PREFIX = f"{DOMAIN}_auth"
+
+# Repairs issue IDs / translation keys
+ISSUE_CLOUDFLARE_LOGIN_REQUIRED = "cloudflare_login_required"
 
 # Service names
 SERVICE_SEARCH_PRODUCTS = "search_products"
 SERVICE_GET_CATEGORIES = "get_categories"
+SERVICE_GET_CATALOG = "get_catalog"
+SERVICE_GET_PRODUCTS = "get_products"
+SERVICE_RESOLVE_ITEMS = "resolve_items"
 SERVICE_GET_FAVORITES = "get_favorites"
 SERVICE_CREATE_NEW_CART = "create_new_cart"
 SERVICE_ADD_TO_CART = "add_to_cart"
@@ -103,5 +116,8 @@ SERVICE_ADD_COUPON = "add_coupon"
 SERVICE_GET_COUPONS = "get_coupons"
 SERVICE_DELETE_COUPON = "delete_coupon"
 SERVICE_COMPLETE_3DS_ORDER = "complete_3ds_order"
+SERVICE_SET_SKU_CUSTOM_AMOUNT = "set_sku_custom_amount"
+SERVICE_GET_SKU_CUSTOM_AMOUNTS = "get_sku_custom_amounts"
+SERVICE_DELETE_SKU_CUSTOM_AMOUNT = "delete_sku_custom_amount"
 
 DEFAULT_ITEM_WEIGHT: float = 1.0
