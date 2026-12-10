@@ -8,6 +8,7 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.util import dt as dt_util
 
 from .flaschenpost_catalog import (
     FlaschenpostCatalogIndex,
@@ -653,6 +654,8 @@ class FlaschenpostStockMixin:
                 else:
                     self._clear_sku_on_item(item, not_found=True)
 
+            # Marks this week's list as SKU-checked so the card won't auto-trigger again
+            draft["stock_checked_at"] = dt_util.utcnow().isoformat()
             self._update_slot_availability_warnings(draft)
             vp_changed, _ = self._sync_auto_virtual_pantry_from_draft(draft)
             if vp_changed:

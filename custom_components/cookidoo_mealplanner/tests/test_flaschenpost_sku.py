@@ -820,7 +820,10 @@ class TestFlaschenpostSku(unittest.TestCase):
             )
 
             # B. Run stock check
+            self.assertNotIn("stock_checked_at", st.current_week_draft)
             await coord._async_run_stock_check()
+            # Card relies on this marker to skip the automatic SKU check on open
+            self.assertTrue(st.current_week_draft.get("stock_checked_at"))
             by_name = {it["canonical_name"]: it for it in st.current_week_draft["to_buy"]}
 
             # Sojasprossen -> #2001 (# not Alpro Soja Pudding!)

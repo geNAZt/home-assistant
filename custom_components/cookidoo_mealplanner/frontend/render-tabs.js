@@ -14,7 +14,7 @@ import {
   formatRating,
   formatSubstitutionRuleSummary,
   parseSubstitutionRule,
-} from "./constants.js?v=1.6.4";
+} from "./constants.js?v=1.6.5";
 
 export function renderWeekNavBar(card) {
   const state = card._state;
@@ -462,7 +462,7 @@ export function renderTabShop(card) {
             📦 Katalog laden
           </button>
           <button class="btn btn-sm" data-action="recheck-stock" ${card._busy ? "disabled" : ""}>
-            🔄 SKUs prüfen
+            ${card._stockChecking ? "⏳ SKUs werden geprüft…" : "🔄 SKUs prüfen"}
           </button>
         </div>
       </div>

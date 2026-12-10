@@ -25,6 +25,7 @@ from .catalog_search import (
     get_catalog_crawl_slices,
 )
 from .const import (
+    AUTO_PLAN_LOOKAHEAD_WEEKS,
     CONF_AUTO_ADD_TO_CART,
     CONF_CLEAR_CALENDAR_ON_COMMIT,
     CONF_COUNTRY,
@@ -157,6 +158,8 @@ class CookidooMealplannerCoordinator(
         self._replenish_task: asyncio.Task[None] | None = None
         self._translate_task: asyncio.Task[None] | None = None
         self._cron_task: asyncio.Task[None] | None = None
+        self._auto_plan_task: asyncio.Task[None] | None = None
+        self._auto_plan_pending: set[str] = set()
         self._cron_unsub: Callable[[], None] | None = None
         self._pending_translate_ids: set[str] = set()
         self._attempted_translate_ids: set[str] = set()
@@ -235,6 +238,7 @@ class CookidooMealplannerCoordinator(
             self._fp_catalog_task,
             self._replenish_task,
             self._translate_task,
+            self._auto_plan_task,
         ):
             if task and not task.done():
                 task.cancel()
@@ -679,6 +683,8 @@ class CookidooMealplannerCoordinator(
                     "week_label": lbl,
                     "status": st,
                     "planned_count": planned,
+                    "auto_plan": ws >= base_monday.isoformat()
+                    and self._week_needs_auto_plan(ws),
                 }
             )
 
@@ -719,6 +725,7 @@ class CookidooMealplannerCoordinator(
             "selected_week_start": selected_ws,
             "selected_week_label": selected_label,
             "available_weeks": available_weeks,
+            "auto_plan_from": base_monday.isoformat(),
             "draft": selected_draft,
             "profile": self.store.taste_profile,
             "pantry": self.store.pantry_config,
@@ -822,6 +829,10 @@ class CookidooMealplannerCoordinator(
             except Exception as err:
                 _LOGGER.warning("Initial automatic week generation deferred: %s", err)
 
+        # Roll the planning window forward once a week is over: keep the current
+        # planning week plus the following weeks drafted (in the background).
+        self._schedule_auto_plan_weeks(self._auto_plan_window_start(), include_start=True)
+
         if (
             self.verify_warehouse_stock
             and not (self._fp_catalog.get("products") or {})
@@ -856,8 +867,76 @@ class CookidooMealplannerCoordinator(
             self._schedule_background_translation(week_start=new_ws)
 
         await self.store.async_save_data()
+
+        if new_d >= self._auto_plan_window_start():
+            if self._week_needs_auto_plan(new_ws):
+                self._auto_plan_pending.discard(new_ws)
+                try:
+                    await self.async_generate_week(
+                        target_week_start=new_d, skip_if_planned=True
+                    )
+                except Exception as err:  # noqa: BLE001 - keep week switch usable
+                    _LOGGER.warning(
+                        "Automatic planning of selected week %s failed: %s", new_ws, err
+                    )
+            self._schedule_auto_plan_weeks(new_d, include_start=False)
+
         self.async_set_updated_data(self.build_status_summary())
         return self.get_full_ui_state()
+
+    def _auto_plan_window_start(self) -> date:
+        """Return the first week that is eligible for automatic planning."""
+        return compute_target_week_start(dt_util.now().date())
+
+    def _week_needs_auto_plan(self, week_start: str) -> bool:
+        """Return True if a week has no draft or only slots without recipes.
+
+        A draft whose slots were all removed by the user (no active days) is
+        treated as intentionally empty and is never auto-planned.
+        """
+        draft = self.store.week_drafts.get(week_start)
+        if draft is None:
+            return True
+        slots = draft.get("slots") or []
+        return bool(slots) and not any(s.get("recipe") for s in slots)
+
+    def _schedule_auto_plan_weeks(
+        self, start: date, *, include_start: bool
+    ) -> None:
+        """Queue background planning for ``start`` (optional) and the next lookahead weeks."""
+        min_week = self._auto_plan_window_start()
+        first_offset = 0 if include_start else 1
+        for offset in range(first_offset, AUTO_PLAN_LOOKAHEAD_WEEKS + 1):
+            week = start + timedelta(weeks=offset)
+            ws = week.isoformat()
+            if week >= min_week and self._week_needs_auto_plan(ws):
+                self._auto_plan_pending.add(ws)
+        if not self._auto_plan_pending:
+            return
+        if self._auto_plan_task and not self._auto_plan_task.done():
+            return
+        self._auto_plan_task = self._create_background_task(
+            self._async_run_auto_plan(),
+            name="cookidoo_mealplanner_auto_plan_weeks",
+        )
+
+    async def _async_run_auto_plan(self) -> None:
+        """Generate drafts for queued weeks sequentially (earliest first)."""
+        while self._auto_plan_pending:
+            ws = min(self._auto_plan_pending)
+            self._auto_plan_pending.discard(ws)
+            if not self._week_needs_auto_plan(ws):
+                continue
+            try:
+                await self.async_generate_week(
+                    target_week_start=date.fromisoformat(ws),
+                    select=False,
+                    skip_if_planned=True,
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as err:  # noqa: BLE001 - background best effort
+                _LOGGER.warning("Automatic planning of week %s failed: %s", ws, err)
 
     async def async_learn_profile_from_favorites(
         self, *, apply_changes: bool = True
@@ -1016,9 +1095,24 @@ class CookidooMealplannerCoordinator(
         target_week_start: date | None = None,
         ignore_existing_locks: bool = False,
         notify: bool = True,
+        select: bool = True,
+        skip_if_planned: bool = False,
     ) -> dict[str, Any]:
-        """Generate a new weekly meal plan draft for the target/selected week."""
+        """Generate a new weekly meal plan draft for the target/selected week.
+
+        ``select=False`` keeps the currently selected week (background planning).
+        ``skip_if_planned=True`` returns the existing draft if the week got planned
+        while waiting for the generate lock (avoids double generation).
+        """
         async with self._generate_lock:
+            if skip_if_planned:
+                ws_check = (
+                    target_week_start - timedelta(days=target_week_start.weekday())
+                    if target_week_start is not None
+                    else date.fromisoformat(self.store.selected_week_start)
+                ).isoformat()
+                if not self._week_needs_auto_plan(ws_check):
+                    return self.store.week_drafts[ws_check]
             self.is_generating = True
             if notify:
                 self.async_set_updated_data(self.build_status_summary())
@@ -1155,11 +1249,12 @@ class CookidooMealplannerCoordinator(
                     extra_cooldown_ids=extra_cooldown,
                     virtual_pantry=vp_items,
                 )
-                self.store.set_week_draft(draft, select=True)
+                self.store.set_week_draft(draft, select=select)
                 await self.store.async_save_data()
                 if self.llm.is_configured:
                     self._schedule_background_translation(week_start=ws_iso)
-                self._schedule_stock_check()
+                if ws_iso == self.store.selected_week_start:
+                    self._schedule_stock_check()
                 return draft
             finally:
                 self.is_generating = False

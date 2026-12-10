@@ -1,7 +1,7 @@
 /**
  * Cookidoo Mealplanner - HelloFresh-style Weekly Meal Planner Card
  * Zero-build Vanilla ES Module Web Component for Home Assistant
- * Version: 1.6.4
+ * Version: 1.6.5
  */
 
 import {
@@ -13,8 +13,8 @@ import {
   findSubstitutionRule,
   formatPackQty,
   matchCustomUnitEntry,
-} from "./constants.js?v=1.6.4";
-import { CARD_STYLES } from "./styles.js?v=1.6.4";
+} from "./constants.js?v=1.6.5";
+import { CARD_STYLES } from "./styles.js?v=1.6.5";
 import {
   renderTabProfile,
   renderTabShop,
@@ -22,13 +22,13 @@ import {
   renderTabWeek,
   renderTrainerChipsHtml,
   renderTrainerResultsHtml,
-} from "./render-tabs.js?v=1.6.4";
+} from "./render-tabs.js?v=1.6.5";
 import {
   renderModals,
   renderPickerChipsHtml,
   renderPickerResultsHtml,
   renderSkuResultsHtml,
-} from "./render-modals.js?v=1.6.4";
+} from "./render-modals.js?v=1.6.5";
 
 const VP_VISIBLE_STORAGE_KEY = "cookidoo_mealplanner.vp_visible";
 
@@ -53,6 +53,8 @@ class CookidooMealplannerCard extends HTMLElement {
     this._vpForm = { name: "", amount: "", unit: "g", deductReserve: true, availableNextWeek: false, sourceItemKey: null };
     this._addToCartChecked = false;
     this._commitProgress = null;
+    this._stockChecking = false;
+    this._autoStockCheckWeeks = new Set(); // week_start keys already auto-checked this session
 
     // Favorite Trainer tab state
     this._trainerFilter = "loved"; // "loved" | "favorites" | "unrated" | "banned" | "search"
@@ -210,6 +212,39 @@ class CookidooMealplannerCard extends HTMLElement {
     }
   }
 
+  /** Resolve the ISO week start a select_week payload will switch to. */
+  _targetWeekStart(payload) {
+    if (payload.target_week_start) return String(payload.target_week_start).slice(0, 10);
+    const cur = this._state?.selected_week_start;
+    if (!cur) return null;
+    const d = new Date(`${cur}T00:00:00Z`);
+    d.setUTCDate(d.getUTCDate() + 7 * Number(payload.offset_weeks || 0));
+    return d.toISOString().slice(0, 10);
+  }
+
+  /** True if the backend will auto-plan the target week when it gets selected. */
+  _willAutoPlanWeek(weekStart) {
+    if (!weekStart) return false;
+    const entry = (this._state?.available_weeks || []).find((w) => w.week_start === weekStart);
+    if (entry) return Boolean(entry.auto_plan);
+    const from = this._state?.auto_plan_from;
+    return Boolean(from) && weekStart >= from;
+  }
+
+  /** Switch week; unplanned upcoming weeks are planned automatically by the backend. */
+  async _selectWeek(payload) {
+    this._commitProgress = null;
+    const autoPlan = this._willAutoPlanWeek(this._targetWeekStart(payload));
+    if (autoPlan) {
+      this._showToast("📅 Woche wird automatisch geplant…");
+    }
+    await this._callWsAction(
+      { type: "cookidoo_mealplanner/select_week", ...payload },
+      autoPlan ? "Woche automatisch geplant 🎲" : null,
+      autoPlan ? 120000 : 60000
+    );
+  }
+
   async _callWsAction(wsPayload, successMsg = null, timeoutMs = 60000) {
     if (!this._hass) return null;
     this._busy = true;
@@ -314,6 +349,56 @@ class CookidooMealplannerCard extends HTMLElement {
     }
   }
 
+
+  async _recheckStock(successMsg) {
+    this._stockChecking = true;
+    try {
+      return await this._callWsAction(
+        { type: "cookidoo_mealplanner/recheck_stock" },
+        successMsg,
+        90000
+      );
+    } finally {
+      this._stockChecking = false;
+      this._render();
+    }
+  }
+
+  /** True if the week's shopping list has items but no SKU check has ever run for it. */
+  static _draftNeedsStockCheck(draft) {
+    if (!draft || draft.status === "committed" || draft.stock_checked_at) return false;
+    const items = [
+      ...(draft.to_buy || []),
+      ...(draft.pantry_check || []),
+      ...(draft.ignored || []).filter((it) => it.checked),
+    ];
+    if (!items.length) return false;
+    // Drafts from before `stock_checked_at` existed: a resolved price proves an earlier check
+    return !items.some((it) => it.stock_price_eur !== null && it.stock_price_eur !== undefined);
+  }
+
+  /** Auto-runs the SKU check once per week when the shopping tab shows an unchecked list. */
+  _maybeAutoCheckStock() {
+    if (this._activeTab !== "shop" || this._busy || this._loading || !this._hass) return;
+    const state = this._state;
+    if (!state?.settings?.verify_warehouse_stock) return;
+    const weekStart = String(state.draft?.week_start || state.selected_week_start || "");
+    if (!weekStart || this._autoStockCheckWeeks.has(weekStart)) return;
+    if (!CookidooMealplannerCard._draftNeedsStockCheck(state.draft)) return;
+    this._autoStockCheckWeeks.add(weekStart);
+    // Deferred so we never start a WS call from inside a running render
+    setTimeout(() => {
+      const stillRelevant =
+        this._activeTab === "shop" &&
+        !this._busy &&
+        String(this._state?.draft?.week_start || this._state?.selected_week_start || "") === weekStart;
+      if (!stillRelevant) {
+        this._autoStockCheckWeeks.delete(weekStart);
+        return;
+      }
+      this._recheckStock("Flaschenpost-SKUs automatisch geprüft ✓");
+    }, 0);
+  }
 
   static _loadVpVisible() {
     try {
@@ -641,6 +726,7 @@ class CookidooMealplannerCard extends HTMLElement {
       ${renderModals(this)}
       <div id="toast-host">${this._renderToastHtml()}</div>
     `;
+    this._maybeAutoCheckStock();
   }
 
   _setupDelegatedEvents() {
@@ -979,25 +1065,13 @@ class CookidooMealplannerCard extends HTMLElement {
         this._render();
         break;
       case "week-prev":
-        this._commitProgress = null;
-        await this._callWsAction({
-          type: "cookidoo_mealplanner/select_week",
-          offset_weeks: -1,
-        });
+        await this._selectWeek({ offset_weeks: -1 });
         break;
       case "week-next":
-        this._commitProgress = null;
-        await this._callWsAction({
-          type: "cookidoo_mealplanner/select_week",
-          offset_weeks: 1,
-        });
+        await this._selectWeek({ offset_weeks: 1 });
         break;
       case "select-week":
-        this._commitProgress = null;
-        await this._callWsAction({
-          type: "cookidoo_mealplanner/select_week",
-          target_week_start: el.dataset.weekStart,
-        });
+        await this._selectWeek({ target_week_start: el.dataset.weekStart });
         break;
       case "generate-week":
         await this._flushDirtyProfileIfNeeded();
@@ -1035,11 +1109,7 @@ class CookidooMealplannerCard extends HTMLElement {
         break;
       }
       case "recheck-stock":
-        await this._callWsAction(
-          { type: "cookidoo_mealplanner/recheck_stock" },
-          "Flaschenpost-SKUs & Preise aktualisiert ✓",
-          90000
-        );
+        await this._recheckStock("Flaschenpost-SKUs & Preise aktualisiert ✓");
         break;
       case "toggle-day":
         await this._callWsAction({

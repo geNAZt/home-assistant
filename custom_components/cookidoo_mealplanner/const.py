@@ -8,7 +8,7 @@ DOMAIN = "cookidoo_mealplanner"
 
 FRONTEND_URL = "/cookidoo_mealplanner"
 CARD_JS_NAME = "cookidoo-mealplanner-card.js"
-CARD_VERSION = "1.6.4"
+CARD_VERSION = "1.6.5"
 
 # Storage
 STORAGE_VERSION = 1
@@ -48,6 +48,9 @@ DEFAULT_VIRTUAL_PANTRY_RESERVE_PCT = 20
 
 # Sync intervals
 SYNC_INTERVAL = timedelta(hours=24)
+
+# Number of weeks after the opened/current week that are planned automatically
+AUTO_PLAN_LOOKAHEAD_WEEKS = 3
 
 # Background catalog crawler defaults
 DEFAULT_CRAWLER_CONFIG: dict[str, object] = {

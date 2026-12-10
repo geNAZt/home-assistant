@@ -1016,6 +1016,8 @@ class TestFeaturesV12(unittest.TestCase):
             coord = coordinator_mod.CookidooMealplannerCoordinator(
                 hass, entry, st, fake_client, llm_configured
             )
+            # Auto-planning of upcoming weeks is covered in test_week_auto_plan.py
+            coord._schedule_auto_plan_weeks = lambda *a, **kw: None  # type: ignore[method-assign]
 
             # _async_update_data must finish immediately (< 1s) WITHOUT waiting on slow_translate_batch
             summary = await asyncio.wait_for(coord._async_update_data(), timeout=1.0)
