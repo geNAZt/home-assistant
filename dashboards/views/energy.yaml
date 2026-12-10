@@ -119,6 +119,7 @@ cards:
       - entity: number.pv_storage_remote_charge_limit
       - entity: input_boolean.charge_solar_battery_override
       - entity: input_boolean.car_charge_override
+      - entity: input_boolean.car_charge_full_next_nt
       - entity: input_select.power_provider
   - type: entities
     entities:

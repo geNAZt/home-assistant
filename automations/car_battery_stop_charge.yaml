@@ -1,6 +1,6 @@
 - id: car_battery_stop_charge
   alias: Car Battery Stop Charge
-  description: "Stop night grid charge when car battery reaches 40% (unless manual override) or at 04:54:45 (15s ramp-down margin before 04:55 cutoff)"
+  description: "Stop night grid charge when car battery reaches 40% (unless manual override or full NT charge), when full NT charge turns off above 40%, or at 04:54:45 (15s ramp-down margin before 04:55 cutoff)"
   mode: single
   triggers:
     - trigger: numeric_state
@@ -8,13 +8,29 @@
       entity_id:
         - sensor.fiat_hexe_extrapolated_battery
       above: 40
+    - trigger: state
+      id: full_nt_off
+      entity_id: input_boolean.car_charge_full_next_nt
+      to: "off"
     - trigger: time
       id: nt_end
       at: "04:54:45"
   conditions:
     - condition: template
       value_template: >-
-        {{ trigger.id == 'nt_end' or is_state('input_boolean.car_charge_override', 'off') }}
+        {% if trigger.id == 'nt_end' %}
+          true
+        {% elif trigger.id == 'soc_reached' %}
+          {{ is_state('input_boolean.car_charge_override', 'off')
+             and is_state('input_boolean.car_charge_full_next_nt', 'off') }}
+        {% elif trigger.id == 'full_nt_off' %}
+          {% set vals = [states('sensor.fiat_hexe_hvbattery_charge'), states('sensor.fiat_hexe_extrapolated_battery')]
+                        | select('is_number') | map('float') | list %}
+          {% set soc = (vals | max) if (vals | length > 0) else 100 %}
+          {{ is_state('input_boolean.car_charge_override', 'off') and soc > 40 }}
+        {% else %}
+          false
+        {% endif %}
   actions:
     - if:
         - condition: template

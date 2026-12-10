@@ -148,6 +148,8 @@ sections:
             name: Heizung tagsüber blockiert
           - entity: input_boolean.car_charge_override
             name: EV Override aktiv
+          - entity: input_boolean.car_charge_full_next_nt
+            name: EV im nächsten NT voll laden
           - entity: binary_sensor.car_charge_from_pv_battery_allowed
             name: EV Laden aus PV-Akku erlaubt
           - entity: sensor.pv_battery_ac_soc

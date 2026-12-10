@@ -1,0 +1,39 @@
+- id: car_charge_full_next_nt_reset
+  alias: Car Charge Full Next NT Reset
+  description: "Turn off Car Charge Full Next NT when the car battery is full or at 04:50"
+  mode: single
+  triggers:
+    - trigger: numeric_state
+      id: soc_full
+      entity_id: sensor.fiat_hexe_hvbattery_charge
+      above: 99
+    - trigger: numeric_state
+      id: charger_idle_full
+      entity_id: sensor.goe_288025_nrg_11
+      below: 50
+      for:
+        minutes: 5
+    - trigger: time
+      id: nt_cutoff
+      at: "04:50:00"
+  conditions:
+    - condition: state
+      entity_id: input_boolean.car_charge_full_next_nt
+      state: "on"
+    - condition: template
+      value_template: >-
+        {% if trigger.id == 'charger_idle_full' %}
+          {% set vals = [states('sensor.fiat_hexe_hvbattery_charge'), states('sensor.fiat_hexe_extrapolated_battery')]
+                        | select('is_number') | map('float') | list %}
+          {% set soc = (vals | max) if (vals | length > 0) else 0 %}
+          {{ is_state('binary_sensor.goe_288025_car_0', 'on')
+             and is_state('select.goe_288025_frc', '2')
+             and soc >= 95 }}
+        {% else %}
+          true
+        {% endif %}
+  actions:
+    - action: input_boolean.turn_off
+      data: {}
+      target:
+        entity_id: input_boolean.car_charge_full_next_nt

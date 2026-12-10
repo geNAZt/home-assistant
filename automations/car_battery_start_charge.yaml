@@ -1,6 +1,6 @@
 - id: car_battery_start_charge
   alias: Car Battery Start Charge
-  description: "Start charge when power is cheap (checks throughout NT window 00:00-04:54 and on plug-in)"
+  description: "Start charge when power is cheap (checks throughout NT window 00:00-04:54 and on plug-in; charges to 100% until 04:50 when Car Charge Full Next NT is on)"
   mode: single
   triggers:
     - trigger: time
@@ -13,18 +13,39 @@
     - trigger: numeric_state
       entity_id: sensor.fiat_hexe_extrapolated_battery
       below: 35
+    - trigger: state
+      entity_id: input_boolean.car_charge_full_next_nt
+      to: "on"
   conditions:
-    - condition: time
-      after: "00:00:00"
-      before: "04:54:00"
     - condition: state
       entity_id: binary_sensor.goe_288025_car_0
       state: "on"
-    - condition: numeric_state
-      entity_id: sensor.fiat_hexe_extrapolated_battery
-      below: 35
     - condition: template
       value_template: "{{ not is_state('select.goe_288025_frc', '2') }}"
+    - condition: or
+      conditions:
+        - condition: and
+          conditions:
+            - condition: time
+              after: "00:00:00"
+              before: "04:54:00"
+            - condition: numeric_state
+              entity_id: sensor.fiat_hexe_extrapolated_battery
+              below: 35
+        - condition: and
+          conditions:
+            - condition: time
+              after: "00:00:00"
+              before: "04:50:00"
+            - condition: state
+              entity_id: input_boolean.car_charge_full_next_nt
+              state: "on"
+            - condition: template
+              value_template: >-
+                {% set raw = states('sensor.fiat_hexe_hvbattery_charge') %}
+                {% set ext = states('sensor.fiat_hexe_extrapolated_battery') %}
+                {% set soc = (raw | float(0)) if (raw | is_number) else (ext | float(0)) %}
+                {{ soc < 100 }}
   actions:
     - action: select.select_option
       data:
