@@ -1273,102 +1273,68 @@ def aggregate_week_ingredients(
         default_checked = entry["pantry_bucket"] == "to_buy"
         manual_checked = bool(prev_item.get("manual_checked")) if prev_item else False
 
-        stock_status = "unchecked"
-        chosen_aid: int | None = None
-        stock_price_eur: float | None = None
-        stock_product_name: str | None = None
-        stock_package_desc: str | None = None
-        stock_packs = 1
-        stock_line_total_eur: float | None = None
-        stock_delivered_display: str | None = None
-        stock_image_url: str | None = None
-        stock_product_url: str | None = None
-        stock_categories: list[str] = []
-        stock_alternatives: list[dict[str, Any]] = []
-        stock_pkg_weight_g: float | None = None
-        stock_pkg_volume_ml: float | None = None
+        stock_fields: dict[str, Any] = {
+            "stock_status": "unchecked",
+            "stock_article_id": None,
+            "stock_price_eur": None,
+            "stock_product_name": None,
+            "stock_package_desc": None,
+            "stock_packs": 1,
+            "stock_line_total_eur": None,
+            "stock_delivered_display": None,
+            "stock_package_weight_g": None,
+            "stock_package_volume_ml": None,
+            "stock_piece_count": 1,
+            "stock_custom_amounts": [],
+            "stock_custom_unit_matched": False,
+            "stock_image_url": None,
+            "stock_product_url": None,
+            "stock_categories": [],
+            "stock_alternatives": [],
+        }
 
         if entry.get("not_available"):
-            stock_status = "not_found"
+            stock_fields["stock_status"] = "not_found"
             checked = prev_checked.get(item_key, False) if manual_checked else False
-        elif entry.get("article_id") is not None:
-            chosen_aid = int(entry["article_id"])
-            stock_status = "in_stock"
-            stock_product_name = (
-                cache_entry.get("stock_product_name")
-                or (prev_item or {}).get("stock_product_name")
-                or entry["product"]
+        elif entry.get("article_id") is not None or (
+            prev_item
+            and prev_item.get("stock_status") == "in_stock"
+            and prev_item.get("stock_article_id") is not None
+        ):
+            chosen_aid = (
+                int(entry["article_id"])
+                if entry.get("article_id") is not None
+                else int(prev_item["stock_article_id"])  # type: ignore[index]
             )
-            stock_package_desc = (
-                cache_entry.get("package_desc")
-                or (prev_item or {}).get("stock_package_desc")
-            )
-            raw_price = (
-                cache_entry.get("price_eur")
-                if cache_entry.get("price_eur") is not None
-                else (prev_item or {}).get("stock_price_eur")
-            )
-            stock_price_eur = float(raw_price) if raw_price is not None else None
+            stock_fields["stock_status"] = "in_stock"
+            stock_fields["stock_article_id"] = chosen_aid
             if prev_item and prev_item.get("stock_article_id") == chosen_aid:
-                stock_image_url = prev_item.get("stock_image_url")
-                stock_product_url = prev_item.get("stock_product_url")
-                stock_categories = list(prev_item.get("stock_categories") or [])
-                stock_alternatives = list(prev_item.get("stock_alternatives") or [])
-                stock_pkg_weight_g = prev_item.get("stock_package_weight_g")
-                stock_pkg_volume_ml = prev_item.get("stock_package_volume_ml")
-                stock_packs = int(prev_item.get("stock_packs") or 1)
-                stock_line_total_eur = prev_item.get("stock_line_total_eur")
-                stock_delivered_display = prev_item.get("stock_delivered_display")
-            if stock_pkg_weight_g is not None or stock_pkg_volume_ml is not None or stock_price_eur is not None:
-                from .flaschenpost_catalog import compute_pack_plan
-
-                pack_info = compute_pack_plan(
-                    {
-                        "price_eur": stock_price_eur,
-                        "description": stock_package_desc,
-                        "package_weight_g": stock_pkg_weight_g,
-                        "package_volume_ml": stock_pkg_volume_ml,
-                    },
-                    amount=entry["amount"],
-                    unit=entry["unit"],
+                for key in (
+                    "stock_price_eur",
+                    "stock_package_desc",
+                    "stock_line_total_eur",
+                    "stock_delivered_display",
+                    "stock_package_weight_g",
+                    "stock_package_volume_ml",
+                    "stock_image_url",
+                    "stock_product_url",
+                ):
+                    stock_fields[key] = prev_item.get(key)
+                for list_key in ("stock_categories", "stock_alternatives", "stock_custom_amounts"):
+                    stock_fields[list_key] = list(prev_item.get(list_key) or [])
+                stock_fields["stock_piece_count"] = int(prev_item.get("stock_piece_count") or 1)
+                stock_fields["stock_custom_unit_matched"] = bool(
+                    prev_item.get("stock_custom_unit_matched", False)
                 )
-                stock_packs = int(pack_info.get("packs") or 1)
-                if stock_price_eur is not None:
-                    stock_line_total_eur = pack_info.get("line_total_eur")
-                if stock_package_desc or stock_pkg_weight_g or stock_pkg_volume_ml:
-                    stock_delivered_display = pack_info.get("delivered_display")
-            checked = prev_checked.get(item_key, default_checked)
-        elif prev_item and prev_item.get("stock_status") == "in_stock" and prev_item.get("stock_article_id") is not None:
-            chosen_aid = int(prev_item["stock_article_id"])
-            stock_status = "in_stock"
-            stock_price_eur = prev_item.get("stock_price_eur")
-            stock_product_name = prev_item.get("stock_product_name")
-            stock_package_desc = prev_item.get("stock_package_desc")
-            stock_image_url = prev_item.get("stock_image_url")
-            stock_product_url = prev_item.get("stock_product_url")
-            stock_categories = list(prev_item.get("stock_categories") or [])
-            stock_alternatives = list(prev_item.get("stock_alternatives") or [])
-            stock_pkg_weight_g = prev_item.get("stock_package_weight_g")
-            stock_pkg_volume_ml = prev_item.get("stock_package_volume_ml")
-            from .flaschenpost_catalog import compute_pack_plan
-
-            pack_info = compute_pack_plan(
-                {
-                    "price_eur": stock_price_eur,
-                    "description": stock_package_desc,
-                    "package_weight_g": stock_pkg_weight_g,
-                    "package_volume_ml": stock_pkg_volume_ml,
-                },
-                amount=entry["amount"],
-                unit=entry["unit"],
+                stock_fields["stock_packs"] = int(prev_item.get("stock_packs") or 1)
+            stock_fields["stock_product_name"] = (
+                (cache_entry.get("stock_product_name") if entry.get("article_id") is not None else None)
+                or (prev_item or {}).get("stock_product_name")
+                or (entry["product"] if entry.get("article_id") is not None else None)
             )
-            stock_packs = int(pack_info.get("packs") or 1)
-            if stock_price_eur is not None:
-                stock_line_total_eur = pack_info.get("line_total_eur")
-            stock_delivered_display = pack_info.get("delivered_display") or prev_item.get("stock_delivered_display")
             checked = prev_checked.get(item_key, default_checked)
         elif prev_item and prev_item.get("stock_status") == "not_found":
-            stock_status = "not_found"
+            stock_fields["stock_status"] = "not_found"
             checked = prev_checked.get(item_key, False) if manual_checked else False
         else:
             checked = prev_checked.get(item_key, default_checked)
@@ -1378,7 +1344,7 @@ def aggregate_week_ingredients(
             entry["unit"],
             entry["category"],
             entry["product"],
-            article_id=chosen_aid,
+            article_id=stock_fields["stock_article_id"],
         )
 
         item_obj = {
@@ -1396,20 +1362,7 @@ def aggregate_week_ingredients(
             "source_days": entry["source_days"],
             "raw_sources": entry["raw_sources"],
             "substitution": entry["substitution"],
-            "stock_status": stock_status,
-            "stock_article_id": chosen_aid,
-            "stock_price_eur": stock_price_eur,
-            "stock_product_name": stock_product_name,
-            "stock_package_desc": stock_package_desc,
-            "stock_packs": stock_packs,
-            "stock_line_total_eur": stock_line_total_eur,
-            "stock_delivered_display": stock_delivered_display,
-            "stock_package_weight_g": stock_pkg_weight_g,
-            "stock_package_volume_ml": stock_pkg_volume_ml,
-            "stock_image_url": stock_image_url,
-            "stock_product_url": stock_product_url,
-            "stock_categories": stock_categories,
-            "stock_alternatives": stock_alternatives,
+            **stock_fields,
         }
 
         if entry["pantry_bucket"] == "to_buy":

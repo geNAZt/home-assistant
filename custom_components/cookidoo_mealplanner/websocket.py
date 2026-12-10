@@ -11,24 +11,9 @@ from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant
 
 from .const import DOMAIN
-from .coordinator import CookidooMealplannerCoordinator
+from .coordinator import resolve_coordinator
 
 _LOGGER = logging.getLogger(__name__)
-
-
-def _resolve_coordinator(
-    hass: HomeAssistant, config_entry_id: str | None = None
-) -> CookidooMealplannerCoordinator:
-    """Resolve active CookidooMealplannerCoordinator."""
-    entries: dict[str, CookidooMealplannerCoordinator] = hass.data.get(DOMAIN, {})
-    if not entries:
-        raise ValueError("Cookidoo Mealplanner ist nicht konfiguriert.")
-    if config_entry_id:
-        coord = entries.get(config_entry_id)
-        if not coord:
-            raise ValueError(f"Config entry '{config_entry_id}' nicht gefunden.")
-        return coord
-    return next(iter(entries.values()))
 
 
 @websocket_api.websocket_command(
@@ -45,7 +30,7 @@ async def ws_get_state(
 ) -> None:
     """Return full state: draft, profile, pantry, crawler, pool_stats, history, flaschenpost_catalog."""
     try:
-        coord = _resolve_coordinator(hass, msg.get("config_entry_id"))
+        coord = resolve_coordinator(hass, msg.get("config_entry_id"))
         connection.send_result(msg["id"], coord.get_full_ui_state())
     except Exception as err:
         _LOGGER.exception("Error in cookidoo_mealplanner/get_state: %s", err)
@@ -68,7 +53,7 @@ async def ws_generate_week(
 ) -> None:
     """Regenerate unlocked week slots using full-catalog discovery + synergy scoring."""
     try:
-        coord = _resolve_coordinator(hass, msg.get("config_entry_id"))
+        coord = resolve_coordinator(hass, msg.get("config_entry_id"))
         week_start = (
             date.fromisoformat(msg["target_week_start"])
             if msg.get("target_week_start")
@@ -102,7 +87,7 @@ async def ws_swap_slot(
 ) -> None:
     """Swap a single day's recipe instantly (or pick from 5 suggestions / catalog)."""
     try:
-        coord = _resolve_coordinator(hass, msg.get("config_entry_id"))
+        coord = resolve_coordinator(hass, msg.get("config_entry_id"))
         recipe_id = msg.get("recipe_id")
         mode = "search" if recipe_id else msg.get("mode", "smart")
         await coord.async_swap_slot(
@@ -133,7 +118,7 @@ async def ws_select_week(
 ) -> None:
     """Switch active/selected week forward or backward (for advance planning)."""
     try:
-        coord = _resolve_coordinator(hass, msg.get("config_entry_id"))
+        coord = resolve_coordinator(hass, msg.get("config_entry_id"))
         state = await coord.async_select_week(
             target_week_start=msg.get("target_week_start"),
             offset_weeks=int(msg.get("offset_weeks", 0)),
@@ -159,7 +144,7 @@ async def ws_learn_profile_from_favorites(
 ) -> None:
     """Train AI taste hint and tags immediately from loved & banned recipes."""
     try:
-        coord = _resolve_coordinator(hass, msg.get("config_entry_id"))
+        coord = resolve_coordinator(hass, msg.get("config_entry_id"))
         res = await coord.async_learn_profile_from_favorites(
             apply_changes=bool(msg.get("apply_changes", True)),
         )
@@ -187,7 +172,7 @@ async def ws_discover_recipes(
 ) -> None:
     """Fetch fresh unrated Cookidoo catalog recipes for the Favorite Trainer tab."""
     try:
-        coord = _resolve_coordinator(hass, msg.get("config_entry_id"))
+        coord = resolve_coordinator(hass, msg.get("config_entry_id"))
         res = await coord.async_discover_recipes(
             count=int(msg.get("count", 16)),
             query=str(msg.get("query", "")),
@@ -215,7 +200,7 @@ async def ws_update_crawler_config(
 ) -> None:
     """Update background catalog discovery cron schedule settings."""
     try:
-        coord = _resolve_coordinator(hass, msg.get("config_entry_id"))
+        coord = resolve_coordinator(hass, msg.get("config_entry_id"))
         state = await coord.async_update_crawler_config(
             cron_enabled=msg.get("cron_enabled"),
             cron_interval_minutes=msg.get("cron_interval_minutes"),
@@ -243,7 +228,7 @@ async def ws_run_catalog_crawl(
 ) -> None:
     """Run an immediate incremental catalog crawl batch."""
     try:
-        coord = _resolve_coordinator(hass, msg.get("config_entry_id"))
+        coord = resolve_coordinator(hass, msg.get("config_entry_id"))
         res = await coord.async_discover_catalog_batch(
             batch_size=msg.get("batch_size"),
             reset=bool(msg.get("reset", False)),
@@ -284,7 +269,7 @@ async def ws_search_catalog(
 ) -> None:
     """Live full-catalog Cookidoo search (Algolia + /search fallback + favorites filter)."""
     try:
-        coord = _resolve_coordinator(hass, msg.get("config_entry_id"))
+        coord = resolve_coordinator(hass, msg.get("config_entry_id"))
         result = await coord.async_search_catalog(
             query=msg.get("query", ""),
             category=msg.get("category"),
@@ -318,7 +303,7 @@ async def ws_search_pool(
 ) -> None:
     """Search local cache & favorites pool (offline fallback)."""
     try:
-        coord = _resolve_coordinator(hass, msg.get("config_entry_id"))
+        coord = resolve_coordinator(hass, msg.get("config_entry_id"))
         results = coord.search_pool(
             query=msg.get("query", ""),
             filter_tags=msg.get("filter_tags"),
@@ -346,7 +331,7 @@ async def ws_toggle_lock_slot(
 ) -> None:
     """Lock or unlock a day slot."""
     try:
-        coord = _resolve_coordinator(hass, msg.get("config_entry_id"))
+        coord = resolve_coordinator(hass, msg.get("config_entry_id"))
         await coord.async_toggle_lock_slot(msg["day_key"])
         connection.send_result(msg["id"], coord.get_full_ui_state())
     except Exception as err:
@@ -370,7 +355,7 @@ async def ws_set_slot_portions(
 ) -> None:
     """Adjust portions for a day slot and recalculate shopping list."""
     try:
-        coord = _resolve_coordinator(hass, msg.get("config_entry_id"))
+        coord = resolve_coordinator(hass, msg.get("config_entry_id"))
         await coord.async_set_slot_portions(msg["day_key"], int(msg["portions"]))
         connection.send_result(msg["id"], coord.get_full_ui_state())
     except Exception as err:
@@ -394,7 +379,7 @@ async def ws_toggle_day_slot(
 ) -> None:
     """Enable or remove a weekday slot in the current week."""
     try:
-        coord = _resolve_coordinator(hass, msg.get("config_entry_id"))
+        coord = resolve_coordinator(hass, msg.get("config_entry_id"))
         await coord.async_toggle_day_slot(msg["day_key"], enabled=msg.get("enabled"))
         connection.send_result(msg["id"], coord.get_full_ui_state())
     except Exception as err:
@@ -418,7 +403,7 @@ async def ws_rate_recipe(
 ) -> None:
     """Rate a recipe ('love' | 'neutral' | 'ban'); ban auto-swaps slot."""
     try:
-        coord = _resolve_coordinator(hass, msg.get("config_entry_id"))
+        coord = resolve_coordinator(hass, msg.get("config_entry_id"))
         state = await coord.async_rate_recipe(msg["recipe_id"], msg["rating"])
         connection.send_result(msg["id"], state)
     except Exception as err:
@@ -444,7 +429,7 @@ async def ws_update_profile(
 ) -> None:
     """Persist taste_profile, pantry_config and/or crawler_config from Tab 3."""
     try:
-        coord = _resolve_coordinator(hass, msg.get("config_entry_id"))
+        coord = resolve_coordinator(hass, msg.get("config_entry_id"))
         state = await coord.async_update_profile(
             taste_profile=msg.get("taste_profile"),
             pantry_config=msg.get("pantry_config"),
@@ -468,10 +453,6 @@ async def ws_update_profile(
         vol.Optional("amount"): vol.Coerce(float),
         vol.Optional("unit"): str,
         vol.Optional("article_id"): vol.Any(None, vol.Coerce(int)),
-        vol.Optional("stock_product_name"): vol.Any(None, str),
-        vol.Optional("price_eur"): vol.Any(None, vol.Coerce(float)),
-        vol.Optional("package_desc"): vol.Any(None, str),
-        vol.Optional("categories"): [str],
         vol.Optional("clear_sku", default=False): bool,
         vol.Optional("not_available"): vol.Any(None, bool),
         vol.Optional("config_entry_id"): str,
@@ -485,7 +466,7 @@ async def ws_update_ingredient_mapping(
 ) -> None:
     """Toggle checked status, pin/clear Flaschenpost SKU, or tweak query mapping & persist to cache."""
     try:
-        coord = _resolve_coordinator(hass, msg.get("config_entry_id"))
+        coord = resolve_coordinator(hass, msg.get("config_entry_id"))
         await coord.async_update_ingredient_mapping(
             item_key=msg["item_key"],
             checked=msg.get("checked"),
@@ -495,10 +476,6 @@ async def ws_update_ingredient_mapping(
             amount=msg.get("amount"),
             unit=msg.get("unit"),
             article_id=msg.get("article_id"),
-            stock_product_name=msg.get("stock_product_name"),
-            price_eur=msg.get("price_eur"),
-            package_desc=msg.get("package_desc"),
-            categories=msg.get("categories"),
             clear_sku=bool(msg.get("clear_sku", False)),
             not_available=msg.get("not_available"),
         )
@@ -506,6 +483,70 @@ async def ws_update_ingredient_mapping(
     except Exception as err:
         _LOGGER.exception(
             "Error in cookidoo_mealplanner/update_ingredient_mapping: %s", err
+        )
+        connection.send_error(msg["id"], "error", str(err))
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "cookidoo_mealplanner/set_sku_custom_amount",
+        vol.Required("article_id"): vol.Coerce(int),
+        vol.Required("amount"): vol.All(vol.Coerce(float), vol.Range(min=0.01)),
+        vol.Optional("unit", default="Stück"): str,
+        vol.Optional("product_name"): vol.Any(None, str),
+        vol.Optional("config_entry_id"): str,
+    }
+)
+@websocket_api.async_response
+async def ws_set_sku_custom_amount(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Persist custom content/unit for a Flaschenpost SKU and recalculate pack plans."""
+    try:
+        coord = resolve_coordinator(hass, msg.get("config_entry_id"))
+        res = await coord.async_set_sku_custom_amount(
+            article_id=int(msg["article_id"]),
+            amount=float(msg["amount"]),
+            unit=str(msg.get("unit") or "Stück"),
+            product_name=msg.get("product_name"),
+        )
+        connection.send_result(msg["id"], res)
+    except Exception as err:
+        _LOGGER.exception(
+            "Error in cookidoo_mealplanner/set_sku_custom_amount: %s", err
+        )
+        connection.send_error(msg["id"], "error", str(err))
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "cookidoo_mealplanner/delete_sku_custom_amount",
+        vol.Required("article_id"): vol.Coerce(int),
+        vol.Optional("unit"): vol.Any(None, str),
+        vol.Optional("id"): vol.Any(None, vol.Coerce(int)),
+        vol.Optional("config_entry_id"): str,
+    }
+)
+@websocket_api.async_response
+async def ws_delete_sku_custom_amount(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Delete custom content/unit override for a Flaschenpost SKU and recalculate pack plans."""
+    try:
+        coord = resolve_coordinator(hass, msg.get("config_entry_id"))
+        res = await coord.async_delete_sku_custom_amount(
+            article_id=int(msg["article_id"]),
+            unit=msg.get("unit"),
+            entry_id=msg.get("id"),
+        )
+        connection.send_result(msg["id"], res)
+    except Exception as err:
+        _LOGGER.exception(
+            "Error in cookidoo_mealplanner/delete_sku_custom_amount: %s", err
         )
         connection.send_error(msg["id"], "error", str(err))
 
@@ -530,7 +571,7 @@ async def ws_search_flaschenpost_skus(
 ) -> None:
     """Search synced local Flaschenpost warehouse catalog + live warehouse for exact SKU picker."""
     try:
-        coord = _resolve_coordinator(hass, msg.get("config_entry_id"))
+        coord = resolve_coordinator(hass, msg.get("config_entry_id"))
         res = await coord.async_search_flaschenpost_skus(
             query=str(msg.get("query") or ""),
             item_key=msg.get("item_key"),
@@ -562,7 +603,7 @@ async def ws_sync_flaschenpost_catalog(
 ) -> None:
     """Sync Flaschenpost warehouse food catalog into persistent storage."""
     try:
-        coord = _resolve_coordinator(hass, msg.get("config_entry_id"))
+        coord = resolve_coordinator(hass, msg.get("config_entry_id"))
         summary = await coord.async_sync_flaschenpost_catalog(
             force=bool(msg.get("force", True)),
             notify=True,
@@ -595,7 +636,7 @@ async def ws_recheck_stock(
 ) -> None:
     """Re-run strict Flaschenpost SKU resolution & pack planning for the active week."""
     try:
-        coord = _resolve_coordinator(hass, msg.get("config_entry_id"))
+        coord = resolve_coordinator(hass, msg.get("config_entry_id"))
         state = await coord.async_recheck_stock()
         connection.send_result(msg["id"], state)
     except Exception as err:
@@ -618,7 +659,7 @@ async def ws_sync_recipes(
 ) -> None:
     """Sync favorites & collections from Cookidoo."""
     try:
-        coord = _resolve_coordinator(hass, msg.get("config_entry_id"))
+        coord = resolve_coordinator(hass, msg.get("config_entry_id"))
         await coord.async_sync_recipes(force=bool(msg.get("force", False)))
         if coord.store.current_week_draft is None:
             await coord.async_generate_week()
@@ -645,7 +686,7 @@ async def ws_commit_week(
 ) -> None:
     """Push week to Cookidoo calendar and save Flaschenpost shopping list."""
     try:
-        coord = _resolve_coordinator(hass, msg.get("config_entry_id"))
+        coord = resolve_coordinator(hass, msg.get("config_entry_id"))
         result = await coord.async_commit_week(
             shopping_items=msg.get("shopping_items"),
             add_to_cart=msg.get("add_to_cart"),
@@ -683,6 +724,8 @@ def async_register_websocket_commands(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_rate_recipe)
     websocket_api.async_register_command(hass, ws_update_profile)
     websocket_api.async_register_command(hass, ws_update_ingredient_mapping)
+    websocket_api.async_register_command(hass, ws_set_sku_custom_amount)
+    websocket_api.async_register_command(hass, ws_delete_sku_custom_amount)
     websocket_api.async_register_command(hass, ws_search_flaschenpost_skus)
     websocket_api.async_register_command(hass, ws_sync_flaschenpost_catalog)
     websocket_api.async_register_command(hass, ws_recheck_stock)

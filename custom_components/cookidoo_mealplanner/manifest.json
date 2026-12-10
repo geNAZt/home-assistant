@@ -1,10 +1,9 @@
 {
   "domain": "cookidoo_mealplanner",
   "name": "Cookidoo Mealplanner",
-  "after_dependencies": ["flaschenpost"],
   "codeowners": ["@geNAZt"],
   "config_flow": true,
-  "dependencies": ["frontend", "http"],
+  "dependencies": ["frontend", "http", "flaschenpost"],
   "documentation": "https://github.com/geNAZt/ha-cookidoo-mealplanner",
   "integration_type": "service",
   "iot_class": "cloud_polling",

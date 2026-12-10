@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import math
 from copy import deepcopy
 from datetime import date, datetime, timezone
 import importlib.util
@@ -188,31 +189,265 @@ def _sample_catalog_products() -> dict[str, dict]:
     return {str(p["article_id"]): fp_catalog.compact_catalog_product(p) for p in prods}
 
 
-class _FakeFpHass:
-    """Minimal Hass stub supporting services, data['flaschenpost'], and async tasks."""
+class _StrictHassData(dict):
+    """Dict stub asserting cookidoo_mealplanner NEVER accesses hass.data['flaschenpost']."""
 
-    def __init__(self, *, live_search_results: list[dict] | None = None, fp_client=None) -> None:
+    def get(self, key, default=None):
+        if key == "flaschenpost":
+            raise AssertionError("Forbidden internal access to hass.data['flaschenpost']!")
+        return super().get(key, default)
+
+    def __getitem__(self, key):
+        if key == "flaschenpost":
+            raise AssertionError("Forbidden internal access to hass.data['flaschenpost']!")
+        return super().__getitem__(key)
+
+    def __contains__(self, key):
+        if key == "flaschenpost":
+            raise AssertionError("Forbidden internal access to hass.data['flaschenpost']!")
+        return super().__contains__(key)
+
+
+class _FakeFpHass:
+    """Minimal Hass stub supporting official `flaschenpost.*` services only (zero internal access)."""
+
+    def __init__(
+        self,
+        *,
+        live_search_results: list[dict] | None = None,
+        catalog_products: list[dict] | None = None,
+        categories_tree: list[dict] | None = None,
+        warehouse_id: int | None = 77,
+        custom_amounts: list[dict] | None = None,
+        enable_get_catalog: bool = True,
+        extra_services: dict | None = None,
+    ) -> None:
         self.tasks: list[asyncio.Task] = []
         self._cron_registrations: list[dict] = []
         self._cron_unsubs: list = []
-        self.data: dict = {}
-        if fp_client is not None:
-            self.data["flaschenpost"] = {"fp_entry": types.SimpleNamespace(client=fp_client)}
+        self.data: dict = _StrictHassData()
         self.service_calls: list[tuple[str, str, dict]] = []
-        self._live_results = live_search_results or []
+        self._live_results = list(live_search_results or [])
+        self._catalog_products = [dict(p) for p in (catalog_products or [])]
+        self._categories_tree = list(categories_tree or [])
+        self._warehouse_id = warehouse_id
+        self._custom_amounts: list[dict] = [dict(c) for c in (custom_amounts or [])]
+        self._next_custom_id = 1
+        self._extra_services = dict(extra_services or {})
+
+        supported = {
+            "search_products",
+            "get_categories",
+            "get_products",
+            "resolve_items",
+            "get_sku_custom_amounts",
+            "set_sku_custom_amount",
+            "delete_sku_custom_amount",
+            "save_shopping_list",
+            "add_shopping_lists_to_cart",
+        }
+        if enable_get_catalog:
+            supported.add("get_catalog")
+        self._supported_fp_services = supported
+
+        def _enrich_product(prod: dict) -> dict:
+            out = dict(prod)
+            aid = out.get("article_id")
+            if aid is not None:
+                cas = [dict(c) for c in self._custom_amounts if int(c["article_id"]) == int(aid)]
+                if cas:
+                    out["custom_amounts"] = cas
+                    for c in cas:
+                        if c.get("unit_normalized") == "unit" and float(c.get("amount") or 0) > 0:
+                            amt = float(c["amount"])
+                            out["piece_count"] = int(amt) if amt.is_integer() else round(amt, 4)
+                            break
+            return out
+
+        def _find_product(aid: int) -> dict | None:
+            for pool in (self._catalog_products, self._live_results):
+                for p in pool:
+                    if p.get("article_id") == aid:
+                        return _enrich_product(p)
+            return None
 
         async def _async_call(domain, service, data, blocking=True, return_response=False):
             self.service_calls.append((domain, service, dict(data)))
+            if domain == "flaschenpost" and service in self._extra_services:
+                res = self._extra_services[service](data)
+                if asyncio.iscoroutine(res):
+                    return await res
+                return res
+            if domain == "flaschenpost" and service == "get_catalog":
+                cats = [str(c).lower() for c in (data.get("categories") or [])]
+                excl = {str(s).lower() for s in (data.get("exclude_subcategories") or [])}
+                prods = []
+                for p in self._catalog_products:
+                    p_cats = [str(c).lower() for c in (p.get("categories") or [])]
+                    if cats and not (p_cats and p_cats[0] in cats):
+                        continue
+                    if any(c in excl for c in p_cats):
+                        continue
+                    prods.append(_enrich_product(p))
+                return {
+                    "warehouse_id": self._warehouse_id,
+                    "synced_at": datetime.now(timezone.utc).isoformat(),
+                    "categories": [
+                        {"name": c.get("name")} for c in self._categories_tree if c.get("name")
+                    ],
+                    "subcategories_synced": len(self._categories_tree),
+                    "products": prods,
+                }
             if domain == "flaschenpost" and service == "search_products":
-                return {"results": list(self._live_results)}
+                q = str(data.get("query") or "").lower()
+                cat = str(data.get("category") or "")
+                if cat:
+                    cat_parts = [c.strip().lower() for c in cat.split("::") if c.strip()]
+                    hits = []
+                    for p in self._catalog_products + self._live_results:
+                        p_cats = [str(c).lower() for c in (p.get("categories") or [])]
+                        if all(cp in p_cats for cp in cat_parts):
+                            hits.append(_enrich_product(p))
+                    return {"results": hits}
+                return {"results": [_enrich_product(p) for p in self._live_results if not q or True]}
             if domain == "flaschenpost" and service == "get_categories":
-                return {"categories": []}
+                return {"categories": list(self._categories_tree)}
+            if domain == "flaschenpost" and service == "get_products":
+                aids = [int(a) for a in (data.get("article_ids") or [])]
+                found = [p for aid in aids if (p := _find_product(aid)) is not None]
+                return {"products": found}
+            if domain == "flaschenpost" and service == "get_sku_custom_amounts":
+                aid_filter = data.get("article_id")
+                rows = [
+                    dict(c)
+                    for c in self._custom_amounts
+                    if aid_filter is None or int(c["article_id"]) == int(aid_filter)
+                ]
+                return {"custom_amounts": rows}
+            if domain == "flaschenpost" and service == "set_sku_custom_amount":
+                aid = int(data["article_id"])
+                unit = str(data.get("unit") or "Stück").strip()
+                u_low = unit.lower()
+                u_norm = (
+                    "unit" if u_low in ("stück", "stueck", "stk", "count", "unit")
+                    else "weight_g" if u_low == "g"
+                    else "volume_ml" if u_low == "ml"
+                    else f"custom:{u_low}"
+                )
+                entry = {
+                    "id": self._next_custom_id,
+                    "article_id": aid,
+                    "unit": unit,
+                    "unit_normalized": u_norm,
+                    "amount": float(data["amount"]),
+                    "product_name": data.get("product_name"),
+                }
+                self._next_custom_id += 1
+                self._custom_amounts = [
+                    c for c in self._custom_amounts
+                    if not (int(c["article_id"]) == aid and c["unit_normalized"] == u_norm)
+                ]
+                self._custom_amounts.append(entry)
+                return {"entry": dict(entry), "custom_units": []}
+            if domain == "flaschenpost" and service == "delete_sku_custom_amount":
+                aid = int(data["article_id"])
+                eid = data.get("id")
+                u = str(data.get("unit") or "").strip().lower()
+                if eid is not None:
+                    self._custom_amounts = [
+                        c for c in self._custom_amounts
+                        if not (int(c["article_id"]) == aid and c.get("id") == int(eid))
+                    ]
+                elif u:
+                    self._custom_amounts = [
+                        c for c in self._custom_amounts
+                        if not (
+                            int(c["article_id"]) == aid
+                            and (str(c.get("unit") or "").lower() == u or str(c.get("unit_normalized") or "").lower() == u)
+                        )
+                    ]
+                else:
+                    self._custom_amounts = [
+                        c for c in self._custom_amounts if int(c["article_id"]) != aid
+                    ]
+                return {"deleted": True}
+            if domain == "flaschenpost" and service == "resolve_items":
+                out_items = []
+                for req in data.get("items") or []:
+                    aid = req.get("article_id")
+                    prod = _find_product(int(aid)) if aid is not None else None
+                    if prod is None:
+                        out_items.append({"status": "unresolved"})
+                        continue
+                    amt = float(req.get("amount") or 1.0)
+                    u_low = str(req.get("unit") or "").strip().lower()
+                    u_norm = (
+                        "unit" if u_low in ("", "stück", "stueck", "stk", "count", "unit")
+                        else "weight_g" if u_low == "g"
+                        else "volume_ml" if u_low == "ml"
+                        else f"custom:{u_low}"
+                    )
+                    matched_ca = None
+                    for ca in prod.get("custom_amounts") or []:
+                        if ca.get("unit_normalized") == u_norm or str(ca.get("unit") or "").lower() == u_low:
+                            matched_ca = ca
+                            break
+                    if matched_ca and float(matched_ca.get("amount") or 0) > 0:
+                        per_pack = float(matched_ca["amount"])
+                        packs = max(1, math.ceil(amt / per_pack - 1e-9))
+                        unit_price = float(prod.get("price_eur") or 0.0)
+                        line_total = round(packs * unit_price, 2)
+                        desc = str(prod.get("description") or "").strip()
+                        tot_custom = packs * per_pack
+                        tot_str = str(int(tot_custom)) if tot_custom.is_integer() else str(round(tot_custom, 2))
+                        c_unit = str(matched_ca.get("unit") or req.get("unit") or "Stück")
+                        delivered = f"{packs} × {desc} ({tot_str} {c_unit})" if desc else f"{packs} × {tot_str} {c_unit}"
+                        custom_matched = True
+                    else:
+                        pkg_w = prod.get("package_weight_g")
+                        pkg_v = prod.get("package_volume_ml")
+                        if u_low == "g" and pkg_w and float(pkg_w) > 0:
+                            packs = max(1, math.ceil(amt / float(pkg_w) - 1e-9))
+                        elif u_low == "ml" and pkg_v and float(pkg_v) > 0:
+                            packs = max(1, math.ceil(amt / float(pkg_v) - 1e-9))
+                        elif u_low in ("stk", "stück", "stueck", "count", "") and amt > 0:
+                            packs = max(1, math.ceil(amt - 1e-9))
+                        else:
+                            packs = 1
+                        reg_price = float(prod.get("price_eur") or 0.0)
+                        unit_price = reg_price
+                        line_total = round(packs * reg_price, 2)
+                        for tier in prod.get("price_tiers") or []:
+                            min_q = int(tier.get("min_quantity") or 0)
+                            t_up = float(tier.get("unit_price_eur") or 0)
+                            if min_q > 1 and t_up > 0:
+                                q_eff = max(packs, min_q)
+                                q_tot = round(q_eff * t_up, 2)
+                                if q_tot < line_total or packs >= min_q:
+                                    packs = q_eff
+                                    unit_price = t_up
+                                    line_total = q_tot
+                        desc = str(prod.get("description") or "1 Stk.").strip()
+                        delivered = f"{packs} × {desc}"
+                        custom_matched = False
+                    out_items.append(
+                        {
+                            "status": "resolved",
+                            "article_id": prod["article_id"],
+                            "packs": packs,
+                            "unit_price_eur": unit_price,
+                            "line_total_eur": line_total,
+                            "delivered_amount": delivered,
+                            "custom_unit_matched": custom_matched,
+                            "product": prod,
+                        }
+                    )
+                return {"items": out_items}
             return {}
 
         self.services = types.SimpleNamespace(
             has_service=lambda dom, srv: (
-                dom == "flaschenpost"
-                and srv in ("search_products", "get_categories", "save_shopping_list")
+                dom == "flaschenpost" and srv in self._supported_fp_services
             ),
             async_call=_async_call,
         )
@@ -267,22 +502,6 @@ class TestFlaschenpostSku(unittest.TestCase):
         # 6. Synonym query expansion includes Mungobohnensprossen
         queries = fp_catalog.expand_search_queries("Sojasprossen")
         self.assertIn("Mungobohnensprossen", queries)
-
-    def test_compute_pack_plan_multipack_and_tier_discount(self) -> None:
-        zucchini = _sample_catalog_products()["2004"]
-        # Need 500g with 200g unit -> ceil(500/200) = 3 packs, triggers tier price 0.90 €/pack -> 2.70 €
-        plan = fp_catalog.compute_pack_plan(zucchini, amount=500, unit="g")
-        self.assertEqual(plan["packs"], 3)
-        self.assertAlmostEqual(plan["unit_price_eur"], 0.90)
-        self.assertAlmostEqual(plan["line_total_eur"], 2.70)
-        self.assertTrue(plan["tier_applied"])
-        self.assertEqual(plan["delivered_display"], "3 × 200 g Stück (600g)")
-
-        # Need 200g -> 1 pack * 1.20€, tier 3 packs is 2.70€ > 1.20€ so sticks to 1 pack
-        plan_one = fp_catalog.compute_pack_plan(zucchini, amount=200, unit="g")
-        self.assertEqual(plan_one["packs"], 1)
-        self.assertAlmostEqual(plan_one["line_total_eur"], 1.20)
-        self.assertFalse(plan_one["tier_applied"])
 
     def test_normalizer_article_id_and_not_available_aggregation(self) -> None:
         # Trailing #<article_id> format matches flaschenpost/shopping_list.py expectation
@@ -449,54 +668,45 @@ class TestFlaschenpostSku(unittest.TestCase):
                     "subcategories": [{"name": "Hundefutter", "external_id": "dog"}],
                 },
             ]
-            searched_paths: list[str] = []
-            prods_by_sub = {
-                "Obst & Gemüse::Gemüse": [
-                    {
-                        "article_id": 2004,
-                        "name": "Bio Zucchini",
-                        "description": "200 g Stück",
-                        "categories": ["Obst & Gemüse", "Gemüse"],
-                        "is_available": True,
-                        "price_eur": 1.20,
-                        "package_weight_g": 200.0,
-                        "price_tiers": [{"min_quantity": 3, "unit_price_eur": 0.90}],
-                    }
-                ],
-                "Obst & Gemüse::Salat & Kräuter": [
-                    {
-                        "article_id": 2001,
-                        "name": "Frische Mungobohnensprossen",
-                        "description": "125 g Schale",
-                        "categories": ["Obst & Gemüse", "Salat & Kräuter"],
-                        "is_available": True,
-                        "price_eur": 1.49,
-                        "package_weight_g": 125.0,
-                    },
-                    {
-                        "article_id": 1001,
-                        "name": "Alpro Soja Pudding",
-                        "description": "500 g",
-                        "categories": ["Joghurt & Desserts"],
-                        "is_available": True,
-                        "price_eur": 2.49,
-                        "package_weight_g": 500.0,
-                    },
-                ],
-            }
-
-            async def fake_fp_get_categories():
-                return tree
-
-            async def fake_fp_search_products(*, query="", category="", limit=500, only_available=False):
-                searched_paths.append(category)
-                return prods_by_sub.get(category, [])
-
-            fp_client = types.SimpleNamespace(
-                _warehouse_id=77,
-                async_get_categories=fake_fp_get_categories,
-                async_search_products=fake_fp_search_products,
-            )
+            catalog_products = [
+                {
+                    "article_id": 2004,
+                    "name": "Bio Zucchini",
+                    "description": "200 g Stück",
+                    "categories": ["Obst & Gemüse", "Gemüse"],
+                    "is_available": True,
+                    "price_eur": 1.20,
+                    "package_weight_g": 200.0,
+                    "price_tiers": [{"min_quantity": 3, "unit_price_eur": 0.90}],
+                },
+                {
+                    "article_id": 2001,
+                    "name": "Frische Mungobohnensprossen",
+                    "description": "125 g Schale",
+                    "categories": ["Obst & Gemüse", "Salat & Kräuter"],
+                    "is_available": True,
+                    "price_eur": 1.49,
+                    "package_weight_g": 125.0,
+                },
+                {
+                    "article_id": 1001,
+                    "name": "Alpro Soja Pudding",
+                    "description": "500 g",
+                    "categories": ["Eier & Molkerei", "Pudding, Grieß & Milchreis"],
+                    "is_available": True,
+                    "price_eur": 2.49,
+                    "package_weight_g": 500.0,
+                },
+                {
+                    "article_id": 9999,
+                    "name": "Premium Hundefutter",
+                    "description": "800 g Dose",
+                    "categories": ["Tierbedarf", "Hundefutter"],
+                    "is_available": True,
+                    "price_eur": 3.49,
+                    "package_weight_g": 800.0,
+                },
+            ]
 
             # Live fallback returns two close Curry-Paste candidates so LLM tie-breaker triggers!
             live_fallback_hits = [
@@ -520,7 +730,12 @@ class TestFlaschenpostSku(unittest.TestCase):
                 },
             ]
 
-            hass = _FakeFpHass(live_search_results=live_fallback_hits, fp_client=fp_client)
+            hass = _FakeFpHass(
+                live_search_results=live_fallback_hits,
+                catalog_products=catalog_products,
+                categories_tree=tree,
+                warehouse_id=77,
+            )
             entry = types.SimpleNamespace(
                 entry_id="entry_sku_test",
                 data={const.CONF_VERIFY_WAREHOUSE_STOCK: True},
@@ -584,11 +799,14 @@ class TestFlaschenpostSku(unittest.TestCase):
                 hass, entry, st, fake_client, llm
             )
 
-            # A. Sync Flaschenpost catalog (Tierbedarf skipped!)
+            # A. Sync Flaschenpost catalog via flaschenpost.get_catalog (Tierbedarf skipped!)
             summary = await coord.async_sync_flaschenpost_catalog(force=True, notify=False)
             self.assertEqual(summary["warehouse_id"], 77)
             self.assertEqual(summary["product_count"], 3)
-            self.assertEqual(sorted(searched_paths), ["Obst & Gemüse::Gemüse", "Obst & Gemüse::Salat & Kräuter"])
+            self.assertNotIn("9999", coord._fp_catalog.get("products") or {})
+            self.assertTrue(
+                any(d == "flaschenpost" and s == "get_catalog" for d, s, _ in hass.service_calls)
+            )
 
             # Refresh draft so metadata is initialized, then run stock check
             planner.refresh_draft_metadata(
@@ -638,10 +856,6 @@ class TestFlaschenpostSku(unittest.TestCase):
             await coord.async_update_ingredient_mapping(
                 item_key=paste["item_key"],
                 article_id=3001,
-                stock_product_name="Thai Curry Paste Grün",
-                price_eur=2.19,
-                package_desc="100 g Glas",
-                categories=["Saucen"],
                 not_available=False,
             )
             updated_paste = next(
@@ -724,13 +938,15 @@ class TestFlaschenpostSku(unittest.TestCase):
                     }
                 )
 
-            hass = _FakeFpHass()
-            # Make live search time out/fail to simulate stalled external API
+            hass = _FakeFpHass(catalog_products=list(products.values()))
+            orig_call = hass.services.async_call
+
+            # Make live search time out/fail to simulate stalled external API, while resolve_items works
             async def _stalled_call(domain, service, data, blocking=True, return_response=False):
-                hass.service_calls.append((domain, service, dict(data)))
                 if domain == "flaschenpost" and service == "search_products":
+                    hass.service_calls.append((domain, service, dict(data)))
                     raise TimeoutError("Simulated ElasticSearch timeout")
-                return {}
+                return await orig_call(domain, service, data, blocking=blocking, return_response=return_response)
 
             hass.services.async_call = _stalled_call  # type: ignore[method-assign]
 
@@ -741,11 +957,6 @@ class TestFlaschenpostSku(unittest.TestCase):
             )
             st = store_mod.CookidooMealplannerStore(hass, "entry_scale_test")
             await st.async_load()
-            st.flaschenpost_catalog = {
-                "warehouse_id": 77,
-                "synced_at": datetime.now(timezone.utc).isoformat(),
-                "products": products,
-            }
 
             to_buy = [
                 {
@@ -810,6 +1021,11 @@ class TestFlaschenpostSku(unittest.TestCase):
             coord = coordinator_mod.CookidooMealplannerCoordinator(
                 hass, entry, st, fake_client, llm
             )
+            coord._fp_catalog = {
+                "warehouse_id": 77,
+                "synced_at": datetime.now(timezone.utc).isoformat(),
+                "products": products,
+            }
 
             # Index caching check: repeated calls reuse the exact same FlaschenpostCatalogIndex instance
             idx1 = coord._fp_catalog_index()
@@ -826,8 +1042,10 @@ class TestFlaschenpostSku(unittest.TestCase):
             self.assertLess(elapsed, 2.0)
             # LLM tie-breaker must be capped (at most 4 calls even with 10 close ties)
             self.assertLessEqual(llm_calls, 4)
-            # Catalog populated -> at most 1 live fallback query per unfound item (5 items -> <= 5 calls)
-            self.assertLessEqual(len(hass.service_calls), 5)
+            # Catalog populated -> at most 1 live search per unfound item (<=5) + 1 batch resolve_items
+            live_search_calls = [c for c in hass.service_calls if c[1] == "search_products"]
+            self.assertLessEqual(len(live_search_calls), 5)
+            self.assertLessEqual(len(hass.service_calls), 7)
             # Despite LLM timeout, deterministic top SKU still wins for matched items!
             matched_item = next(
                 it for it in st.current_week_draft["to_buy"] if it["item_key"] == "k_0"
@@ -1077,6 +1295,219 @@ class TestFlaschenpostSku(unittest.TestCase):
             await coord.async_shutdown()
 
         asyncio.run(_run())
+
+
+    def test_fetch_warehouse_catalog_via_get_catalog(self) -> None:
+        """Verify catalog fetch delegates directly to `flaschenpost.get_catalog` with cache TTL options."""
+
+        async def _run() -> None:
+            products = [
+                {
+                    "article_id": 15237,
+                    "name": "Barilla La Collezione Cannelloni",
+                    "description": "250g",
+                    "categories": ["Kochen & Vorrat", "Nudeln & Kartoffelprodukte", "Lasagne"],
+                    "is_available": True,
+                    "price_eur": 2.37,
+                    "package_weight_g": 250.0,
+                },
+                {
+                    "article_id": 2004,
+                    "name": "Bio Zucchini",
+                    "description": "200 g Stück",
+                    "categories": ["Obst & Gemüse", "Gemüse"],
+                    "is_available": True,
+                    "price_eur": 1.20,
+                    "package_weight_g": 200.0,
+                },
+                {
+                    "article_id": 9999,
+                    "name": "Hundefutter",
+                    "description": "800 g",
+                    "categories": ["Tierbedarf", "Hundefutter"],
+                    "is_available": True,
+                    "price_eur": 3.00,
+                },
+            ]
+            custom = [
+                {
+                    "id": 1,
+                    "article_id": 15237,
+                    "unit": "Stück",
+                    "unit_normalized": "unit",
+                    "amount": 25.0,
+                    "product_name": "Barilla La Collezione Cannelloni",
+                }
+            ]
+
+            hass_primary = _FakeFpHass(
+                catalog_products=products,
+                warehouse_id=88,
+                custom_amounts=custom,
+            )
+            cat_cached = await fp_catalog.async_fetch_warehouse_catalog(hass_primary, force_refresh=False)
+            self.assertIsNotNone(cat_cached)
+            assert cat_cached is not None
+            self.assertEqual(cat_cached["warehouse_id"], 88)
+            self.assertIn("15237", cat_cached["products"])
+            self.assertNotIn("9999", cat_cached["products"])
+            self.assertEqual(cat_cached["products"]["15237"]["piece_count"], 25)
+            self.assertEqual(hass_primary.service_calls[0][1], "get_catalog")
+            self.assertFalse(hass_primary.service_calls[0][2]["force_refresh"])
+            self.assertEqual(hass_primary.service_calls[0][2]["max_age_hours"], 24)
+
+            await fp_catalog.async_fetch_warehouse_catalog(hass_primary, force_refresh=True)
+            self.assertTrue(hass_primary.service_calls[1][2]["force_refresh"])
+            self.assertEqual(hass_primary.service_calls[1][2]["max_age_hours"], 0)
+            self.assertEqual([s for _, s, _ in hass_primary.service_calls], ["get_catalog", "get_catalog"])
+
+        asyncio.run(_run())
+
+    def test_coordinator_custom_amount_set_delete_recheck_and_reaggregation(self) -> None:
+        """End-to-end Cannelloni #15237 scenario delegating resolution & custom units to ha-flaschenpost."""
+
+        async def _run() -> None:
+            cannelloni = {
+                "article_id": 15237,
+                "name": "Barilla La Collezione Cannelloni",
+                "description": "250g",
+                "categories": ["Kochen & Vorrat", "Nudeln & Kartoffelprodukte", "Lasagne"],
+                "is_available": True,
+                "price_eur": 2.37,
+                "package_weight_g": 250.0,
+            }
+            hass = _FakeFpHass(live_search_results=[cannelloni], catalog_products=[])
+            entry = types.SimpleNamespace(
+                entry_id="entry_custom_unit_test",
+                data={const.CONF_VERIFY_WAREHOUSE_STOCK: True},
+                options={},
+            )
+            st = store_mod.CookidooMealplannerStore(hass, "entry_custom_unit_test")
+            await st.async_load()
+
+            recipe = {
+                "recipe_id": "r_cannelloni",
+                "title": "Cannelloni al Forno",
+                "portions": 2,
+                "rating": 4.9,
+                "active_time_min": 30,
+                "categories": ["Pasta"],
+                "ingredients": [
+                    {"name": "Cannelloni", "description": "6 Stück"},
+                ],
+            }
+            st.put_cached_detail(recipe)
+            draft = {
+                "week_start": "2026-12-14",
+                "week_label": "KW 51 (14.12.–20.12.)",
+                "status": "draft",
+                "slots": [
+                    {
+                        "day_key": "mon",
+                        "day_label": "Montag",
+                        "day_short": "Mo",
+                        "date": "2026-12-14",
+                        "recipe": planner._slot_recipe_summary(recipe),
+                        "locked": False,
+                        "portions_override": 2,
+                        "suggestions": [],
+                        "alternatives_queue": [],
+                    }
+                ],
+            }
+            st.set_week_draft(draft, select=True)
+
+            # Pin Cannelloni -> #15237 in ingredient_cache (missing from local catalog so resolve_items hydrates it)
+            st.ingredient_cache["cannelloni"] = {
+                "category": "Kochen & Vorrat",
+                "product": "Barilla La Collezione Cannelloni",
+                "article_id": 15237,
+                "stock_product_name": "Barilla La Collezione Cannelloni",
+                "price_eur": 2.37,
+                "package_desc": "250g",
+                "not_available": False,
+            }
+            planner.refresh_draft_metadata(
+                st.current_week_draft,
+                st.recipe_pool,
+                st.taste_profile,
+                st.pantry_config,
+                [],
+                ingredient_cache=st.ingredient_cache,
+            )
+
+            fake_client = types.SimpleNamespace(
+                cookidoo=object(),
+                session=object(),
+                async_ensure_logged_in=lambda: asyncio.sleep(0),
+            )
+            llm = llm_helper.LocalLlmHelper(hass, base_url="", api_key="", model="")
+            coord = coordinator_mod.CookidooMealplannerCoordinator(
+                hass, entry, st, fake_client, llm
+            )
+
+            # 1. Initial recheck: resolves pinned #15237 via flaschenpost.resolve_items -> 6 packs = 14.22 EUR
+            await coord.async_recheck_stock()
+            item = next(it for it in st.current_week_draft["to_buy"] if it["canonical_name"] == "Cannelloni")
+            self.assertEqual(item["stock_article_id"], 15237)
+            self.assertEqual(item["stock_packs"], 6)
+            self.assertAlmostEqual(item["stock_line_total_eur"], 14.22)
+            self.assertTrue(any(s == "resolve_items" for _, s, _ in hass.service_calls))
+
+            # 2. Save custom unit override: 25 Stück per pack -> set_sku_custom_amount + resolve_items -> 1 pack = 2.37 EUR
+            set_res = await coord.async_set_sku_custom_amount(
+                article_id=15237,
+                amount=25,
+                unit="Stück",
+                product_name="Barilla La Collezione Cannelloni",
+            )
+            self.assertEqual(set_res["entry"]["unit_normalized"], "unit")
+            item_after = next(
+                it for it in st.current_week_draft["to_buy"] if it["canonical_name"] == "Cannelloni"
+            )
+            self.assertEqual(item_after["stock_packs"], 1)
+            self.assertAlmostEqual(item_after["stock_line_total_eur"], 2.37)
+            self.assertTrue(item_after["stock_custom_unit_matched"])
+            self.assertEqual(item_after["stock_delivered_display"], "1 × 250g (25 Stück)")
+            self.assertEqual(item_after["stock_piece_count"], 25)
+            self.assertEqual(len(item_after["stock_custom_amounts"]), 1)
+
+            # 3. Direct SKU search hydrates #15237 via get_products & resolve_items (1 pack = 2.37 EUR)
+            search_res = await coord.async_search_flaschenpost_skus(
+                query="#15237", item_key=item_after["item_key"]
+            )
+            self.assertTrue(any(s == "get_products" for _, s, _ in hass.service_calls))
+            self.assertEqual(len(search_res["results"]), 1)
+            self.assertEqual(search_res["results"][0]["packs"], 1)
+            self.assertAlmostEqual(search_res["results"][0]["line_total_eur"], 2.37)
+
+            # 4. Re-aggregate via slot portions override (4 portions -> 12 Stück -> still 1 pack via resolve_items!)
+            await coord.async_set_slot_portions("mon", 4)
+            if coord._stock_task:
+                await coord._stock_task
+            item_4p = next(
+                it for it in st.current_week_draft["to_buy"] if it["canonical_name"] == "Cannelloni"
+            )
+            self.assertEqual(item_4p["amount"], 12.0)
+            self.assertEqual(item_4p["stock_packs"], 1)
+            self.assertAlmostEqual(item_4p["stock_line_total_eur"], 2.37)
+            self.assertTrue(item_4p["stock_custom_unit_matched"])
+
+            # 5. Delete custom amount override -> reverts back to 12 packs (28.44 EUR)
+            await coord.async_delete_sku_custom_amount(article_id=15237, unit="Stück")
+            item_del = next(
+                it for it in st.current_week_draft["to_buy"] if it["canonical_name"] == "Cannelloni"
+            )
+            self.assertEqual(item_del["stock_packs"], 12)
+            self.assertAlmostEqual(item_del["stock_line_total_eur"], 28.44)
+            self.assertFalse(item_del["stock_custom_unit_matched"])
+            self.assertEqual(item_del["stock_custom_amounts"], [])
+            self.assertEqual(item_del["stock_piece_count"], 1)
+
+            await coord.async_shutdown()
+
+        asyncio.run(_run())
+
 
 if __name__ == "__main__":
     unittest.main()

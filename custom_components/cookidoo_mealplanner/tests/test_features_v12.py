@@ -52,7 +52,7 @@ def _ensure_ha_storage_stubs() -> None:
     if ha_exc is None:
         ha_exc = types.ModuleType("homeassistant.exceptions")
         sys.modules["homeassistant.exceptions"] = ha_exc
-    for exc_name in ("ConfigEntryAuthFailed", "HomeAssistantError"):
+    for exc_name in ("ConfigEntryAuthFailed", "HomeAssistantError", "ServiceValidationError"):
         if not hasattr(ha_exc, exc_name):
             setattr(ha_exc, exc_name, type(exc_name, (Exception,), {}))
 
@@ -212,7 +212,13 @@ def _make_recipe(
 
 class _FakeHass:
     def __init__(self) -> None:
-        self.services = types.SimpleNamespace(has_service=lambda *a, **kw: False)
+        async def _async_call(*a, **kw):
+            return {}
+
+        self.services = types.SimpleNamespace(
+            has_service=lambda *a, **kw: False,
+            async_call=_async_call,
+        )
         self.tasks: list[asyncio.Task] = []
         self._cron_registrations: list[dict] = []
         self._cron_unsubs: list[timedelta] = []
@@ -483,6 +489,7 @@ class TestFeaturesV12(unittest.TestCase):
             self.assertNotIn("2020-01-06", st.week_drafts)
             self.assertIn("2026-12-14", st.week_drafts)
             self.assertIn("2026-12-21", st.week_drafts)
+            self.assertNotIn("current_week_draft", st.data)
 
         asyncio.run(_run())
 
@@ -922,7 +929,7 @@ class TestFeaturesV12(unittest.TestCase):
 
             entry = types.SimpleNamespace(
                 entry_id="entry_boot",
-                data={},
+                data={const.CONF_VERIFY_WAREHOUSE_STOCK: False},
                 options={},
                 async_create_background_task=_create_bg_task,
             )

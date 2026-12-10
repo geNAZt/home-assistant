@@ -11,7 +11,6 @@ import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EVENT_COMPONENT_LOADED, Platform
 from homeassistant.core import Event, HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse
-from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 
 from .const import (
@@ -25,7 +24,7 @@ from .const import (
     SERVICE_SYNC_FLASCHENPOST_CATALOG,
     SERVICE_SYNC_RECIPES,
 )
-from .coordinator import CookidooMealplannerCoordinator
+from .coordinator import CookidooMealplannerCoordinator, resolve_coordinator
 from .websocket import async_register_websocket_commands
 
 _LOGGER = logging.getLogger(__name__)
@@ -115,30 +114,13 @@ async def _async_register_lovelace_resource(hass: HomeAssistant) -> None:
         )
 
 
-def _resolve_coordinator(
-    hass: HomeAssistant, config_entry_id: str | None = None
-) -> CookidooMealplannerCoordinator:
-    """Resolve coordinator for service handlers."""
-    entries: dict[str, CookidooMealplannerCoordinator] = hass.data.get(DOMAIN, {})
-    if not entries:
-        raise ServiceValidationError("Cookidoo Mealplanner ist nicht konfiguriert.")
-    if config_entry_id:
-        coord = entries.get(config_entry_id)
-        if not coord:
-            raise ServiceValidationError(
-                f"Cookidoo Mealplanner entry '{config_entry_id}' nicht gefunden."
-            )
-        return coord
-    return next(iter(entries.values()))
-
-
 def _async_register_services(hass: HomeAssistant) -> None:
     """Register HA automation services once."""
     if hass.services.has_service(DOMAIN, SERVICE_GENERATE_WEEK):
         return
 
     async def handle_generate_week(call: ServiceCall) -> ServiceResponse:
-        coord = _resolve_coordinator(hass, call.data.get("config_entry_id"))
+        coord = resolve_coordinator(hass, call.data.get("config_entry_id"))
         week_start_raw = call.data.get("target_week_start")
         week_start = date.fromisoformat(str(week_start_raw)) if week_start_raw else None
         draft = await coord.async_generate_week(
@@ -153,20 +135,20 @@ def _async_register_services(hass: HomeAssistant) -> None:
         }
 
     async def handle_commit_week(call: ServiceCall) -> ServiceResponse:
-        coord = _resolve_coordinator(hass, call.data.get("config_entry_id"))
+        coord = resolve_coordinator(hass, call.data.get("config_entry_id"))
         return await coord.async_commit_week(
             add_to_cart=call.data.get("add_to_cart"),
             clear_calendar=call.data.get("clear_calendar"),
         )
 
     async def handle_sync_recipes(call: ServiceCall) -> ServiceResponse:
-        coord = _resolve_coordinator(hass, call.data.get("config_entry_id"))
+        coord = resolve_coordinator(hass, call.data.get("config_entry_id"))
         return await coord.async_sync_recipes(
             force=bool(call.data.get("force", False))
         )
 
     async def handle_discover_catalog_batch(call: ServiceCall) -> ServiceResponse:
-        coord = _resolve_coordinator(hass, call.data.get("config_entry_id"))
+        coord = resolve_coordinator(hass, call.data.get("config_entry_id"))
         res = await coord.async_discover_catalog_batch(
             batch_size=call.data.get("batch_size"),
             reset=bool(call.data.get("reset", False)),
@@ -179,7 +161,7 @@ def _async_register_services(hass: HomeAssistant) -> None:
         }
 
     async def handle_sync_flaschenpost_catalog(call: ServiceCall) -> ServiceResponse:
-        coord = _resolve_coordinator(hass, call.data.get("config_entry_id"))
+        coord = resolve_coordinator(hass, call.data.get("config_entry_id"))
         return await coord.async_sync_flaschenpost_catalog(
             force=bool(call.data.get("force", True)),
             notify=True,

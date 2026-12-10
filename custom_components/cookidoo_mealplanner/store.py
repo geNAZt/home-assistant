@@ -17,7 +17,6 @@ from .const import (
     RECIPE_DETAIL_CACHE_MAX_SIZE,
     STORAGE_KEY_DATA,
     STORAGE_KEY_DETAIL_CACHE,
-    STORAGE_KEY_FLASCHENPOST_CATALOG,
     STORAGE_KEY_INGREDIENT_CACHE,
     STORAGE_VERSION,
 )
@@ -45,17 +44,6 @@ def _default_crawl_state() -> dict[str, Any]:
     }
 
 
-def _default_flaschenpost_catalog() -> dict[str, Any]:
-    """Return initial Flaschenpost warehouse catalog cache schema."""
-    return {
-        "warehouse_id": None,
-        "synced_at": None,
-        "categories": [],
-        "subcategories_synced": 0,
-        "products": {},
-    }
-
-
 def _default_data() -> dict[str, Any]:
     """Return initial store schema."""
     return {
@@ -64,7 +52,6 @@ def _default_data() -> dict[str, Any]:
         "pantry_config": deepcopy(DEFAULT_PANTRY_CONFIG),
         "crawler_config": deepcopy(DEFAULT_CRAWLER_CONFIG),
         "catalog_crawl_state": _default_crawl_state(),
-        "current_week_draft": None,
         "week_drafts": {},
         "selected_week_start": None,
         "cooking_history": [],
@@ -73,7 +60,7 @@ def _default_data() -> dict[str, Any]:
 
 
 class CookidooMealplannerStore:
-    """Manages HA .storage persistence for favorites, detail LRU cache, profile, crawler, Flaschenpost catalog, multi-week drafts, and ingredients."""
+    """Manages HA .storage persistence for favorites, detail LRU cache, profile, crawler, multi-week drafts, and ingredients."""
 
     def __init__(self, hass: HomeAssistant, entry_id: str) -> None:
         """Initialize stores scoped cleanly for Home Assistant."""
@@ -86,13 +73,9 @@ class CookidooMealplannerStore:
         self._detail_cache_store: Store[dict[str, Any]] = Store(
             hass, STORAGE_VERSION, STORAGE_KEY_DETAIL_CACHE
         )
-        self._fp_catalog_store: Store[dict[str, Any]] = Store(
-            hass, STORAGE_VERSION, STORAGE_KEY_FLASCHENPOST_CATALOG
-        )
         self.data: dict[str, Any] = _default_data()
         self.ingredient_cache: dict[str, dict[str, Any]] = {}
         self.recipe_detail_cache: OrderedDict[str, dict[str, Any]] = OrderedDict()
-        self.flaschenpost_catalog: dict[str, Any] = _default_flaschenpost_catalog()
         self._translated_count: int = 0
         self._cached_tags: list[str] | None = None
 
@@ -108,19 +91,12 @@ class CookidooMealplannerStore:
         loaded_data = await self._data_store.async_load()
         if isinstance(loaded_data, dict):
             merged = _default_data()
-            # Migrate legacy "recipe_pool" into favorites_pool if upgrading
-            if "favorites_pool" not in loaded_data and isinstance(
-                loaded_data.get("recipe_pool"), dict
-            ):
-                merged["favorites_pool"] = loaded_data["recipe_pool"]
-
             for key in (
                 "favorites_pool",
                 "taste_profile",
                 "pantry_config",
                 "crawler_config",
                 "catalog_crawl_state",
-                "current_week_draft",
                 "week_drafts",
                 "selected_week_start",
                 "cooking_history",
@@ -138,10 +114,10 @@ class CookidooMealplannerStore:
             for pk, pv in _default_crawl_state().items():
                 merged["catalog_crawl_state"].setdefault(pk, pv)
 
-            # Migrate single current_week_draft into week_drafts map
+            # One-time migration from legacy single current_week_draft into week_drafts map
             if not isinstance(merged.get("week_drafts"), dict):
                 merged["week_drafts"] = {}
-            legacy_draft = merged.get("current_week_draft")
+            legacy_draft = loaded_data.get("current_week_draft")
             if isinstance(legacy_draft, dict) and legacy_draft.get("week_start"):
                 ws = str(legacy_draft["week_start"])
                 merged["week_drafts"].setdefault(ws, legacy_draft)
@@ -175,20 +151,10 @@ class CookidooMealplannerStore:
                         self.recipe_detail_cache[rid] = dict(val)
         self._recompute_detail_cache_counters()
 
-        loaded_fp_cat = await self._fp_catalog_store.async_load()
-        if isinstance(loaded_fp_cat, dict):
-            cat_merged = _default_flaschenpost_catalog()
-            for key in ("warehouse_id", "synced_at", "categories", "subcategories_synced", "products"):
-                if key in loaded_fp_cat and loaded_fp_cat[key] is not None:
-                    cat_merged[key] = loaded_fp_cat[key]
-            if not isinstance(cat_merged.get("products"), dict):
-                cat_merged["products"] = {}
-            self.flaschenpost_catalog = cat_merged
-
     async def async_save_data(self) -> None:
         """Persist main mealplanner store."""
         self.prune_old_drafts()
-        self.data["current_week_draft"] = self.current_week_draft
+        self.data.pop("current_week_draft", None)
         await self._data_store.async_save(self.data)
 
     async def async_save_ingredient_cache(self) -> None:
@@ -202,10 +168,6 @@ class CookidooMealplannerStore:
             "items": dict(self.recipe_detail_cache),
         }
         await self._detail_cache_store.async_save(payload)
-
-    async def async_save_flaschenpost_catalog(self) -> None:
-        """Persist synced Flaschenpost warehouse catalog."""
-        await self._fp_catalog_store.async_save(self.flaschenpost_catalog)
 
     def get_cached_detail(self, recipe_id: str) -> dict[str, Any] | None:
         """Return cached recipe details and mark as recently used."""
@@ -358,11 +320,6 @@ class CookidooMealplannerStore:
         raw = self.data.get("selected_week_start")
         if isinstance(raw, str) and raw:
             return raw
-        legacy = self.data.get("current_week_draft")
-        if isinstance(legacy, dict) and legacy.get("week_start"):
-            ws = str(legacy["week_start"])
-            self.data["selected_week_start"] = ws
-            return ws
         ws = _default_week_start_iso()
         self.data["selected_week_start"] = ws
         return ws
@@ -370,7 +327,6 @@ class CookidooMealplannerStore:
     @selected_week_start.setter
     def selected_week_start(self, value: str) -> None:
         self.data["selected_week_start"] = value
-        self.data["current_week_draft"] = self.week_drafts.get(value)
 
     def get_week_draft(self, week_start: str | None = None) -> dict[str, Any] | None:
         """Return draft for given week_start (defaults to selected_week_start)."""
@@ -382,13 +338,11 @@ class CookidooMealplannerStore:
         if draft is None:
             key = self.selected_week_start
             self.week_drafts.pop(key, None)
-            self.data["current_week_draft"] = None
             return
         ws = str(draft.get("week_start") or self.selected_week_start)
         self.week_drafts[ws] = draft
         if select:
             self.data["selected_week_start"] = ws
-        self.data["current_week_draft"] = self.week_drafts.get(self.selected_week_start)
 
     def prune_old_drafts(self, keep_past_weeks: int = 8) -> None:
         """Drop drafts older than `keep_past_weeks` relative to today."""

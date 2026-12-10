@@ -11,7 +11,6 @@ import re
 from typing import Any
 
 from .normalizer import (
-    format_amount_display,
     parse_ingredient_entry,
     resolve_flaschenpost_category,
 )
@@ -33,6 +32,21 @@ FOOD_TOP_CATEGORIES: set[str] = {
     "limo & saft",
     "weine",
 }
+
+FOOD_TOP_CATEGORY_NAMES: tuple[str, ...] = (
+    "Obst & Gemüse",
+    "Frisch & Fertig",
+    "Eier & Molkerei",
+    "Käse",
+    "Fleisch & Fisch",
+    "Backwaren",
+    "Kaffee & Tee",
+    "Snacks & Süßes",
+    "Kochen & Vorrat",
+    "Tiefkühl",
+    "Limo & Saft",
+    "Weine",
+)
 
 # Leaf subcategories to skip inside mixed top-level categories (e.g. Limo & Saft -> keep only Saft)
 _SKIP_LEAF_SUBCATEGORIES: set[str] = {
@@ -433,10 +447,6 @@ def _tokenize_tuple(text: str) -> tuple[str, ...]:
     return tuple(t for t in _TOKEN_RE.findall(norm) if len(t) >= 2)
 
 
-def _tokenize(text: str) -> list[str]:
-    """Extract normalized alphanumeric word tokens."""
-    return list(_tokenize_tuple(text))
-
 
 # Pre-normalized lookup tuples (computed once at module import time)
 _SWEET_TRIGGERS_NORM: tuple[str, ...] = tuple(_norm_de(t) for t in _SWEET_TRIGGERS)
@@ -471,7 +481,7 @@ _SYNONYM_GROUPS_NORM: tuple[tuple[str, ...], ...] = tuple(
 
 
 def compact_catalog_product(prod: dict[str, Any]) -> dict[str, Any]:
-    """Return lean serializable catalog summary dict stored in .storage."""
+    """Return lean serializable Flaschenpost catalog product dict."""
     aid = prod.get("article_id")
     return {
         "article_id": int(aid) if aid is not None else None,
@@ -509,89 +519,31 @@ def compact_catalog_product(prod: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def compute_pack_plan(
+def _estimate_candidate_overage_and_total(
     product: dict[str, Any],
     *,
     amount: float | None = None,
     unit: str | None = None,
-) -> dict[str, Any]:
-    """Compute required packs, optimal quantity discount tiers, line total, and delivery string."""
+) -> tuple[float, float]:
+    """Estimate pack overage ratio and price total strictly for local candidate ranking."""
     u = str(unit or "").lower().strip()
     amt = float(amount) if amount is not None else 1.0
     pkg_w = product.get("package_weight_g")
     pkg_v = product.get("package_volume_ml")
-
     if u == "g" and pkg_w and float(pkg_w) > 0:
-        min_packs = max(1, math.ceil(amt / float(pkg_w) - 1e-9))
+        packs = max(1, math.ceil(amt / float(pkg_w) - 1e-9))
+        overage = (packs * float(pkg_w)) / max(amt, 1.0)
     elif u == "ml" and pkg_v and float(pkg_v) > 0:
-        min_packs = max(1, math.ceil(amt / float(pkg_v) - 1e-9))
+        packs = max(1, math.ceil(amt / float(pkg_v) - 1e-9))
+        overage = (packs * float(pkg_v)) / max(amt, 1.0)
     elif u in ("stk", "count", "") and amt > 0:
-        min_packs = max(1, math.ceil(amt - 1e-9))
+        packs = max(1, math.ceil(amt - 1e-9))
+        overage = 1.0
     else:
-        min_packs = 1
-
-    regular_price = float(product.get("price_eur") or 0.0)
-    tiers = product.get("price_tiers") or []
-
-    def _unit_price(q: int) -> float:
-        price = regular_price
-        for t in tiers:
-            if not isinstance(t, dict):
-                continue
-            min_q = int(t.get("min_quantity") or 0)
-            t_price = float(t.get("unit_price_eur") or 0.0)
-            if q >= min_q and 0 < t_price < price:
-                price = t_price
-        return price
-
-    best_packs = max(1, min_packs)
-    best_unit_price = _unit_price(best_packs)
-    best_total = round(best_packs * best_unit_price, 2)
-    tier_applied = best_unit_price < regular_price
-
-    for t in tiers:
-        if not isinstance(t, dict):
-            continue
-        t_min_q = int(t.get("min_quantity") or 0)
-        if t_min_q > min_packs:
-            t_unit_price = _unit_price(t_min_q)
-            t_total = round(t_min_q * t_unit_price, 2)
-            if t_total < best_total:
-                best_packs = t_min_q
-                best_unit_price = t_unit_price
-                best_total = t_total
-                tier_applied = True
-
-    desc = str(product.get("description") or "").strip()
-    if u == "g" and pkg_w and float(pkg_w) > 0:
-        deliv_g = round(best_packs * float(pkg_w), 1)
-        pkg_str = desc or format_amount_display(float(pkg_w), "g")
-        if best_packs > 1:
-            delivered_display = f"{best_packs} × {pkg_str} ({format_amount_display(deliv_g, 'g')})"
-        else:
-            delivered_display = f"1 × {pkg_str}"
-        overage_ratio = deliv_g / max(amt, 1.0)
-    elif u == "ml" and pkg_v and float(pkg_v) > 0:
-        deliv_ml = round(best_packs * float(pkg_v), 1)
-        pkg_str = desc or format_amount_display(float(pkg_v), "ml")
-        if best_packs > 1:
-            delivered_display = f"{best_packs} × {pkg_str} ({format_amount_display(deliv_ml, 'ml')})"
-        else:
-            delivered_display = f"1 × {pkg_str}"
-        overage_ratio = deliv_ml / max(amt, 1.0)
-    else:
-        pkg_str = desc or "1 Stk."
-        delivered_display = f"{best_packs} × {pkg_str}"
-        overage_ratio = 1.0
-
-    return {
-        "packs": best_packs,
-        "unit_price_eur": round(best_unit_price, 2),
-        "line_total_eur": best_total,
-        "tier_applied": tier_applied,
-        "delivered_display": delivered_display,
-        "overage_ratio": overage_ratio,
-    }
+        packs = 1
+        overage = 1.0
+    price = float(product.get("price_eur") or 0.0)
+    return overage, round(packs * price, 2)
 
 
 @lru_cache(maxsize=4096)
@@ -606,10 +558,6 @@ def _synonym_variants_tuple(query: str) -> tuple[str, ...]:
                     variants.append(g)
     return tuple(variants)
 
-
-def _synonym_variants(query: str) -> list[str]:
-    """Return normalized query phrases + known culinary synonyms."""
-    return list(_synonym_variants_tuple(query))
 
 
 def expand_search_queries(ingredient_name: str, product_query: str | None = None) -> list[str]:
@@ -759,67 +707,6 @@ def _category_rejection_reason_fast(
     return None
 
 
-def _category_rejection_reason(
-    item_cats: list[str],
-    q_norm: str,
-    p_name_norm: str,
-    *,
-    cats_low: str | None = None,
-    cats_norm: str | None = None,
-) -> str | None:
-    """Return rejection reason if product belongs to an incompatible supermarket aisle."""
-    if cats_low is None:
-        cats_low = " | ".join(str(c).lower() for c in item_cats)
-    if cats_norm is None:
-        cats_norm = _norm_de(cats_low)
-
-    for bad in _HARD_REJECT_CATEGORIES:
-        if bad in cats_low and bad not in q_norm:
-            return f"incompatible_category:{bad}"
-
-    if not any(trig in q_norm for trig in _SWEET_TRIGGERS_NORM):
-        for bad, bad_norm in _SWEET_SNACK_CATS_PAIR:
-            if bad in cats_low or bad_norm in cats_norm:
-                return f"sweet_snack_aisle:{bad}"
-
-    if not any(trig in q_norm for trig in _DELI_TRIGGERS_NORM):
-        for bad, bad_norm in _PROCESSED_DELI_CATS_PAIR:
-            if bad in cats_low or bad_norm in cats_norm:
-                return f"deli_readymeal_aisle:{bad}"
-
-    if not any(trig in q_norm for trig in _BAKERY_TRIGGERS_NORM):
-        for bad, bad_norm in _BAKERY_CATS_PAIR:
-            if bad in cats_low or bad_norm in cats_norm:
-                return f"bakery_aisle:{bad}"
-
-    # Beverage aisle rejection unless recipe asks for juice/wine/tea/coffee/broth
-    if not any(trig in q_norm for trig in _BEVERAGE_TRIGGERS_NORM):
-        if "kochen & vorrat" not in cats_low:
-            for bad, bad_norm in _BEVERAGE_CATS_PAIR:
-                if bad in cats_low or bad_norm in cats_norm:
-                    return f"beverage_aisle:{bad}"
-
-    # Reject bakery/confectionery/deli product names when asking for raw ingredients
-    for marker, m_norm in _BAKERY_DISH_MARKERS_PAIR:
-        if m_norm in p_name_norm and m_norm not in q_norm:
-            return f"processed_dish_marker:{marker}"
-
-    # Reject deli cold-cuts / pre-cooked strips / nuggets when asking for raw meat/poultry
-    if any(m in q_norm for m in ("haehnchen", "pute", "rind", "schwein", "fleisch", "filet", "schnitzel")):
-        if not any(trig in q_norm for trig in _DELI_TRIGGERS_NORM):
-            for pm, pm_norm in _PREPARED_MEAT_MARKERS_PAIR:
-                if pm_norm in p_name_norm and pm_norm not in q_norm:
-                    return f"prepared_meat_marker:{pm}"
-
-    # Guard Sojasprossen / Edamame / Sojasauce against Tofu & soy desserts/drinks
-    if any(sw in q_norm for sw in ("spross", "keimling", "edamame", "sojasauce", "sojasosse")):
-        for sp in _SOY_PROCESSED_WORDS:
-            if sp in p_name_norm and sp not in q_norm:
-                return f"soy_derivative_mismatch:{sp}"
-
-    return None
-
-
 @lru_cache(maxsize=8192)
 def _split_compound_parts_tuple(token: str) -> tuple[str, ...]:
     """Split long German culinary compounds cleanly into qualifier + head when known."""
@@ -830,10 +717,6 @@ def _split_compound_parts_tuple(token: str) -> tuple[str, ...]:
             return (m_norm, token[len(m_norm) :])
     return (token,)
 
-
-def _split_compound_parts(token: str) -> list[str]:
-    """Split long German culinary compounds cleanly into qualifier + head when known."""
-    return list(_split_compound_parts_tuple(token))
 
 
 def _token_matches_product(
@@ -998,7 +881,9 @@ def evaluate_sku_candidate(
     if not matched_any:
         return False, -2000.0, "no_token_match", dict(product)
 
-    pack = compute_pack_plan(product, amount=amount, unit=unit)
+    overage_ratio, est_total = _estimate_candidate_overage_and_total(
+        product, amount=amount, unit=unit
+    )
     score = best_variant_score
 
     # 3. Availability & aisle bonus
@@ -1024,22 +909,19 @@ def evaluate_sku_candidate(
         )
         if has_measure:
             score += 30.0
-            ov = float(pack.get("overage_ratio") or 1.0)
-            if 1.0 <= ov <= 1.55:
+            if 1.0 <= overage_ratio <= 1.55:
                 score += 35.0
-            elif ov <= 2.2:
+            elif overage_ratio <= 2.2:
                 score += 10.0
-            elif ov > 2.5:
-                score -= min(60.0, (ov - 2.0) * 18.0)
+            elif overage_ratio > 2.5:
+                score -= min(60.0, (overage_ratio - 2.0) * 18.0)
 
     # 5. Gentle price tie-breaker (prefers cheaper pack total among equally good culinary fits)
-    line_total = float(pack.get("line_total_eur") or product.get("price_eur") or 0.0)
-    if line_total > 0:
-        score -= min(25.0, line_total * 1.4)
+    if est_total > 0:
+        score -= min(25.0, est_total * 1.4)
 
     enriched = {
         **product,
-        **pack,
         "match_score": round(score, 2),
     }
     return True, score, None, enriched
@@ -1087,7 +969,7 @@ def select_best_flaschenpost_sku(
     scored.sort(
         key=lambda pair: (
             pair[0],
-            -float(pair[1].get("line_total_eur") or pair[1].get("price_eur") or 9999.0),
+            -float(pair[1].get("price_eur") or 9999.0),
         ),
         reverse=True,
     )
@@ -1203,12 +1085,6 @@ class FlaschenpostCatalogIndex:
             matched |= cur
         return matched
 
-    def _candidate_indices_strict(
-        self, ingredient_name: str, product_query: str | None
-    ) -> set[int]:
-        q_spec = _build_query_spec(ingredient_name, str(product_query or ""))
-        return self._candidate_indices_from_spec(q_spec)
-
     def has_ingredient_in_stock(
         self,
         canonical_name: str,
@@ -1291,7 +1167,7 @@ class FlaschenpostCatalogIndex:
             scored.sort(
                 key=lambda pair: (
                     pair[0],
-                    -float(pair[1].get("line_total_eur") or pair[1].get("price_eur") or 9999.0),
+                    -float(pair[1].get("price_eur") or 9999.0),
                 ),
                 reverse=True,
             )
@@ -1329,11 +1205,10 @@ class FlaschenpostCatalogIndex:
             if ok:
                 matches.append((sc + 500.0, enriched))
             else:
-                pack = compute_pack_plan(prod, amount=amount, unit=unit)
                 sub_score = 200.0 if q_norm_clean in prep["p_name_norm"] else 100.0
                 if bool(prod.get("is_available", True)):
                     sub_score += 50.0
-                matches.append((sub_score, {**prod, **pack}))
+                matches.append((sub_score, dict(prod)))
 
         matches.sort(key=lambda pair: pair[0], reverse=True)
         return [m for _, m in matches[:limit]]
@@ -1352,8 +1227,7 @@ class FlaschenpostCatalogIndex:
         if pinned_article_id is not None:
             pinned = self.get_by_article_id(pinned_article_id)
             if pinned is not None:
-                pack = compute_pack_plan(pinned, amount=amount, unit=unit)
-                enriched_pin = {**pinned, **pack}
+                enriched_pin = dict(pinned)
                 alts = self.search_products(
                     product_query or canonical_name,
                     ingredient_name=canonical_name,
@@ -1448,142 +1322,51 @@ class FlaschenpostCatalogIndex:
         return unavailable, pct
 
 
-def extract_food_subcategories(tree: list[dict[str, Any]]) -> list[dict[str, str]]:
-    """Extract food-relevant leaf subcategories from Flaschenpost `get_categories` tree."""
-    targets: list[dict[str, str]] = []
-    seen: set[str] = set()
-
-    def _walk(node: dict[str, Any], top_name: str, trail: list[str]) -> None:
-        name = str(node.get("name") or "").strip()
-        if not name:
-            return
-        name_low = name.lower()
-        new_trail = [*trail, name]
-        subs = [s for s in (node.get("subcategories") or []) if isinstance(s, dict)]
-
-        if not subs:
-            if name_low in _SKIP_LEAF_SUBCATEGORIES:
-                return
-            ext_id = str(node.get("external_id") or "")
-            key = f"{top_name}::{name}".lower()
-            if key not in seen:
-                seen.add(key)
-                targets.append(
-                    {
-                        "top_category": top_name,
-                        "name": name,
-                        "category_path": f"{top_name}::{name}",
-                        "external_id": ext_id,
-                    }
-                )
-            return
-
-        for child in subs:
-            _walk(child, top_name, new_trail)
-
-    for top in tree or []:
-        if not isinstance(top, dict):
-            continue
-        t_name = str(top.get("name") or "").strip()
-        if not t_name or t_name.lower() not in FOOD_TOP_CATEGORIES:
-            continue
-        _walk(top, t_name, [])
-
-    return targets
-
-
-async def async_fetch_warehouse_catalog(hass: Any) -> dict[str, Any] | None:
-    """Fetch food-relevant local Flaschenpost warehouse assortment non-destructively.
-
-    Uses the sibling `flaschenpost` integration's `FlaschenpostApiClient` in read-only mode
-    when present in `hass.data['flaschenpost']`, so full subcategory listings can be read cleanly.
-    """
-    client = None
-    warehouse_id: int | None = None
-
-    fp_domain = (getattr(hass, "data", None) or {}).get("flaschenpost")
-    if isinstance(fp_domain, dict):
-        for entry_obj in fp_domain.values():
-            cand_client = getattr(entry_obj, "client", None)
-            if cand_client is None and getattr(entry_obj, "coordinator", None) is not None:
-                cand_client = getattr(entry_obj.coordinator, "client", None)
-            if cand_client is None and isinstance(entry_obj, dict):
-                cand_client = entry_obj.get("client")
-            if cand_client is not None and hasattr(cand_client, "async_search_products"):
-                client = cand_client
-                warehouse_id = getattr(cand_client, "_warehouse_id", None)
-                break
-
-    if client is not None and hasattr(client, "async_get_categories"):
-        try:
-            async with asyncio.timeout(15.0):
-                tree = await client.async_get_categories()
-        except TimeoutError:
-            _LOGGER.warning("Flaschenpost get_categories timed out after 15s")
-            return None
-        if warehouse_id is None:
-            warehouse_id = getattr(client, "_warehouse_id", None)
-        leaf_targets = extract_food_subcategories(tree)
-        products_map: dict[str, dict[str, Any]] = {}
-        sem = asyncio.Semaphore(6)
-
-        async def _load_sub(sub_info: dict[str, str]) -> None:
-            async with sem:
-                try:
-                    async with asyncio.timeout(10.0):
-                        hits = await client.async_search_products(
-                            query="",
-                            category=sub_info["category_path"],
-                            limit=500,
-                            only_available=False,
-                        )
-                    for hit in hits or []:
-                        if not isinstance(hit, dict) or hit.get("article_id") is None:
-                            continue
-                        comp = compact_catalog_product(hit)
-                        if comp["article_id"] is not None:
-                            products_map[str(comp["article_id"])] = comp
-                except Exception as err:
-                    _LOGGER.debug(
-                        "Flaschenpost subcategory sync skipped for %s: %s",
-                        sub_info["category_path"],
-                        err,
-                    )
-
-        await asyncio.gather(*(_load_sub(sub) for sub in leaf_targets))
-        return {
-            "warehouse_id": warehouse_id,
-            "synced_at": datetime.now(timezone.utc).isoformat(),
-            "categories": [
-                str(c.get("name"))
-                for c in (tree or [])
-                if isinstance(c, dict) and c.get("name")
-            ],
-            "subcategories_synced": len(leaf_targets),
-            "products": products_map,
-        }
-
-    # Service-only fallback (e.g. unit test mocks or decoupled setups)
-    services = getattr(hass, "services", None)
-    if services is None or not services.has_service("flaschenpost", "get_categories"):
+async def async_fetch_warehouse_catalog(
+    hass: Any, *, force_refresh: bool = False
+) -> dict[str, Any] | None:
+    """Fetch food-relevant local Flaschenpost warehouse assortment via `flaschenpost.get_catalog`."""
+    try:
+        async with asyncio.timeout(60.0):
+            cat_resp = await hass.services.async_call(
+                "flaschenpost",
+                "get_catalog",
+                {
+                    "categories": list(FOOD_TOP_CATEGORY_NAMES),
+                    "exclude_subcategories": sorted(_SKIP_LEAF_SUBCATEGORIES),
+                    "only_available": False,
+                    "compact": True,
+                    "force_refresh": bool(force_refresh),
+                    "max_age_hours": 0 if force_refresh else 24,
+                },
+                blocking=True,
+                return_response=True,
+            )
+    except TimeoutError:
+        _LOGGER.warning("Flaschenpost get_catalog timed out after 60s")
         return None
 
-    cat_resp = await services.async_call(
-        "flaschenpost",
-        "get_categories",
-        {},
-        blocking=True,
-        return_response=True,
-    )
-    tree = (cat_resp or {}).get("categories") or []
+    if not isinstance(cat_resp, dict):
+        return None
+
+    products_map: dict[str, dict[str, Any]] = {}
+    for raw_prod in cat_resp.get("products") or []:
+        if not isinstance(raw_prod, dict) or raw_prod.get("article_id") is None:
+            continue
+        comp = compact_catalog_product(raw_prod)
+        if comp["article_id"] is not None:
+            products_map[str(comp["article_id"])] = comp
+
+    raw_cats = cat_resp.get("categories") or []
+    cat_names = [
+        str(c.get("name") if isinstance(c, dict) else c)
+        for c in raw_cats
+        if (isinstance(c, dict) and c.get("name")) or (isinstance(c, str) and c.strip())
+    ]
     return {
-        "warehouse_id": warehouse_id,
-        "synced_at": datetime.now(timezone.utc).isoformat(),
-        "categories": [
-            str(c.get("name"))
-            for c in tree
-            if isinstance(c, dict) and c.get("name")
-        ],
-        "subcategories_synced": len(extract_food_subcategories(tree)),
-        "products": {},
+        "warehouse_id": cat_resp.get("warehouse_id"),
+        "synced_at": cat_resp.get("synced_at") or datetime.now(timezone.utc).isoformat(),
+        "categories": cat_names,
+        "subcategories_synced": int(cat_resp.get("subcategories_synced") or 0),
+        "products": products_map,
     }
