@@ -28,7 +28,7 @@ async def ws_get_state(
     connection: websocket_api.ActiveConnection,
     msg: dict[str, Any],
 ) -> None:
-    """Return full state: draft, profile, pantry, crawler, pool_stats, history, flaschenpost_catalog."""
+    """Return full state: draft, profile, pantry, virtual_pantry, crawler, pool_stats, history, flaschenpost_catalog."""
     try:
         coord = resolve_coordinator(hass, msg.get("config_entry_id"))
         connection.send_result(msg["id"], coord.get_full_ui_state())
@@ -530,6 +530,72 @@ async def ws_save_ingredient_replacement(
 
 @websocket_api.websocket_command(
     {
+        vol.Required("type"): "cookidoo_mealplanner/save_virtual_pantry_item",
+        vol.Optional("item_id"): vol.Any(None, str),
+        vol.Optional("name", default=""): str,
+        vol.Required("amount"): vol.Coerce(float),
+        vol.Optional("unit", default="g"): vol.In(
+            ["g", "kg", "ml", "l", "stk", "Stück"]
+        ),
+        vol.Optional("deduct_reserve", default=False): bool,
+        vol.Optional("note"): vol.Any(None, str),
+        vol.Optional("config_entry_id"): str,
+    }
+)
+@websocket_api.async_response
+async def ws_save_virtual_pantry_item(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Add, accumulate, or update a Virtual Pantry leftover item and recalculate week."""
+    try:
+        coord = resolve_coordinator(hass, msg.get("config_entry_id"))
+        state = await coord.async_save_virtual_pantry_item(
+            item_id=msg.get("item_id"),
+            name=str(msg.get("name") or ""),
+            amount=float(msg["amount"]),
+            unit=str(msg.get("unit") or "g"),
+            deduct_reserve=bool(msg.get("deduct_reserve", False)),
+            note=msg.get("note"),
+        )
+        connection.send_result(msg["id"], state)
+    except Exception as err:
+        _LOGGER.exception(
+            "Error in cookidoo_mealplanner/save_virtual_pantry_item: %s", err
+        )
+        connection.send_error(msg["id"], "error", str(err))
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "cookidoo_mealplanner/delete_virtual_pantry_item",
+        vol.Required("item_id"): str,
+        vol.Optional("config_entry_id"): str,
+    }
+)
+@websocket_api.async_response
+async def ws_delete_virtual_pantry_item(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Delete a Virtual Pantry leftover item by ID and recalculate week."""
+    try:
+        coord = resolve_coordinator(hass, msg.get("config_entry_id"))
+        state = await coord.async_delete_virtual_pantry_item(
+            item_id=str(msg["item_id"]),
+        )
+        connection.send_result(msg["id"], state)
+    except Exception as err:
+        _LOGGER.exception(
+            "Error in cookidoo_mealplanner/delete_virtual_pantry_item: %s", err
+        )
+        connection.send_error(msg["id"], "error", str(err))
+
+
+@websocket_api.websocket_command(
+    {
         vol.Required("type"): "cookidoo_mealplanner/set_sku_custom_amount",
         vol.Required("article_id"): vol.Coerce(int),
         vol.Required("amount"): vol.All(vol.Coerce(float), vol.Range(min=0.01)),
@@ -766,6 +832,8 @@ def async_register_websocket_commands(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_update_profile)
     websocket_api.async_register_command(hass, ws_update_ingredient_mapping)
     websocket_api.async_register_command(hass, ws_save_ingredient_replacement)
+    websocket_api.async_register_command(hass, ws_save_virtual_pantry_item)
+    websocket_api.async_register_command(hass, ws_delete_virtual_pantry_item)
     websocket_api.async_register_command(hass, ws_set_sku_custom_amount)
     websocket_api.async_register_command(hass, ws_delete_sku_custom_amount)
     websocket_api.async_register_command(hass, ws_search_flaschenpost_skus)

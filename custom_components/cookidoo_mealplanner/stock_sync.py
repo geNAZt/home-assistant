@@ -17,7 +17,7 @@ from .flaschenpost_catalog import (
     expand_search_queries,
     select_best_flaschenpost_sku,
 )
-from .normalizer import format_flaschenpost_item
+from .normalizer import compute_item_pack_leftover, format_flaschenpost_item
 
 if TYPE_CHECKING:
     from .coordinator import CookidooMealplannerCoordinator
@@ -294,6 +294,10 @@ class FlaschenpostStockMixin:
             str(item.get("product") or item.get("canonical_name") or ""),
             article_id=aid,
         )
+        reserve_pct = float(self.store.taste_profile.get("virtual_pantry_reserve_pct", 20))
+        item["expected_leftover"] = compute_item_pack_leftover(
+            item, reserve_pct=reserve_pct
+        )
         if (
             item.get("pantry_bucket") == "to_buy"
             and not item.get("manual_checked")
@@ -324,6 +328,7 @@ class FlaschenpostStockMixin:
         item["stock_image_url"] = None
         item["stock_product_url"] = None
         item["stock_categories"] = []
+        item["expected_leftover"] = None
         if not_found:
             item["stock_alternatives"] = []
             if not item.get("manual_checked"):

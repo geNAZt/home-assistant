@@ -15,6 +15,8 @@ export const CARD_STYLES = `
         --mp-red-soft: rgba(220, 38, 38, 0.13);
         --mp-indigo: #4f46e5;
         --mp-indigo-soft: rgba(79, 70, 229, 0.12);
+        --mp-ice: #0284c7;
+        --mp-ice-soft: rgba(2, 132, 199, 0.12);
         --mp-radius: 16px;
         --mp-card-bg: var(--ha-card-background, var(--card-background-color, #ffffff));
         --mp-bg-subtle: var(--secondary-background-color, rgba(127, 127, 127, 0.08));
@@ -467,6 +469,31 @@ export const CARD_STYLES = `
         line-height: 1.3;
       }
 
+      .vp-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        font-size: 11.5px;
+        font-weight: 700;
+        color: var(--mp-ice);
+        background: var(--mp-ice-soft);
+        padding: 4px 8px;
+        border-radius: 8px;
+        line-height: 1.3;
+      }
+
+      .vp-leftover-badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        font-size: 11px;
+        font-weight: 600;
+        color: var(--mp-green);
+        background: var(--mp-green-soft);
+        padding: 2px 7px;
+        border-radius: 999px;
+      }
+
       .sub-pill {
         display: inline-flex;
         align-items: center;
@@ -503,6 +530,36 @@ export const CARD_STYLES = `
         border-radius: 14px;
         padding: 10px 14px;
         margin-bottom: 14px;
+      }
+
+      .vp-card {
+        border: 1px solid rgba(2, 132, 199, 0.35);
+        background: var(--mp-ice-soft);
+        border-radius: 14px;
+        padding: 12px 14px;
+        margin-bottom: 16px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+
+      .vp-form-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+      }
+
+      .vp-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        background: var(--mp-card-bg);
+        border: 1px solid var(--mp-border);
+        border-radius: 11px;
+        padding: 8px 11px;
       }
 
       .fp-catalog-info {

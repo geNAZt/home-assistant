@@ -50,6 +50,7 @@ def _default_data() -> dict[str, Any]:
         "favorites_pool": {},
         "taste_profile": deepcopy(DEFAULT_TASTE_PROFILE),
         "pantry_config": deepcopy(DEFAULT_PANTRY_CONFIG),
+        "virtual_pantry": [],
         "crawler_config": deepcopy(DEFAULT_CRAWLER_CONFIG),
         "catalog_crawl_state": _default_crawl_state(),
         "week_drafts": {},
@@ -95,6 +96,7 @@ class CookidooMealplannerStore:
                 "favorites_pool",
                 "taste_profile",
                 "pantry_config",
+                "virtual_pantry",
                 "crawler_config",
                 "catalog_crawl_state",
                 "week_drafts",
@@ -109,6 +111,8 @@ class CookidooMealplannerStore:
                 merged["taste_profile"].setdefault(pk, deepcopy(pv))
             for pk, pv in DEFAULT_PANTRY_CONFIG.items():
                 merged["pantry_config"].setdefault(pk, deepcopy(pv))
+            if not isinstance(merged.get("virtual_pantry"), list):
+                merged["virtual_pantry"] = []
             for pk, pv in DEFAULT_CRAWLER_CONFIG.items():
                 merged["crawler_config"].setdefault(pk, deepcopy(pv))
             for pk, pv in _default_crawl_state().items():
@@ -278,6 +282,19 @@ class CookidooMealplannerStore:
     def pantry_config(self) -> dict[str, list[str]]:
         """Return pantry ignore and check-at-home configuration."""
         return self.data["pantry_config"]
+
+    @property
+    def virtual_pantry(self) -> list[dict[str, Any]]:
+        """Return virtual pantry leftover items available across weeks."""
+        vp = self.data.get("virtual_pantry")
+        if not isinstance(vp, list):
+            vp = []
+            self.data["virtual_pantry"] = vp
+        return vp
+
+    @virtual_pantry.setter
+    def virtual_pantry(self, value: list[dict[str, Any]]) -> None:
+        self.data["virtual_pantry"] = list(value)
 
     @property
     def crawler_config(self) -> dict[str, Any]:

@@ -10,10 +10,11 @@ import {
   esc,
   formatCatalogSyncTime,
   formatEur,
+  formatPackQty,
   formatRating,
   formatSubstitutionRuleSummary,
   parseSubstitutionRule,
-} from "./constants.js?v=1.6.1";
+} from "./constants.js?v=1.6.2";
 
 export function renderWeekNavBar(card) {
   const state = card._state;
@@ -168,6 +169,11 @@ export function renderTabWeek(card) {
               <h3 class="recipe-title" data-action="open-recipe" data-day="${esc(slot.day_key)}">${esc(rec.title)}</h3>
               <div class="badges-col">
                 ${
+                  slot.pantry_badge
+                    ? `<span class="vp-pill">🧊 ${esc(slot.pantry_badge)}</span>`
+                    : ""
+                }
+                ${
                   slot.synergy_badge
                     ? `<span class="synergy-badge">♻️ ${esc(slot.synergy_badge)}</span>`
                     : ""
@@ -306,6 +312,8 @@ export function renderIngredientRow(card, item) {
     );
   }
   const planLine = planParts.join(" · ");
+  const hasVpUsed = Number(item.virtual_pantry_used || 0) > 0 && item.virtual_pantry_used_display;
+  const elObj = item.expected_leftover;
   return `
       <div class="shop-row">
         <label class="shop-row-left">
@@ -321,6 +329,12 @@ export function renderIngredientRow(card, item) {
             <div class="shop-title ${item.checked ? "" : "unchecked"}">
               <span>${item.display_amount ? `${esc(item.display_amount)} ` : ""}${esc(item.canonical_name)}</span>
               ${item.substitution ? `<span class="sub-pill">🌾 ${esc(item.substitution)}</span>` : ""}
+              ${hasVpUsed ? `<span class="vp-pill">🧊 −${esc(item.virtual_pantry_used_display)} aus Vorrat</span>` : ""}
+              ${
+                elObj
+                  ? `<span class="vp-leftover-badge" title="Nach Kochen & ${esc(elObj.reserve_pct)}% Reserve übrig">♻️ +${esc(elObj.display_amount)} Rest (${esc(elObj.reserve_pct)}% Res.)</span>`
+                  : ""
+              }
             </div>
             ${planLine ? `<div class="sku-plan-line">${esc(planLine)}</div>` : ""}
             <div class="shop-sub">
@@ -336,12 +350,40 @@ export function renderIngredientRow(card, item) {
               ? `<button class="btn btn-sm btn-icon" data-action="move-item-to-buy" data-item-key="${esc(item.item_key)}" title="Direkt auf Einkaufsliste verschieben" ${card._busy ? "disabled" : ""}>🛒</button>`
               : `<button class="btn btn-sm btn-icon" data-action="move-item-pantry-check" data-item-key="${esc(item.item_key)}" title="Direkt in Vorrats-Check verschieben" ${card._busy ? "disabled" : ""}>🏠</button>`
           }
+          <button class="btn btn-sm btn-icon" data-action="vp-prefill-item" data-item-key="${esc(item.item_key)}" title="In Virtuelle Pantry übernehmen" ${card._busy ? "disabled" : ""}>
+            🧊
+          </button>
           <button class="btn btn-sm btn-icon" data-action="edit-item" data-item-key="${esc(item.item_key)}" title="Flaschenpost-SKU, Ersetzung & Zuordnung wählen">
             ✏️
           </button>
         </div>
       </div>
     `;
+}
+
+function buildVpUsageById(vpUsage) {
+  const map = new Map();
+  for (const u of vpUsage || []) {
+    if (!u) continue;
+    let remaining = Number(u.used_amount || 0);
+    if (remaining <= 0) continue;
+    const sources = Array.isArray(u.sources) ? u.sources : [];
+    if (sources.length) {
+      for (const src of sources) {
+        if (remaining <= 0) break;
+        const srcId = String(src.id || "");
+        const cap = Number(src.amount || 0);
+        const take = Math.min(remaining, cap > 0 ? cap : remaining);
+        if (srcId && take > 0) {
+          map.set(srcId, { used: take, unit: u.unit });
+          remaining = Math.max(0, remaining - take);
+        }
+      }
+    } else if (u.id) {
+      map.set(String(u.id), { used: remaining, unit: u.unit });
+    }
+  }
+  return map;
 }
 
 export function renderTabShop(card) {
@@ -360,12 +402,18 @@ export function renderTabShop(card) {
 
   const toBuy = draft.to_buy || [];
   const pantryCheck = draft.pantry_check || [];
+  const pantryCovered = draft.pantry_covered || [];
   const ignored = draft.ignored || [];
   const checkedCount = countCheckedShopping(draft);
   const fpCatalog = card._state?.flaschenpost_catalog || {};
   const fpProdCount = Number(fpCatalog.product_count || 0);
   const fpSyncedLabel = formatCatalogSyncTime(fpCatalog.synced_at);
   const fpSyncing = Boolean(fpCatalog.is_syncing);
+  const virtualPantry = card._state?.virtual_pantry || [];
+  const vpUsageById = buildVpUsageById(draft.virtual_pantry_usage || []);
+  const reservePct = Number(card._state?.profile?.virtual_pantry_reserve_pct ?? 20);
+  const vpForm = card._vpForm || { name: "", amount: "", unit: "g", deductReserve: true };
+
   const checkedTotalEur = [...toBuy, ...pantryCheck, ...ignored].reduce((sum, it) => {
     if (!it.checked) return sum;
     const val = it.stock_line_total_eur ?? it.stock_price_eur;
@@ -418,6 +466,70 @@ export function renderTabShop(card) {
         </div>
       </div>
 
+      <div class="vp-card">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+          <strong>🧊 Virtuelle Pantry (Resteverwertung · ${virtualPantry.length})</strong>
+          <span class="pool-meta">Restmengen werden automatisch vom Einkauf abgezogen & bei Rezeptvorschlägen bevorzugt</span>
+        </div>
+        <div class="vp-form-row">
+          <input type="text" id="vp-add-name" style="flex:1;min-width:155px;"
+                 value="${esc(vpForm.name || "")}"
+                 placeholder="Zutat / Rest (z. B. Schweinesteak, Sahne…)" />
+          <input type="number" step="any" min="0.1" id="vp-add-amount" style="width:95px;"
+                 value="${esc(vpForm.amount ?? "")}"
+                 placeholder="Menge" />
+          <select id="vp-add-unit">
+            <option value="g" ${vpForm.unit === "g" ? "selected" : ""}>g</option>
+            <option value="ml" ${vpForm.unit === "ml" ? "selected" : ""}>ml</option>
+            <option value="stk" ${vpForm.unit === "stk" ? "selected" : ""}>Stück</option>
+          </select>
+          <label class="toggle-check-row" style="font-size:12px;">
+            <input type="checkbox" id="vp-add-deduct-reserve" ${vpForm.deductReserve ? "checked" : ""} />
+            <span>−${reservePct}% Reserve abziehen</span>
+          </label>
+          <button class="btn btn-sm btn-primary" data-action="vp-save" ${card._busy ? "disabled" : ""}>
+            + Vorrat speichern
+          </button>
+        </div>
+        ${
+          virtualPantry.length
+            ? `
+          <div style="display:flex;flex-direction:column;gap:6px;">
+            ${virtualPantry
+              .map((vp) => {
+                const plannedUse = vpUsageById.get(String(vp.id || ""));
+                const step = vp.unit === "stk" ? 1 : 50;
+                const usedStr = plannedUse
+                  ? `${formatPackQty(plannedUse.used)} ${plannedUse.unit === "stk" ? "Stk." : plannedUse.unit}`
+                  : "";
+                return `
+                  <div class="vp-row">
+                    <div class="shop-main">
+                      <div class="shop-title">
+                        <span><strong>${esc(vp.display_amount)}</strong> ${esc(vp.canonical_name || vp.name)}</span>
+                        ${vp.reserve_pct > 0 ? `<span class="pool-meta">(inkl. −${esc(vp.reserve_pct)}% Reserve)</span>` : ""}
+                        ${usedStr ? `<span class="vp-pill">✓ −${esc(usedStr)} verplant</span>` : ""}
+                      </div>
+                      ${vp.note ? `<div class="pool-meta">${esc(vp.note)}</div>` : ""}
+                    </div>
+                    <div class="shop-row-actions">
+                      <div class="stepper">
+                        <button data-action="vp-dec" data-vp-id="${esc(vp.id)}" data-vp-amount="${esc(vp.amount)}" data-vp-unit="${esc(vp.unit)}" data-vp-step="${step}" ${card._busy ? "disabled" : ""} title="Vorrat verringern">−</button>
+                        <span>${esc(vp.display_amount)}</span>
+                        <button data-action="vp-inc" data-vp-id="${esc(vp.id)}" data-vp-amount="${esc(vp.amount)}" data-vp-unit="${esc(vp.unit)}" data-vp-step="${step}" ${card._busy ? "disabled" : ""} title="Vorrat erhöhen">+</button>
+                      </div>
+                      <button class="btn btn-sm btn-icon" data-action="vp-delete" data-vp-id="${esc(vp.id)}" title="Aus Virtueller Pantry entfernen" ${card._busy ? "disabled" : ""}>✕</button>
+                    </div>
+                  </div>
+                `;
+              })
+              .join("")}
+          </div>
+        `
+            : `<div class="pool-meta">Noch keine Reste gespeichert. Über „🧊“ an einer Zutat oder das Formular oben kannst du Reste für die nächsten Wochen vormerken.</div>`
+        }
+      </div>
+
       <div class="shop-section">
         <div class="shop-section-header">
           <span>🛒 Kommt auf die Flaschenpost-Liste („${esc(listName)}“)</span>
@@ -445,6 +557,45 @@ export function renderTabShop(card) {
           }
         </div>
       </div>
+
+      ${
+        pantryCovered.length
+          ? `
+        <div class="shop-section" style="border-color:rgba(2,132,199,0.35);">
+          <button class="accordion-btn" data-action="toggle-vp-covered">
+            <span>🧊 Vollständig durch Virtuelle Pantry gedeckt (${pantryCovered.length}: ${esc(
+              pantryCovered
+                .slice(0, 4)
+                .map((i) => i.canonical_name)
+                .join(", ")
+            )}${pantryCovered.length > 4 ? "…" : ""})</span>
+            <span>${card._vpCoveredExpanded ? "▲" : "▼"}</span>
+          </button>
+          ${
+            card._vpCoveredExpanded
+              ? `<div class="shop-list">${pantryCovered
+                  .map(
+                    (it) => `
+                  <div class="shop-row">
+                    <div class="shop-main">
+                      <div class="shop-title">
+                        <span>${it.display_amount ? `${esc(it.display_amount)} ` : ""}${esc(it.canonical_name)}</span>
+                        <span class="vp-pill">🧊 −${esc(it.virtual_pantry_used_display)} komplett aus Vorrat</span>
+                      </div>
+                      <div class="shop-sub">
+                        ${(it.source_days || []).length ? `<span>(${esc(it.source_days.join(", "))})</span>` : ""}
+                      </div>
+                    </div>
+                  </div>
+                `
+                  )
+                  .join("")}</div>`
+              : ""
+          }
+        </div>
+      `
+          : ""
+      }
 
       <div class="shop-section">
         <button class="accordion-btn" data-action="toggle-ignored">
@@ -694,6 +845,8 @@ export function renderTabProfile(card) {
   const maxSoups = Number(profile.max_soups_per_week ?? 1);
   const weekdayMin = Number(profile.max_active_minutes_weekday ?? 30);
   const weekendMin = Number(profile.max_active_minutes_weekend ?? 60);
+  const vpReservePct = Number(profile.virtual_pantry_reserve_pct ?? 20);
+  const vpAutoLeftovers = profile.virtual_pantry_auto_leftovers !== false;
 
   const crawler = card._state?.crawler || {};
   const cCfg = card._crawlerDraft || crawler.config || {};
@@ -1002,6 +1155,21 @@ export function renderTabProfile(card) {
               ↻ Cursor zurücksetzen
             </button>
           </div>
+        </div>
+
+        <div class="profile-card">
+          <h3>🧊 Virtuelle Pantry & Resteverwertung</h3>
+          <div class="field-row">
+            <span class="field-label">🧊 Vorrat-Reserve (%): <strong data-slider-label="vp-reserve">${vpReservePct}%</strong></span>
+            <input type="range" min="0" max="50" step="5"
+                   value="${vpReservePct}"
+                   data-action="profile-vp-reserve" />
+          </div>
+          <div class="pool-meta">Sicherheitsreserve für Verschnitt/Schwund bei Packungsresten (z. B. 500 g − 150 g − 20% = 250 g nutzbar für nächste Woche).</div>
+          <label class="toggle-check-row">
+            <input type="checkbox" data-action="profile-vp-auto-leftovers" ${vpAutoLeftovers ? "checked" : ""} />
+            <span>♻️ Flaschenpost-Packungsreste automatisch nach Wochen-Abschluss übernehmen</span>
+          </label>
         </div>
 
         <div class="profile-card">

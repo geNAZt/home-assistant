@@ -392,10 +392,11 @@ def build_sampling_queries(
     taste_profile: dict[str, Any],
     *,
     llm_queries: list[str] | None = None,
+    virtual_pantry: list[dict[str, Any]] | None = None,
     count: int = 7,
     max_page: int = 4,
 ) -> list[dict[str, Any]]:
-    """Build diverse parallel search specs across profile preferences & categories without hardcoded bias."""
+    """Build diverse parallel search specs across leftovers, profile preferences & categories."""
     specs: list[dict[str, Any]] = []
     used_queries: set[str] = set()
 
@@ -408,7 +409,36 @@ def build_sampling_queries(
     )
     active_cat_ids = pref_cat_ids or fallback_pool
 
-    # 1. Include LLM-expanded queries first if available
+    # 0. Prioritize active Virtual Pantry leftover ingredients weighted by synergy_weight
+    raw_syn = taste_profile.get("synergy_weight")
+    synergy_w = int(raw_syn if raw_syn is not None else 50)
+    if synergy_w > 0 and virtual_pantry:
+        active_vp = [
+            e
+            for e in virtual_pantry
+            if isinstance(e, dict)
+            and float(e.get("amount") or 0.0) > 0.01
+            and str(e.get("canonical_name") or e.get("name") or "").strip()
+        ]
+        active_vp.sort(key=lambda e: float(e.get("amount") or 0.0), reverse=True)
+        vp_limit = 3 if synergy_w >= 70 else (2 if synergy_w >= 30 else 1)
+        for vp_entry in active_vp:
+            if len(specs) >= min(vp_limit, count):
+                break
+            q_clean = str(
+                vp_entry.get("canonical_name") or vp_entry.get("name") or ""
+            ).strip()
+            if q_clean and q_clean.lower() not in used_queries:
+                used_queries.add(q_clean.lower())
+                specs.append(
+                    {
+                        "query": q_clean,
+                        "categories": pref_cat_ids or None,
+                        "page": random.randint(0, max(1, max_page // 2)),
+                    }
+                )
+
+    # 1. Include LLM-expanded queries next if available
     for q in llm_queries or []:
         q_clean = str(q).strip()
         if q_clean and q_clean.lower() not in used_queries:
@@ -880,6 +910,7 @@ class CookidooCatalogSearchClient:
         taste_profile: dict[str, Any],
         *,
         llm_queries: list[str] | None = None,
+        virtual_pantry: list[dict[str, Any]] | None = None,
         per_query_hits: int = 12,
         max_page: int = 4,
     ) -> list[dict[str, Any]]:
@@ -904,7 +935,11 @@ class CookidooCatalogSearchClient:
         main_courses_only = bool(taste_profile.get("main_courses_only", True)) and not bool(pref_cats)
 
         specs = build_sampling_queries(
-            taste_profile, llm_queries=llm_queries, count=7, max_page=max_page
+            taste_profile,
+            llm_queries=llm_queries,
+            virtual_pantry=virtual_pantry,
+            count=7,
+            max_page=max_page,
         )
         tasks = [
             self.async_search_catalog(

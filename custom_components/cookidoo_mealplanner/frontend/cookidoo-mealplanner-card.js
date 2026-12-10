@@ -1,7 +1,7 @@
 /**
  * Cookidoo Mealplanner - HelloFresh-style Weekly Meal Planner Card
  * Zero-build Vanilla ES Module Web Component for Home Assistant
- * Version: 1.6.1
+ * Version: 1.6.2
  */
 
 import {
@@ -13,8 +13,8 @@ import {
   findSubstitutionRule,
   formatPackQty,
   matchCustomUnitEntry,
-} from "./constants.js?v=1.6.1";
-import { CARD_STYLES } from "./styles.js?v=1.6.1";
+} from "./constants.js?v=1.6.2";
+import { CARD_STYLES } from "./styles.js?v=1.6.2";
 import {
   renderTabProfile,
   renderTabShop,
@@ -22,13 +22,13 @@ import {
   renderTabWeek,
   renderTrainerChipsHtml,
   renderTrainerResultsHtml,
-} from "./render-tabs.js?v=1.6.1";
+} from "./render-tabs.js?v=1.6.2";
 import {
   renderModals,
   renderPickerChipsHtml,
   renderPickerResultsHtml,
   renderSkuResultsHtml,
-} from "./render-modals.js?v=1.6.1";
+} from "./render-modals.js?v=1.6.2";
 
 class CookidooMealplannerCard extends HTMLElement {
   constructor() {
@@ -46,6 +46,8 @@ class CookidooMealplannerCard extends HTMLElement {
     this._toast = null;
     this._toastTimer = null;
     this._ignoredExpanded = false;
+    this._vpCoveredExpanded = false;
+    this._vpForm = { name: "", amount: "", unit: "g", deductReserve: true };
     this._addToCartChecked = false;
     this._commitProgress = null;
 
@@ -334,6 +336,9 @@ class CookidooMealplannerCard extends HTMLElement {
     const subAmtEl = root.getElementById("item-sub-amount");
     const subUnitEl = root.getElementById("item-sub-unit");
     const subTargetEl = root.getElementById("item-sub-target");
+    const vpAmtEl = root.getElementById("modal-vp-amount");
+    const vpUnitEl = root.getElementById("modal-vp-unit");
+    const vpResEl = root.getElementById("modal-vp-deduct-reserve");
     if (amtEl) em.amount = amtEl.value;
     if (unitEl) em.unit = unitEl.value;
     if (catEl) em.category = catEl.value;
@@ -345,6 +350,9 @@ class CookidooMealplannerCard extends HTMLElement {
     if (subAmtEl) em.subAmount = subAmtEl.value;
     if (subUnitEl) em.subUnit = subUnitEl.value;
     if (subTargetEl) em.subTarget = subTargetEl.value;
+    if (vpAmtEl) em.vpAmountInput = vpAmtEl.value;
+    if (vpUnitEl) em.vpUnitInput = vpUnitEl.value;
+    if (vpResEl) em.vpDeductReserve = Boolean(vpResEl.checked);
   }
 
   _syncEditItemModalFromState() {
@@ -355,6 +363,7 @@ class CookidooMealplannerCard extends HTMLElement {
     const stockFields = [
       "flaschenpost_item",
       "display_amount",
+      "expected_leftover",
       "stock_status",
       "stock_article_id",
       "stock_product_name",
@@ -501,6 +510,11 @@ class CookidooMealplannerCard extends HTMLElement {
         this._applyState(resp.state);
       }
       const res = resp?.commit_result || {};
+      const vpDed = Number(res.virtual_pantry_deducted || 0);
+      const vpAdd = Number(res.virtual_pantry_added || 0);
+      const vpParts = [];
+      if (vpDed > 0) vpParts.push(`${vpDed} verbraucht`);
+      if (vpAdd > 0) vpParts.push(`${vpAdd} Reste vorgemerkt`);
       this._commitProgress = {
         steps: [
           {
@@ -513,6 +527,9 @@ class CookidooMealplannerCard extends HTMLElement {
           },
           ...(res.added_to_cart
             ? [{ label: "3/3 Direkt in den Flaschenpost-Warenkorb gelegt ✓", status: "done" }]
+            : []),
+          ...(vpParts.length
+            ? [{ label: `🧊 Virtuelle Pantry aktualisiert (${vpParts.join(", ")}) ✓`, status: "done" }]
             : []),
         ],
         done: true,
@@ -636,6 +653,11 @@ class CookidooMealplannerCard extends HTMLElement {
         this._profileDraft.discovery_ratio = ratio;
         const lbl = root.querySelector('[data-slider-label="discovery-ratio"]');
         if (lbl) lbl.textContent = `${ratio}% Neu entdeckt · ${100 - ratio}% Favoriten`;
+      } else if (act === "profile-vp-reserve") {
+        const rpct = Number(val);
+        this._profileDraft.virtual_pantry_reserve_pct = rpct;
+        const lbl = root.querySelector('[data-slider-label="vp-reserve"]');
+        if (lbl) lbl.textContent = `${rpct}%`;
       } else if (act === "profile-weight") {
         const wKey = targetEl?.dataset?.weightKey;
         if (wKey) {
@@ -691,6 +713,15 @@ class CookidooMealplannerCard extends HTMLElement {
         return;
       }
 
+      if (target.id === "vp-add-name") {
+        this._vpForm.name = target.value;
+        return;
+      }
+      if (target.id === "vp-add-amount") {
+        this._vpForm.amount = target.value;
+        return;
+      }
+
       if (this._editItemModal) {
         if (target.id === "edit-item-amount") { this._editItemModal.amount = target.value; return; }
         if (target.id === "edit-item-category") { this._editItemModal.category = target.value; return; }
@@ -698,6 +729,7 @@ class CookidooMealplannerCard extends HTMLElement {
         if (target.id === "sku-custom-amount") { this._editItemModal.customAmountInput = target.value; return; }
         if (target.id === "item-sub-amount") { this._editItemModal.subAmount = target.value; return; }
         if (target.id === "item-sub-target") { this._editItemModal.subTarget = target.value; return; }
+        if (target.id === "modal-vp-amount") { this._editItemModal.vpAmountInput = target.value; return; }
       }
 
       if (target.id === "input-ai-hint") {
@@ -725,6 +757,15 @@ class CookidooMealplannerCard extends HTMLElement {
         return;
       }
 
+      if (target.id === "vp-add-unit") {
+        this._vpForm.unit = target.value;
+        return;
+      }
+      if (target.id === "vp-add-deduct-reserve") {
+        this._vpForm.deductReserve = Boolean(target.checked);
+        return;
+      }
+
       if (this._editItemModal) {
         if (target.id === "edit-item-unit") {
           this._editItemModal.unit = target.value;
@@ -736,6 +777,14 @@ class CookidooMealplannerCard extends HTMLElement {
         }
         if (target.id === "item-sub-unit") {
           this._editItemModal.subUnit = target.value;
+          return;
+        }
+        if (target.id === "modal-vp-unit") {
+          this._editItemModal.vpUnitInput = target.value;
+          return;
+        }
+        if (target.id === "modal-vp-deduct-reserve") {
+          this._editItemModal.vpDeductReserve = Boolean(target.checked);
           return;
         }
         if (target.id === "sku-custom-unit") {
@@ -797,6 +846,10 @@ class CookidooMealplannerCard extends HTMLElement {
           this._profileDraft.main_courses_only = Boolean(target.checked);
           this._profileDirty = true;
           this._render();
+        } else if (act === "profile-vp-auto-leftovers" && this._profileDraft) {
+          this._profileDraft.virtual_pantry_auto_leftovers = Boolean(target.checked);
+          this._profileDirty = true;
+          this._render();
         } else if (act === "crawler-cron-enabled" && this._crawlerDraft) {
           this._crawlerDraft.cron_enabled = Boolean(target.checked);
           this._profileDirty = true;
@@ -812,6 +865,9 @@ class CookidooMealplannerCard extends HTMLElement {
       "input-sub-rep": "add-sub",
       "input-pantry-ignore": "add-ignore",
       "input-pantry-check": "add-check",
+      "vp-add-name": "vp-save",
+      "vp-add-amount": "vp-save",
+      "modal-vp-amount": "modal-save-vp",
     };
 
     root.addEventListener("keydown", (ev) => {
@@ -1157,6 +1213,151 @@ class CookidooMealplannerCard extends HTMLElement {
         }
         break;
       }
+      case "vp-save": {
+        const root = this.shadowRoot;
+        const name = String(root?.getElementById("vp-add-name")?.value ?? this._vpForm.name ?? "").trim();
+        const amtRaw = String(root?.getElementById("vp-add-amount")?.value ?? this._vpForm.amount ?? "")
+          .replace(",", ".")
+          .trim();
+        const unit = root?.getElementById("vp-add-unit")?.value ?? this._vpForm.unit ?? "g";
+        const deductReserveEl = root?.getElementById("vp-add-deduct-reserve");
+        const deductReserve = deductReserveEl
+          ? Boolean(deductReserveEl.checked)
+          : Boolean(this._vpForm.deductReserve);
+        if (!name) {
+          this._showToast("Bitte eine Zutat angeben.", true);
+          break;
+        }
+        const amt = Number(amtRaw);
+        if (!amtRaw || !Number.isFinite(amt) || amt <= 0) {
+          this._showToast("Bitte eine gültige Menge (> 0) eingeben.", true);
+          break;
+        }
+        const resp = await this._callWsAction(
+          {
+            type: "cookidoo_mealplanner/save_virtual_pantry_item",
+            name,
+            amount: amt,
+            unit,
+            deduct_reserve: deductReserve,
+          },
+          `„${name}“ in Virtueller Pantry gespeichert 🧊`
+        );
+        if (resp) {
+          this._vpForm = { name: "", amount: "", unit: "g", deductReserve: true };
+          this._render();
+        }
+        break;
+      }
+      case "vp-inc":
+      case "vp-dec": {
+        const vpId = el.dataset.vpId;
+        const curAmt = Number(el.dataset.vpAmount || 0);
+        const unit = el.dataset.vpUnit || "g";
+        const step = Number(el.dataset.vpStep || (unit === "stk" ? 1 : 50));
+        if (!vpId) break;
+        const rawNext = action === "vp-inc" ? curAmt + step : curAmt - step;
+        const nextAmt = unit === "stk" ? Math.round(rawNext * 100) / 100 : Math.round(rawNext * 10) / 10;
+        const minThresh = unit === "stk" ? 1 : 5;
+        if (nextAmt < minThresh) {
+          await this._callWsAction(
+            {
+              type: "cookidoo_mealplanner/delete_virtual_pantry_item",
+              item_id: vpId,
+            },
+            "Aus Virtueller Pantry entfernt ✓"
+          );
+        } else {
+          await this._callWsAction({
+            type: "cookidoo_mealplanner/save_virtual_pantry_item",
+            item_id: vpId,
+            amount: nextAmt,
+            unit,
+            deduct_reserve: false,
+          });
+        }
+        break;
+      }
+      case "vp-delete": {
+        const vpId = el.dataset.vpId;
+        if (!vpId) break;
+        await this._callWsAction(
+          {
+            type: "cookidoo_mealplanner/delete_virtual_pantry_item",
+            item_id: vpId,
+          },
+          "Vorratseintrag gelöscht ✓"
+        );
+        break;
+      }
+      case "vp-prefill-item": {
+        const key = el.dataset.itemKey;
+        const found = this._findDraftItem(key);
+        if (!found) break;
+        const elObj = found.expected_leftover;
+        if (elObj) {
+          this._vpForm = {
+            name: elObj.canonical_name || found.canonical_name || "",
+            amount: String(elObj.amount),
+            unit: elObj.unit === "g" || elObj.unit === "ml" || elObj.unit === "stk" ? elObj.unit : "g",
+            deductReserve: false,
+          };
+        } else {
+          const u = found.unit === "g" || found.unit === "ml" || found.unit === "stk" ? found.unit : "stk";
+          const a = Number(found.amount || 0) > 0 ? String(found.amount) : "1";
+          this._vpForm = {
+            name: found.canonical_name || "",
+            amount: a,
+            unit: u,
+            deductReserve: true,
+          };
+        }
+        this._render();
+        this._showToast(`„${this._vpForm.name}“ ins Vorrats-Formular übernommen 🧊`);
+        requestAnimationFrame(() => {
+          const amtEl = this.shadowRoot?.getElementById("vp-add-amount");
+          if (amtEl) {
+            amtEl.scrollIntoView({ behavior: "smooth", block: "center" });
+            amtEl.focus();
+            amtEl.select?.();
+          }
+        });
+        break;
+      }
+      case "toggle-vp-covered":
+        this._vpCoveredExpanded = !this._vpCoveredExpanded;
+        this._render();
+        break;
+      case "modal-save-vp": {
+        const root = this.shadowRoot;
+        const em = this._editItemModal;
+        if (!em || !root) break;
+        this._snapshotEditItemForm();
+        const amtRaw = String(root.getElementById("modal-vp-amount")?.value ?? em.vpAmountInput ?? "")
+          .replace(",", ".")
+          .trim();
+        const unit = root.getElementById("modal-vp-unit")?.value ?? em.vpUnitInput ?? "g";
+        const deductResEl = root.getElementById("modal-vp-deduct-reserve");
+        const deductReserve = deductResEl ? Boolean(deductResEl.checked) : Boolean(em.vpDeductReserve);
+        const amt = Number(amtRaw);
+        if (!amtRaw || !Number.isFinite(amt) || amt <= 0) {
+          this._showToast("Bitte eine gültige Vorrats-Menge (> 0) eingeben.", true);
+          break;
+        }
+        const itemName = em.canonical_name || "";
+        this._editItemModal = null;
+        await this._callWsAction(
+          {
+            type: "cookidoo_mealplanner/save_virtual_pantry_item",
+            name: itemName,
+            amount: amt,
+            unit,
+            deduct_reserve: deductReserve,
+          },
+          `„${itemName}“ in Virtuelle Pantry übernommen 🧊`
+        );
+        break;
+      }
       case "move-item-pantry-check":
       case "move-item-to-buy": {
         const key = el.dataset.itemKey;
@@ -1269,6 +1470,19 @@ class CookidooMealplannerCard extends HTMLElement {
           );
           const defaultFromUnit =
             found.unit === "g" || found.unit === "ml" || found.unit === "stk" ? found.unit : "";
+          const elObj = found.expected_leftover;
+          const defaultVpUnit = elObj?.unit
+            ? elObj.unit
+            : found.unit === "g" || found.unit === "ml" || found.unit === "stk"
+            ? found.unit
+            : "stk";
+          const defaultVpAmount =
+            elObj?.amount !== undefined && elObj?.amount !== null
+              ? String(elObj.amount)
+              : Number(found.amount || 0) > 0
+              ? String(found.amount)
+              : "1";
+          const defaultVpReserve = !Boolean(elObj);
           this._editItemModal = {
             ...cloneObj(found),
             skuQuery: found.stock_product_name || found.product || found.canonical_name || "",
@@ -1282,6 +1496,9 @@ class CookidooMealplannerCard extends HTMLElement {
             subAmount: existingRule && existingRule.amount !== null ? String(existingRule.amount) : "",
             subUnit: existingRule ? existingRule.unit : "",
             hasExistingSub: Boolean(existingRule),
+            vpAmountInput: defaultVpAmount,
+            vpUnitInput: defaultVpUnit,
+            vpDeductReserve: defaultVpReserve,
           };
           this._render();
           await this._runSkuSearch();

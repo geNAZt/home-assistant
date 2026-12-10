@@ -23,6 +23,7 @@ from .planner import (
     _recipe_matches_preferred_categories,
     filter_candidates,
     get_cooldown_recipe_ids,
+    recipe_matches_virtual_pantry,
     score_recipe_for_slot,
 )
 
@@ -103,6 +104,7 @@ class CatalogCrawlerMixin:
         discovery_ratio = int(
             raw_ratio if raw_ratio is not None else DEFAULT_DISCOVERY_RATIO
         )
+        vp_items = self.store.virtual_pantry
 
         llm_queries: list[str] = []
         if self.llm.is_configured:
@@ -113,6 +115,7 @@ class CatalogCrawlerMixin:
                     count=6,
                     loved_examples=loved_examples,
                     banned_examples=banned_examples,
+                    virtual_pantry=vp_items,
                 )
             except Exception as err:
                 _LOGGER.debug("LLM query expansion skipped: %s", err)
@@ -123,6 +126,7 @@ class CatalogCrawlerMixin:
                 catalog_hits = await self.catalog_search.async_sample_weekly_candidates(
                     taste_profile,
                     llm_queries=llm_queries,
+                    virtual_pantry=vp_items,
                     per_query_hits=12,
                     max_page=max_page,
                 )
@@ -255,6 +259,7 @@ class CatalogCrawlerMixin:
         else:
             hits = await self.catalog_search.async_sample_weekly_candidates(
                 taste_profile,
+                virtual_pantry=self.store.virtual_pantry,
                 per_query_hits=14,
                 max_page=max_page,
             )
@@ -516,7 +521,7 @@ class CatalogCrawlerMixin:
         limit: int = 24,
         require_profile_match_if_tags: bool = False,
     ) -> dict[str, dict[str, Any]]:
-        """Select diverse profile-matching recipes from the locally downloaded catalog cache."""
+        """Select diverse profile-matching and leftover-using recipes from the local cache."""
         if not self.store.recipe_detail_cache:
             return {}
 
@@ -537,6 +542,10 @@ class CatalogCrawlerMixin:
             for c in (taste_profile.get("preferred_categories") or [])
             if str(c).strip()
         ]
+        vp_items = self.store.virtual_pantry
+        has_vp = bool(vp_items)
+        raw_syn = taste_profile.get("synergy_weight")
+        synergy_w = int(raw_syn if raw_syn is not None else 50)
 
         filtered: list[dict[str, Any]] = []
         for rec in allowed_local:
@@ -553,7 +562,14 @@ class CatalogCrawlerMixin:
                 ).lower()
                 tag_hit = any(t in txt for t in liked_tags)
                 cat_hit = bool(pref_cats) and _recipe_matches_preferred_categories(rec, pref_cats)
-                if not (tag_hit or cat_hit):
+                vp_hit = bool(
+                    has_vp
+                    and synergy_w > 0
+                    and recipe_matches_virtual_pantry(
+                        rec, taste_profile, self.store.pantry_config, vp_items
+                    )
+                )
+                if not (tag_hit or cat_hit or vp_hit):
                     continue
             filtered.append(rec)
 
@@ -578,6 +594,7 @@ class CatalogCrawlerMixin:
                     flaschenpost_catalog_index=fp_idx,
                     ingredient_cache=self.store.ingredient_cache,
                     availability_cache=availability_cache,
+                    virtual_pantry=vp_items,
                     jitter=6.0,
                 ),
                 r,

@@ -8,7 +8,7 @@ DOMAIN = "cookidoo_mealplanner"
 
 FRONTEND_URL = "/cookidoo_mealplanner"
 CARD_JS_NAME = "cookidoo-mealplanner-card.js"
-CARD_VERSION = "1.6.1"
+CARD_VERSION = "1.6.2"
 
 # Storage
 STORAGE_VERSION = 1
@@ -44,6 +44,7 @@ DEFAULT_AUTO_ADD_TO_CART = False
 DEFAULT_CLEAR_CALENDAR_ON_COMMIT = True
 DEFAULT_DISCOVERY_RATIO = 80
 DEFAULT_MIN_RATING = 4.3
+DEFAULT_VIRTUAL_PANTRY_RESERVE_PCT = 20
 
 # Sync intervals
 SYNC_INTERVAL = timedelta(hours=24)
@@ -129,6 +130,8 @@ DEFAULT_TASTE_PROFILE: dict[str, object] = {
     "tag_weight": 60,
     "loved_boost": 60,
     "out_of_stock_penalty_weight": 50,
+    "virtual_pantry_reserve_pct": DEFAULT_VIRTUAL_PANTRY_RESERVE_PCT,
+    "virtual_pantry_auto_leftovers": True,
     "liked_tags": [],
     "disliked_ingredients": [],
     "ai_hint": "",

@@ -316,6 +316,79 @@ class TestPlanner(unittest.TestCase):
             date(2026, 12, 7),
         )
 
+    def test_virtual_pantry_scoring_weight_depletion_and_badges(self) -> None:
+        vp = [{"id": "vp_feta", "canonical_name": "Feta", "amount": 150.0, "unit": "g"}]
+        self.assertTrue(
+            planner.recipe_matches_virtual_pantry(
+                self.pool["r_med"], self.profile, self.pantry, vp
+            )
+        )
+        self.assertFalse(
+            planner.recipe_matches_virtual_pantry(
+                self.pool["r_pasta"], self.profile, self.pantry, vp
+            )
+        )
+
+        prof_0 = {**deepcopy(self.profile), "synergy_weight": 0, "tag_weight": 0}
+        prof_50 = {**deepcopy(self.profile), "synergy_weight": 50, "tag_weight": 0}
+        prof_100 = {**deepcopy(self.profile), "synergy_weight": 100, "tag_weight": 0}
+
+        base_0 = planner.score_recipe_for_slot(
+            self.pool["r_med"], "mon", prof_0, [], self.pantry, set(), {}, virtual_pantry=vp
+        )
+        base_0_no_vp = planner.score_recipe_for_slot(
+            self.pool["r_med"], "mon", prof_0, [], self.pantry, set(), {}, virtual_pantry=[]
+        )
+        self.assertEqual(base_0, base_0_no_vp)
+
+        sc_50 = planner.score_recipe_for_slot(
+            self.pool["r_med"], "mon", prof_50, [], self.pantry, set(), {}, virtual_pantry=vp
+        )
+        sc_100 = planner.score_recipe_for_slot(
+            self.pool["r_med"], "mon", prof_100, [], self.pantry, set(), {}, virtual_pantry=vp
+        )
+        self.assertGreater(sc_50, base_0)
+        self.assertGreater(sc_100, sc_50)
+
+        # Sequential depletion: once r_med consumes all 150g Feta, a second Feta dish loses the leftover bonus
+        r_feta2 = _make_recipe(
+            "r_feta2",
+            "Griechischer Bauernsalat",
+            15,
+            ["Salate"],
+            [{"name": "Feta", "description": "150 g"}],
+            rating=4.5,
+        )
+        sc_fresh_vp = planner.score_recipe_for_slot(
+            r_feta2, "tue", prof_100, [], self.pantry, set(), {}, virtual_pantry=vp
+        )
+        sc_depleted_vp = planner.score_recipe_for_slot(
+            r_feta2,
+            "tue",
+            prof_100,
+            [self.pool["r_med"]],
+            self.pantry,
+            set(),
+            {},
+            virtual_pantry=vp,
+        )
+        self.assertGreater(sc_fresh_vp, sc_depleted_vp)
+
+        # Slot badges respect sequential depletion across days (only first dish gets Feta badge)
+        badges = planner.compute_slot_pantry_badges(
+            [
+                {"day_key": "mon", "portions_override": 2, "recipe": self.pool["r_med"]},
+                {"day_key": "tue", "portions_override": 2, "recipe": r_feta2},
+            ],
+            self.profile,
+            self.pantry,
+            virtual_pantry=vp,
+        )
+        self.assertIn("mon", badges)
+        self.assertIn("Feta", badges["mon"])
+        self.assertIn("aus Vorrat", badges["mon"])
+        self.assertNotIn("tue", badges)
+
 
 if __name__ == "__main__":
     unittest.main()

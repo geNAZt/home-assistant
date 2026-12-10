@@ -152,6 +152,35 @@ def _compact_recipe_examples(recipes: list[dict[str, Any]] | None, limit: int = 
     return out
 
 
+def _compact_virtual_pantry(
+    virtual_pantry: list[dict[str, Any]] | None, limit: int = 12
+) -> list[dict[str, Any]]:
+    """Format active virtual pantry leftover items for LLM prompts."""
+    out: list[dict[str, Any]] = []
+    for item in virtual_pantry or []:
+        if not isinstance(item, dict):
+            continue
+        try:
+            amt = float(item.get("amount") or 0.0)
+        except (TypeError, ValueError):
+            continue
+        if amt <= 0.01:
+            continue
+        name = str(item.get("canonical_name") or item.get("name") or "").strip()
+        if not name:
+            continue
+        out.append(
+            {
+                "name": name,
+                "amount": amt,
+                "unit": str(item.get("unit") or "stk"),
+            }
+        )
+        if len(out) >= limit:
+            break
+    return out
+
+
 class LocalLlmHelper:
     """Client for optional OpenAI-compatible Chat Completions endpoint."""
 
@@ -420,16 +449,19 @@ class LocalLlmHelper:
         count: int = 6,
         loved_examples: list[dict[str, Any]] | None = None,
         banned_examples: list[dict[str, Any]] | None = None,
+        virtual_pantry: list[dict[str, Any]] | None = None,
     ) -> list[str]:
-        """Expand family preferences, AI-training favorites & hint into neutral German Cookidoo queries."""
+        """Expand family preferences, leftovers, favorites & hint into neutral German Cookidoo queries."""
         if not self.is_configured:
             return []
 
         system_prompt = (
             "Du generierst kurze deutsche Suchbegriffe (je 1–3 Wörter) für den Cookidoo-Rezeptkatalog.\n"
             "Leite `count` abwechslungsreiche Suchanfragen AUSSCHLIESSLICH aus den übergebenen "
-            "Profildaten (`liked_tags`, `preferred_categories`, `ai_hint`, `main_courses_only`) "
-            "und den positiven Trainings-Favoriten `loved_examples` ab.\n"
+            "Profildaten (`liked_tags`, `preferred_categories`, `ai_hint`, `main_courses_only`), "
+            "`virtual_pantry` und den positiven Trainings-Favoriten `loved_examples` ab.\n"
+            "Wenn `virtual_pantry` aktive Reste enthält und `synergy_weight > 0` ist, baue proportional "
+            "zum `synergy_weight` gezielte Suchbegriffe für diese Restzutaten ein.\n"
             "Erfinde KEINE eigenen Küchenrichtungen, Zutaten oder Biases, die nicht im Profil stehen, "
             "und meide alle `disliked_ingredients` und `banned_examples`.\n"
             'Antworte AUSSCHLIESSLICH mit JSON: {"queries": ["..."]}.'
@@ -440,6 +472,8 @@ class LocalLlmHelper:
             "preferred_categories": taste_profile.get("preferred_categories", []),
             "main_courses_only": bool(taste_profile.get("main_courses_only", True)),
             "ai_hint": taste_profile.get("ai_hint", ""),
+            "synergy_weight": taste_profile.get("synergy_weight", 50),
+            "virtual_pantry": _compact_virtual_pantry(virtual_pantry),
             "disliked_ingredients": taste_profile.get("disliked_ingredients", []),
             "loved_examples": _compact_recipe_examples(loved_examples, limit=12),
             "banned_examples": [
@@ -543,6 +577,7 @@ class LocalLlmHelper:
         locked_recipes: list[dict[str, Any]],
         loved_examples: list[dict[str, Any]] | None = None,
         banned_examples: list[dict[str, Any]] | None = None,
+        virtual_pantry: list[dict[str, Any]] | None = None,
     ) -> tuple[list[str], dict[str, str]] | None:
         """Ask LLM to pick `needed_count` recipes weighted strictly by configurable profile parameters."""
         if not self.is_configured or needed_count <= 0 or not candidates:
@@ -581,7 +616,7 @@ class LocalLlmHelper:
             "Gewichte die Kriterien entsprechend der Werte 0–100 in `taste_profile` "
             "(0 = Faktor komplett ignorieren, 100 = maximale Priorität):\n"
             "- `discovery_ratio` (Anteil neuer Rezepte vs. Favoriten)\n"
-            "- `synergy_weight` (gemeinsame frische Zutaten zwischen Gerichten / mit `locked_recipes`)\n"
+            "- `synergy_weight` (gemeinsame frische Zutaten zwischen Gerichten / mit `locked_recipes` sowie Resteverwertung aktiver Zutaten aus `virtual_pantry`)\n"
             "- `diversity_weight` (Abwechslung über verschiedene Gerichtstypen)\n"
             "- `rating_weight` (Sterne-Bewertung)\n"
             "- `time_fit_weight` (Einhaltung der aktiven Kochzeit)\n"
@@ -614,6 +649,7 @@ class LocalLlmHelper:
                 "tag_weight": taste_profile.get("tag_weight", 60),
                 "loved_boost": taste_profile.get("loved_boost", 60),
             },
+            "virtual_pantry": _compact_virtual_pantry(virtual_pantry),
             "loved_examples": _compact_recipe_examples(loved_examples, limit=12),
             "banned_examples": [
                 str(r.get("title") or "")

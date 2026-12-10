@@ -10,7 +10,7 @@ import {
   formatPackQty,
   formatRating,
   matchCustomUnitEntry,
-} from "./constants.js?v=1.6.1";
+} from "./constants.js?v=1.6.2";
 
 export function renderPickerChipsHtml(card) {
   const pm = card._pickerModal;
@@ -325,6 +325,23 @@ export function renderModals(card) {
             </div>
           `;
     const isPantryCheck = em.pantry_bucket === "pantry_check";
+    const reservePct = Number(card._state?.profile?.virtual_pantry_reserve_pct ?? 20);
+    const elObj = em.expected_leftover;
+    const vpAmtVal =
+      em.vpAmountInput !== undefined && em.vpAmountInput !== null
+        ? String(em.vpAmountInput)
+        : elObj?.amount !== undefined && elObj?.amount !== null
+        ? String(elObj.amount)
+        : Number(em.amount || 0) > 0
+        ? String(em.amount)
+        : "1";
+    const vpUnitVal =
+      em.vpUnitInput ||
+      elObj?.unit ||
+      (em.unit === "g" || em.unit === "ml" || em.unit === "stk" ? em.unit : "stk");
+    const vpDeductRes =
+      em.vpDeductReserve !== undefined ? Boolean(em.vpDeductReserve) : !Boolean(elObj);
+
     return `
         <div class="modal-backdrop" data-action="close-modals">
           <div class="modal" style="max-width:580px" data-stop-prop="1">
@@ -350,6 +367,34 @@ export function renderModals(card) {
                   <option value="ml" ${em.unit === "ml" ? "selected" : ""}>ml</option>
                   <option value="stk" ${em.unit === "stk" ? "selected" : ""}>Stück (count)</option>
                 </select>
+              </div>
+              <div class="sku-active-box" style="border-color:rgba(2,132,199,0.35);background:var(--mp-ice-soft);">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                  <strong>🧊 Rest in Virtuelle Pantry übernehmen</strong>
+                  ${elObj ? `<span class="vp-leftover-badge">♻️ Packungsrest: ${esc(elObj.display_amount)}</span>` : ""}
+                </div>
+                <div class="pool-meta">
+                  ${
+                    elObj
+                      ? `Aus Packungsrest vorbelegt (${esc(elObj.reserve_pct)}% Reserve bereits abgezogen). Wird sofort als vorhandener Vorrat gezählt und von der aktuellen Einkaufsliste abgezogen.`
+                      : `Speichert einen vorhandenen Rest von „${esc(em.canonical_name)}“ als Vorrat und zieht ihn sofort von der aktuellen Einkaufsliste ab.`
+                  }
+                </div>
+                <div class="vp-form-row">
+                  <input type="number" step="any" min="0.1" id="modal-vp-amount" value="${esc(vpAmtVal)}" style="width:105px" />
+                  <select id="modal-vp-unit">
+                    <option value="g" ${vpUnitVal === "g" ? "selected" : ""}>g</option>
+                    <option value="ml" ${vpUnitVal === "ml" ? "selected" : ""}>ml</option>
+                    <option value="stk" ${vpUnitVal === "stk" ? "selected" : ""}>Stück</option>
+                  </select>
+                  <label class="toggle-check-row" style="font-size:12px;">
+                    <input type="checkbox" id="modal-vp-deduct-reserve" ${vpDeductRes ? "checked" : ""} />
+                    <span>−${reservePct}% Reserve abziehen</span>
+                  </label>
+                  <button class="btn btn-sm btn-primary" style="margin-left:auto;" data-action="modal-save-vp" ${card._busy ? "disabled" : ""}>
+                    🧊 In Pantry speichern
+                  </button>
+                </div>
               </div>
               <div class="sku-active-box">
                 <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">

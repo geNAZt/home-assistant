@@ -7,6 +7,7 @@ from functools import lru_cache
 import math
 import re
 from typing import Any
+from uuid import uuid4
 
 # Unicode fraction replacements
 _UNICODE_FRACTIONS: dict[str, float] = {
@@ -574,6 +575,7 @@ _ODER_STRIP_RE = re.compile(r"\s+oder\s+.*$", re.IGNORECASE)
 _RANGE_NUM_RE = re.compile(r"^(\d+(?:\.\d+)?)\s*[-–]\s*(\d+(?:\.\d+)?)$")
 _MIXED_NUM_RE = re.compile(r"^(\d+)\s+(\d+)/(\d+)$")
 _FRAC_NUM_RE = re.compile(r"^(\d+)/(\d+)$")
+_VP_COMPACT_RE = re.compile(r"[\s_-]+")
 _UNICODE_FRAC_PATTERNS: tuple[tuple[str, float, re.Pattern[str]], ...] = tuple(
     (char, val, re.compile(rf"(\d+)\s*{re.escape(char)}"))
     for char, val in _UNICODE_FRACTIONS.items()
@@ -1282,6 +1284,333 @@ def format_flaschenpost_item(
     return base
 
 
+# ---------------------------------------------------------------------------
+# Virtual Pantry ("Virtuelle Pantry / Resteverwertung") helpers
+# ---------------------------------------------------------------------------
+
+
+def _vp_compact_key(name: str) -> str:
+    """Return compact comparison key ignoring whitespace, hyphens, and underscores."""
+    return _VP_COMPACT_RE.sub("", (name or "").strip().lower())
+
+
+def _vp_compact_variants(name: str) -> tuple[str, ...]:
+    """Return compact fallback key variants (including optional trailing -s/-n strip)."""
+    base = _vp_compact_key(name)
+    if not base:
+        return ()
+    if len(base) >= 5 and base.endswith(("s", "n")):
+        return (base, base[:-1])
+    return (base,)
+
+
+def normalize_virtual_pantry_unit(
+    name: str, amount: float, raw_unit: str
+) -> tuple[str, float, str]:
+    """Canonicalize name + unit/amount for virtual pantry storage and recipe matching."""
+    cleaned = clean_ingredient_name(name) or str(name or "").strip()
+    canonical = canonicalize_ingredient_name(cleaned)
+    raw_u = str(raw_unit or "").strip().lower()
+    if raw_u in ("count", "unit", "stueck", "stück", "stk", "stck", "st", ""):
+        u = "stk"
+    else:
+        u = _normalize_unit(raw_u)
+    amt = max(0.0, float(amount or 0.0))
+    if u == "kg":
+        amt *= 1000.0
+        u = "g"
+    elif u == "l":
+        amt *= 1000.0
+        u = "ml"
+    if u not in ("g", "ml", "stk"):
+        u = "stk"
+    if u == "g" and canonical.lower() in LIQUID_GRAM_EQUIVALENTS:
+        u = "ml"
+    if u == "stk":
+        amt = float(round(amt)) if abs(amt - round(amt)) < 1e-6 else round(amt, 2)
+    else:
+        amt = round(amt, 1)
+    return canonical, amt, u
+
+
+def apply_virtual_pantry_reserve(
+    amount: float, unit: str, reserve_pct: float = 20.0
+) -> tuple[float, float]:
+    """Subtract household reserve % from gross amount, returning (usable, reserve_amount)."""
+    pct = max(0.0, min(90.0, float(reserve_pct)))
+    gross = max(0.0, float(amount or 0.0))
+    reserve_amt = gross * (pct / 100.0)
+    raw_usable = max(0.0, gross - reserve_amt)
+    if unit == "stk":
+        usable = (
+            float(max(0, math.floor(raw_usable + 1e-6)))
+            if pct > 0
+            else round(raw_usable, 2)
+        )
+        return usable, round(reserve_amt, 2)
+    return round(raw_usable, 1), round(reserve_amt, 1)
+
+
+def _vp_min_threshold(unit: str) -> float:
+    return 1.0 if unit == "stk" else 5.0
+
+
+def normalize_virtual_pantry_input(
+    name: str,
+    amount: float,
+    unit: str,
+    *,
+    deduct_reserve: bool = False,
+    reserve_pct: float = 20.0,
+    item_id: str | None = None,
+    source: str = "manual",
+    note: str | None = None,
+    created_at: str | None = None,
+    updated_at: str | None = None,
+) -> dict[str, Any]:
+    """Build normalized virtual pantry entry dict with optional upfront reserve deduction."""
+    canonical, norm_amt, norm_unit = normalize_virtual_pantry_unit(name, amount, unit)
+    if norm_unit == "stk":
+        gross = float(round(norm_amt)) if abs(norm_amt - round(norm_amt)) < 1e-6 else round(norm_amt, 2)
+    else:
+        gross = round(norm_amt, 1)
+
+    if deduct_reserve and float(reserve_pct) > 0:
+        eff_pct = max(0.0, min(90.0, float(reserve_pct)))
+        usable, reserve_amt = apply_virtual_pantry_reserve(gross, norm_unit, eff_pct)
+    else:
+        eff_pct = 0.0
+        reserve_amt = 0.0
+        usable = gross
+
+    if usable <= 0:
+        disp = "0 Stk." if norm_unit == "stk" else f"0{norm_unit}"
+    else:
+        disp = format_amount_display(usable, norm_unit)
+        if norm_unit == "stk":
+            disp = f"{disp} Stk."
+
+    return {
+        "id": item_id or uuid4().hex[:12],
+        "canonical_name": canonical,
+        "name": (str(name or "").strip() or canonical),
+        "amount": usable,
+        "gross_amount": gross,
+        "reserve_pct": round(eff_pct, 1),
+        "reserve_amount": reserve_amt,
+        "unit": norm_unit,
+        "display_amount": disp,
+        "source": source,
+        "note": (str(note).strip() if note else None) or None,
+        "created_at": created_at,
+        "updated_at": updated_at,
+    }
+
+
+def compute_item_pack_leftover(
+    item: dict[str, Any],
+    *,
+    reserve_pct: float = 20.0,
+) -> dict[str, Any] | None:
+    """Compute post-reserve usable leftover created when buying whole Flaschenpost packs."""
+    if item.get("stock_status") != "in_stock":
+        return None
+    packs = int(item.get("stock_packs") or 0)
+    if packs <= 0:
+        return None
+    needed = float(item.get("amount") or 0.0)
+    unit = str(item.get("unit") or "").strip().lower()
+    if needed <= 0 or unit not in ("g", "ml", "stk"):
+        return None
+
+    per_pack: float | None = None
+    expected_norms = (
+        {"weight_g", "g"}
+        if unit == "g"
+        else {"volume_ml", "ml"}
+        if unit == "ml"
+        else {"unit", "stk", "stück", "stueck", "count"}
+    )
+    for ca in item.get("stock_custom_amounts") or []:
+        if not isinstance(ca, dict):
+            continue
+        u_norm = str(ca.get("unit_normalized") or ca.get("unit") or "").strip().lower()
+        u_raw = str(ca.get("unit") or "").strip().lower()
+        if u_norm in expected_norms or u_raw in expected_norms:
+            try:
+                ca_amt = float(ca.get("amount") or 0.0)
+            except (TypeError, ValueError):
+                ca_amt = 0.0
+            if ca_amt > 0:
+                per_pack = ca_amt
+                break
+
+    if per_pack is None:
+        if unit == "g":
+            raw_w = item.get("stock_package_weight_g")
+            if raw_w is not None:
+                try:
+                    if float(raw_w) > 0:
+                        per_pack = float(raw_w)
+                except (TypeError, ValueError):
+                    per_pack = None
+        elif unit == "ml":
+            raw_v = item.get("stock_package_volume_ml")
+            if raw_v is not None:
+                try:
+                    if float(raw_v) > 0:
+                        per_pack = float(raw_v)
+                except (TypeError, ValueError):
+                    per_pack = None
+        elif unit == "stk":
+            raw_pc = item.get("stock_piece_count")
+            try:
+                pc = float(raw_pc) if raw_pc is not None else 1.0
+            except (TypeError, ValueError):
+                pc = 1.0
+            if pc > 0:
+                per_pack = pc
+
+    if per_pack is None or per_pack <= 0:
+        return None
+
+    delivered_total = float(packs) * float(per_pack)
+    if delivered_total <= needed + 0.01:
+        return None
+
+    pct = max(0.0, min(90.0, float(reserve_pct)))
+    reserve_amt = delivered_total * (pct / 100.0)
+    raw_usable = delivered_total - needed - reserve_amt
+    if raw_usable <= 0:
+        return None
+
+    if unit == "stk":
+        usable = float(max(0, math.floor(raw_usable + 1e-6)))
+    else:
+        usable = round(max(0.0, raw_usable), 1)
+
+    if usable < _vp_min_threshold(unit):
+        return None
+
+    disp = format_amount_display(usable, unit)
+    if unit == "stk":
+        disp = f"{disp} Stk."
+    return {
+        "canonical_name": str(item.get("canonical_name") or item.get("product") or ""),
+        "amount": usable,
+        "unit": unit,
+        "display_amount": disp,
+        "gross_amount": round(delivered_total, 1) if unit in ("g", "ml") else round(delivered_total, 2),
+        "used_amount": round(needed, 1) if unit in ("g", "ml") else round(needed, 2),
+        "reserve_pct": round(pct, 1),
+        "reserve_amount": round(reserve_amt, 1) if unit in ("g", "ml") else round(reserve_amt, 2),
+    }
+
+
+def build_virtual_pantry_map(
+    virtual_pantry: list[dict[str, Any]] | None,
+) -> dict[str, Any]:
+    """Build fast lookup structure for virtual pantry matching and depletion."""
+    entries: dict[str, dict[str, Any]] = {}
+    exact: dict[tuple[str, str], str] = {}
+    compact: dict[tuple[str, str], str] = {}
+
+    for raw in virtual_pantry or []:
+        if not isinstance(raw, dict):
+            continue
+        try:
+            amt = float(raw.get("amount") or 0.0)
+        except (TypeError, ValueError):
+            continue
+        if amt <= 0.01:
+            continue
+        raw_name = str(raw.get("canonical_name") or raw.get("name") or "").strip()
+        if not raw_name:
+            continue
+        canon, norm_amt, unit = normalize_virtual_pantry_unit(
+            raw_name, amt, str(raw.get("unit") or "stk")
+        )
+        if norm_amt <= 0.01:
+            continue
+        canon_lower = canon.lower()
+        entry_key = f"{canon_lower}::{unit}"
+        vid = str(raw.get("id") or "")
+
+        if entry_key not in entries:
+            entries[entry_key] = {
+                "key": entry_key,
+                "id": vid,
+                "ids": [vid] if vid else [],
+                "sources": [{"id": vid, "amount": norm_amt}] if vid else [],
+                "canonical_name": canon,
+                "canon_lower": canon_lower,
+                "unit": unit,
+                "initial_amount": norm_amt,
+                "remaining_amount": norm_amt,
+                "used_amount": 0.0,
+            }
+            exact[(canon_lower, unit)] = entry_key
+            for variant in _vp_compact_variants(canon_lower):
+                compact.setdefault((variant, unit), entry_key)
+        else:
+            ex = entries[entry_key]
+            ex["initial_amount"] = round(ex["initial_amount"] + norm_amt, 2)
+            ex["remaining_amount"] = round(ex["remaining_amount"] + norm_amt, 2)
+            if vid:
+                if vid not in ex["ids"]:
+                    ex["ids"].append(vid)
+                ex["sources"].append({"id": vid, "amount": norm_amt})
+
+    return {
+        "entries": entries,
+        "exact": exact,
+        "compact": compact,
+    }
+
+
+def match_virtual_pantry_entry(
+    vp_map: dict[str, Any], canonical_name: str, unit: str
+) -> dict[str, Any] | None:
+    """Match an ingredient (canonical_name, unit) against built virtual pantry map."""
+    entries: dict[str, dict[str, Any]] = vp_map.get("entries") or {}
+    if not entries:
+        return None
+    exact: dict[tuple[str, str], str] = vp_map.get("exact") or {}
+    compact: dict[tuple[str, str], str] = vp_map.get("compact") or {}
+
+    canon_lower = (canonical_name or "").strip().lower()
+    u = str(unit or "").strip().lower()
+    if not canon_lower or u not in ("g", "ml", "stk"):
+        return None
+
+    # 1. Exact (canonical_lower, unit)
+    key = exact.get((canon_lower, u))
+    if key and key in entries:
+        return entries[key]
+
+    # 2. Liquid g <-> ml compatibility
+    if u in ("g", "ml") and canon_lower in LIQUID_GRAM_EQUIVALENTS:
+        swap_u = "ml" if u == "g" else "g"
+        key = exact.get((canon_lower, swap_u))
+        if key and key in entries:
+            return entries[key]
+
+    # 3. Compound/spacing fallback (e.g. "Schweine Steak" <-> "Schweinesteak")
+    variants = _vp_compact_variants(canon_lower)
+    for var in variants:
+        key = compact.get((var, u))
+        if key and key in entries:
+            return entries[key]
+    if u in ("g", "ml") and canon_lower in LIQUID_GRAM_EQUIVALENTS:
+        swap_u = "ml" if u == "g" else "g"
+        for var in variants:
+            key = compact.get((var, swap_u))
+            if key and key in entries:
+                return entries[key]
+
+    return None
+
+
 def aggregate_week_ingredients(
     slots: list[dict[str, Any]],
     *,
@@ -1290,6 +1619,7 @@ def aggregate_week_ingredients(
     ingredient_cache: dict[str, dict[str, Any]] | None = None,
     previous_checked_map: dict[str, bool] | None = None,
     previous_items_map: dict[str, dict[str, Any]] | None = None,
+    virtual_pantry: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Aggregate, scale, substitute, and classify ingredients across planned week slots.
 
@@ -1298,11 +1628,15 @@ def aggregate_week_ingredients(
         "to_buy": [...],
         "pantry_check": [...],
         "ignored": [...],
+        "pantry_covered": [...],
+        "virtual_pantry_usage": [...],
         "slot_substitutions": {day_key: ["Nudeln → GF Nudeln", ...]}
       }
     """
     substitutions = dict(taste_profile.get("substitutions") or {})
     default_portions = int(taste_profile.get("default_portions") or 2)
+    raw_reserve_pct = taste_profile.get("virtual_pantry_reserve_pct")
+    reserve_pct = float(raw_reserve_pct if raw_reserve_pct is not None else 20.0)
     prev_checked = previous_checked_map or {}
 
     # Keyed by (canonical_lower, unit) so same ingredient in g + stk stays distinct unless merged
@@ -1453,7 +1787,9 @@ def aggregate_week_ingredients(
     to_buy: list[dict[str, Any]] = []
     pantry_check: list[dict[str, Any]] = []
     ignored: list[dict[str, Any]] = []
+    pantry_covered: list[dict[str, Any]] = []
 
+    vp_map = build_virtual_pantry_map(virtual_pantry)
     prev_items = previous_items_map or {}
     cache_map = ingredient_cache or {}
 
@@ -1464,9 +1800,62 @@ def aggregate_week_ingredients(
         if not isinstance(cache_entry, dict):
             cache_entry = {}
 
-        amt_disp = format_amount_display(entry["amount"], entry["unit"])
+        total_needed = float(entry["amount"])
+        entry_amount = total_needed
+        unit = str(entry["unit"])
+
+        vp_used = 0.0
+        vp_id: str | None = None
+        vp_item_name: str | None = None
+        if entry["pantry_bucket"] in ("to_buy", "pantry_check") and total_needed > 0 and vp_map["entries"]:
+            vp_hit = match_virtual_pantry_entry(vp_map, entry["canonical_name"], unit)
+            if vp_hit is not None and vp_hit["remaining_amount"] > 0.01:
+                deduct = min(total_needed, float(vp_hit["remaining_amount"]))
+                deduct = round(deduct, 2) if unit == "stk" else round(deduct, 1)
+                if deduct > 0:
+                    vp_used = deduct
+                    vp_id = vp_hit.get("id") or None
+                    vp_item_name = str(vp_hit["canonical_name"])
+                    vp_hit["remaining_amount"] = round(
+                        max(0.0, float(vp_hit["remaining_amount"]) - deduct), 2
+                    )
+                    vp_hit["used_amount"] = round(float(vp_hit["used_amount"]) + deduct, 2)
+                    entry_amount = max(0.0, total_needed - deduct)
+                    entry_amount = round(entry_amount, 2) if unit == "stk" else round(entry_amount, 1)
+
+        if vp_used > 0 and entry_amount <= 0.01:
+            used_disp = format_amount_display(vp_used, unit)
+            if unit == "stk":
+                used_disp = f"{used_disp} Stk."
+            pantry_covered.append(
+                {
+                    "item_key": item_key,
+                    "canonical_name": entry["canonical_name"],
+                    "amount": total_needed,
+                    "unit": unit,
+                    "display_amount": format_amount_display(total_needed, unit),
+                    "pantry_bucket": entry["pantry_bucket"],
+                    "category": entry["category"],
+                    "product": entry["product"],
+                    "source_days": entry["source_days"],
+                    "raw_sources": entry["raw_sources"],
+                    "substitution": entry["substitution"],
+                    "virtual_pantry_used": vp_used,
+                    "virtual_pantry_total_needed": total_needed,
+                    "virtual_pantry_used_display": used_disp,
+                    "virtual_pantry_id": vp_id,
+                    "virtual_pantry_item_name": vp_item_name,
+                }
+            )
+            continue
+
+        amt_disp = format_amount_display(entry_amount, unit)
         default_checked = entry["pantry_bucket"] == "to_buy"
         manual_checked = bool(prev_item.get("manual_checked")) if prev_item else False
+        amount_changed = bool(
+            prev_item
+            and abs(float(prev_item.get("amount") or 0.0) - float(entry_amount)) > 0.01
+        )
 
         stock_fields: dict[str, Any] = {
             "stock_status": "unchecked",
@@ -1491,6 +1880,12 @@ def aggregate_week_ingredients(
         if entry.get("not_available"):
             stock_fields["stock_status"] = "not_found"
             checked = prev_checked.get(item_key, False) if manual_checked else False
+        elif amount_changed:
+            # Amount changed (e.g. reduced by Virtual Pantry deduction): keep pinned SKU id only
+            # and force re-resolution via Flaschenpost so pack counts & prices are recalculated.
+            if entry.get("article_id") is not None:
+                stock_fields["stock_article_id"] = int(entry["article_id"])
+            checked = prev_checked.get(item_key, default_checked)
         elif entry.get("article_id") is not None or (
             prev_item
             and prev_item.get("stock_status") == "in_stock"
@@ -1535,18 +1930,18 @@ def aggregate_week_ingredients(
             checked = prev_checked.get(item_key, default_checked)
 
         fp_string = format_flaschenpost_item(
-            entry["amount"],
-            entry["unit"],
+            entry_amount,
+            unit,
             entry["category"],
             entry["product"],
             article_id=stock_fields["stock_article_id"],
         )
 
-        item_obj = {
+        item_obj: dict[str, Any] = {
             "item_key": item_key,
             "canonical_name": entry["canonical_name"],
-            "amount": entry["amount"],
-            "unit": entry["unit"],
+            "amount": entry_amount,
+            "unit": unit,
             "display_amount": amt_disp,
             "category": entry["category"],
             "product": entry["product"],
@@ -1559,6 +1954,18 @@ def aggregate_week_ingredients(
             "substitution": entry["substitution"],
             **stock_fields,
         }
+        if vp_used > 0:
+            used_disp = format_amount_display(vp_used, unit)
+            if unit == "stk":
+                used_disp = f"{used_disp} Stk."
+            item_obj["virtual_pantry_used"] = vp_used
+            item_obj["virtual_pantry_total_needed"] = total_needed
+            item_obj["virtual_pantry_used_display"] = used_disp
+            item_obj["virtual_pantry_id"] = vp_id
+            item_obj["virtual_pantry_item_name"] = vp_item_name
+        item_obj["expected_leftover"] = compute_item_pack_leftover(
+            item_obj, reserve_pct=reserve_pct
+        )
 
         if entry["pantry_bucket"] == "to_buy":
             to_buy.append(item_obj)
@@ -1567,9 +1974,28 @@ def aggregate_week_ingredients(
         else:
             ignored.append(item_obj)
 
+    vp_usage: list[dict[str, Any]] = []
+    for rem in vp_map["entries"].values():
+        used = round(float(rem["used_amount"]), 2)
+        if used <= 0:
+            continue
+        vp_usage.append(
+            {
+                "id": rem["id"],
+                "ids": list(rem["ids"]),
+                "sources": list(rem["sources"]),
+                "canonical_name": rem["canonical_name"],
+                "unit": rem["unit"],
+                "used_amount": used,
+                "remaining_amount": round(float(rem["remaining_amount"]), 2),
+            }
+        )
+
     return {
         "to_buy": to_buy,
         "pantry_check": pantry_check,
         "ignored": ignored,
+        "pantry_covered": pantry_covered,
+        "virtual_pantry_usage": vp_usage,
         "slot_substitutions": slot_substitutions,
     }

@@ -47,6 +47,7 @@ from .const import (
     DEFAULT_MIN_RATING,
     DEFAULT_TARGET_LIST_NAME,
     DEFAULT_VERIFY_WAREHOUSE_STOCK,
+    DEFAULT_VIRTUAL_PANTRY_RESERVE_PCT,
     DOMAIN,
     RECIPE_DETAIL_CACHE_MAX_SIZE,
     STATUS_COMMITTED,
@@ -69,8 +70,12 @@ from .llm_helper import LocalLlmHelper, recipe_needs_translation
 from .normalizer import (
     _normalize_sub_unit,
     _parse_substitution_entry,
+    _vp_min_threshold,
+    compute_item_pack_leftover,
     format_amount_display,
     format_flaschenpost_item,
+    normalize_virtual_pantry_input,
+    normalize_virtual_pantry_unit,
 )
 from .planner import (
     _recipe_contains_disliked,
@@ -392,6 +397,7 @@ class CookidooMealplannerCoordinator(
             flaschenpost_catalog_index=self._fp_catalog_index(),
             extra_cooldown_ids=self._other_planned_recipe_ids(ws),
             force_refresh_suggestions_day=force_refresh_suggestions_day,
+            virtual_pantry=self.store.virtual_pantry,
         )
 
     def get_full_ui_state(self) -> dict[str, Any]:
@@ -522,6 +528,7 @@ class CookidooMealplannerCoordinator(
             "draft": selected_draft,
             "profile": self.store.taste_profile,
             "pantry": self.store.pantry_config,
+            "virtual_pantry": list(self.store.virtual_pantry),
             "crawler": {
                 "is_crawling": self.is_crawling,
                 "config": dict(self.store.crawler_config),
@@ -875,6 +882,7 @@ class CookidooMealplannerCoordinator(
 
                 out_of_stock = self._out_of_stock_terms()
                 fp_idx = self._fp_catalog_index()
+                vp_items = self.store.virtual_pantry
                 llm_ids: list[str] | None = None
                 llm_notes: dict[str, str] | None = None
                 if self.llm.is_configured:
@@ -916,6 +924,7 @@ class CookidooMealplannerCoordinator(
                                 flaschenpost_catalog_index=fp_idx,
                                 ingredient_cache=self.store.ingredient_cache,
                                 availability_cache=availability_cache,
+                                virtual_pantry=vp_items,
                             ),
                             reverse=True,
                         )
@@ -927,6 +936,7 @@ class CookidooMealplannerCoordinator(
                             locked_recipes=locked_recipes,
                             loved_examples=loved_examples,
                             banned_examples=banned_examples,
+                            virtual_pantry=vp_items,
                         )
                         if llm_res:
                             llm_ids, llm_notes = llm_res
@@ -944,6 +954,7 @@ class CookidooMealplannerCoordinator(
                     out_of_stock_terms=out_of_stock,
                     flaschenpost_catalog_index=fp_idx,
                     extra_cooldown_ids=extra_cooldown,
+                    virtual_pantry=vp_items,
                 )
                 self.store.set_week_draft(draft, select=True)
                 await self.store.async_save_data()
@@ -1037,6 +1048,7 @@ class CookidooMealplannerCoordinator(
             flaschenpost_catalog_index=fp_idx,
             extra_cooldown_ids=other_week_ids,
             boost_recipe_ids=boost_ids,
+            virtual_pantry=self.store.virtual_pantry,
         )
         if self.llm.is_configured:
             target_slot = next(
@@ -1284,6 +1296,7 @@ class CookidooMealplannerCoordinator(
                     "locked": False,
                     "portions_override": default_portions,
                     "synergy_badge": None,
+                    "pantry_badge": None,
                     "substitutions": [],
                     "alternatives_queue": [],
                     "suggestions": [],
@@ -1304,6 +1317,7 @@ class CookidooMealplannerCoordinator(
                 out_of_stock_terms=self._out_of_stock_terms(),
                 flaschenpost_catalog_index=self._fp_catalog_index(),
                 extra_cooldown_ids=self._other_planned_recipe_ids(ws),
+                virtual_pantry=self.store.virtual_pantry,
             )
             if self.llm.is_configured:
                 self._schedule_background_translation(week_start=ws)
@@ -1393,6 +1407,7 @@ class CookidooMealplannerCoordinator(
                         out_of_stock_terms=self._out_of_stock_terms(),
                         flaschenpost_catalog_index=self._fp_catalog_index(),
                         extra_cooldown_ids=self._other_planned_recipe_ids(ws),
+                        virtual_pantry=self.store.virtual_pantry,
                     )
                     swapped_any = True
                 elif in_suggestions:
@@ -1529,6 +1544,8 @@ class CookidooMealplannerCoordinator(
                 "tag_weight",
                 "loved_boost",
                 "out_of_stock_penalty_weight",
+                "virtual_pantry_reserve_pct",
+                "virtual_pantry_auto_leftovers",
                 "liked_tags",
                 "disliked_ingredients",
                 "ai_hint",
@@ -1547,6 +1564,14 @@ class CookidooMealplannerCoordinator(
                                     k_clean, t_clean, f_u, t_u, s_amt
                                 )
                         self.store.taste_profile[key] = cleaned_subs
+                    elif key == "virtual_pantry_reserve_pct":
+                        try:
+                            pct_val = int(round(float(taste_profile[key])))
+                        except (TypeError, ValueError):
+                            pct_val = DEFAULT_VIRTUAL_PANTRY_RESERVE_PCT
+                        self.store.taste_profile[key] = max(0, min(90, pct_val))
+                    elif key == "virtual_pantry_auto_leftovers":
+                        self.store.taste_profile[key] = bool(taste_profile[key])
                     else:
                         self.store.taste_profile[key] = taste_profile[key]
 
@@ -1598,6 +1623,7 @@ class CookidooMealplannerCoordinator(
             pool_for_update = self.store.recipe_pool
             fp_idx = self._fp_catalog_index()
             out_of_stock = self._out_of_stock_terms()
+            vp_items = self.store.virtual_pantry
             for slot in list(draft.get("slots") or []):
                 if slot.get("locked"):
                     continue
@@ -1641,6 +1667,7 @@ class CookidooMealplannerCoordinator(
                         out_of_stock_terms=out_of_stock,
                         flaschenpost_catalog_index=fp_idx,
                         extra_cooldown_ids=other_ids,
+                        virtual_pantry=vp_items,
                     )
                 else:
                     sug_invalid = any(
@@ -1739,6 +1766,161 @@ class CookidooMealplannerCoordinator(
             )
 
         self.store.taste_profile["substitutions"] = subs
+        draft = self.store.current_week_draft
+        if draft:
+            self._refresh_draft(draft)
+            self._schedule_stock_check()
+        await self.store.async_save_data()
+        self.async_set_updated_data(self.build_status_summary())
+        return self.get_full_ui_state()
+
+    async def async_save_virtual_pantry_item(
+        self,
+        *,
+        name: str = "",
+        amount: float = 0.0,
+        unit: str = "g",
+        deduct_reserve: bool = False,
+        item_id: str | None = None,
+        note: str | None = None,
+    ) -> dict[str, Any]:
+        """Add, accumulate, or update a Virtual Pantry leftover entry and recalculate week."""
+        try:
+            parsed_amt = float(str(amount).replace(",", "."))
+        except (TypeError, ValueError) as err:
+            raise ServiceValidationError("Ungültige Vorrats-Menge.") from err
+        if parsed_amt < 0:
+            raise ServiceValidationError("Menge darf nicht negativ sein.")
+
+        reserve_pct = float(
+            self.store.taste_profile.get(
+                "virtual_pantry_reserve_pct", DEFAULT_VIRTUAL_PANTRY_RESERVE_PCT
+            )
+        )
+        now_iso = dt_util.utcnow().isoformat()
+        vp_list = [dict(e) for e in self.store.virtual_pantry if isinstance(e, dict)]
+
+        if item_id:
+            target_idx = next(
+                (i for i, e in enumerate(vp_list) if str(e.get("id") or "") == str(item_id)),
+                None,
+            )
+            if target_idx is None:
+                raise ServiceValidationError("Vorratseintrag nicht gefunden.")
+            existing = vp_list[target_idx]
+            eff_name = str(name or "").strip() or str(
+                existing.get("canonical_name") or existing.get("name") or ""
+            ).strip()
+            if not eff_name:
+                raise ServiceValidationError("Zutat darf nicht leer sein.")
+            eff_unit = str(unit or existing.get("unit") or "stk").strip()
+            if parsed_amt <= 0:
+                vp_list.pop(target_idx)
+            else:
+                updated = normalize_virtual_pantry_input(
+                    eff_name,
+                    parsed_amt,
+                    eff_unit,
+                    deduct_reserve=bool(deduct_reserve),
+                    reserve_pct=reserve_pct,
+                    item_id=str(existing["id"]),
+                    source=str(existing.get("source") or "manual"),
+                    note=note if note is not None else existing.get("note"),
+                    created_at=existing.get("created_at") or now_iso,
+                    updated_at=now_iso,
+                )
+                if float(updated["amount"]) < _vp_min_threshold(str(updated["unit"])):
+                    vp_list.pop(target_idx)
+                else:
+                    vp_list[target_idx] = updated
+        else:
+            name_clean = str(name or "").strip()
+            if not name_clean:
+                raise ServiceValidationError("Zutat darf nicht leer sein.")
+            if parsed_amt <= 0:
+                raise ServiceValidationError("Menge muss größer als 0 sein.")
+            new_entry = normalize_virtual_pantry_input(
+                name_clean,
+                parsed_amt,
+                unit,
+                deduct_reserve=bool(deduct_reserve),
+                reserve_pct=reserve_pct,
+                source="manual",
+                note=note,
+                created_at=now_iso,
+                updated_at=now_iso,
+            )
+            if float(new_entry["amount"]) <= 0.01:
+                raise ServiceValidationError(
+                    "Nach Abzug der Reserve bleibt kein verwertbarer Rest übrig."
+                )
+            if float(new_entry["amount"]) < _vp_min_threshold(str(new_entry["unit"])):
+                raise ServiceValidationError(
+                    "Restmenge liegt unter der Mindestgrenze (5g/5ml bzw. 1 Stk.)."
+                )
+
+            new_key = (
+                str(new_entry["canonical_name"]).lower(),
+                str(new_entry["unit"]),
+            )
+            merged = False
+            for ex in vp_list:
+                c_canon, _, u_norm = normalize_virtual_pantry_unit(
+                    str(ex.get("canonical_name") or ex.get("name") or ""),
+                    float(ex.get("amount") or 0.0),
+                    str(ex.get("unit") or "stk"),
+                )
+                if (c_canon.lower(), u_norm) == new_key:
+                    new_amt = round(
+                        float(ex.get("amount") or 0.0) + float(new_entry["amount"]),
+                        2 if u_norm == "stk" else 1,
+                    )
+                    ex["amount"] = new_amt
+                    ex["gross_amount"] = round(
+                        float(ex.get("gross_amount") or ex.get("amount") or 0.0)
+                        + float(new_entry.get("gross_amount") or 0.0),
+                        2 if u_norm == "stk" else 1,
+                    )
+                    ex["reserve_amount"] = round(
+                        float(ex.get("reserve_amount") or 0.0)
+                        + float(new_entry.get("reserve_amount") or 0.0),
+                        2 if u_norm == "stk" else 1,
+                    )
+                    if new_entry.get("reserve_pct"):
+                        ex["reserve_pct"] = new_entry["reserve_pct"]
+                    disp = format_amount_display(new_amt, u_norm)
+                    if u_norm == "stk":
+                        disp = f"{disp} Stk."
+                    ex["display_amount"] = disp
+                    ex["updated_at"] = now_iso
+                    if note and str(note).strip():
+                        ex["note"] = str(note).strip()
+                    merged = True
+                    break
+            if not merged:
+                vp_list.append(new_entry)
+
+        self.store.virtual_pantry = vp_list
+        draft = self.store.current_week_draft
+        if draft:
+            self._refresh_draft(draft)
+            self._schedule_stock_check()
+        await self.store.async_save_data()
+        self.async_set_updated_data(self.build_status_summary())
+        return self.get_full_ui_state()
+
+    async def async_delete_virtual_pantry_item(
+        self, *, item_id: str
+    ) -> dict[str, Any]:
+        """Delete a Virtual Pantry leftover entry by ID and recalculate active week."""
+        id_clean = str(item_id or "").strip()
+        if not id_clean:
+            raise ServiceValidationError("item_id darf nicht leer sein.")
+        self.store.virtual_pantry = [
+            e
+            for e in self.store.virtual_pantry
+            if isinstance(e, dict) and str(e.get("id") or "") != id_clean
+        ]
         draft = self.store.current_week_draft
         if draft:
             self._refresh_draft(draft)
@@ -1939,6 +2121,20 @@ class CookidooMealplannerCoordinator(
                     self._apply_sku_to_item(target_item, base_prod, resolved_entry=re_entry)
                 elif res_list and isinstance(res_list[0], dict) and res_list[0].get("status") == "unresolved":
                     self._clear_sku_on_item(target_item, not_found=True)
+            elif (
+                article_id is None
+                and not clear_sku
+                and not_available is not True
+                and target_item.get("stock_article_id") is None
+            ):
+                reserve_pct = float(
+                    self.store.taste_profile.get(
+                        "virtual_pantry_reserve_pct", DEFAULT_VIRTUAL_PANTRY_RESERVE_PCT
+                    )
+                )
+                target_item["expected_leftover"] = compute_item_pack_leftover(
+                    target_item, reserve_pct=reserve_pct
+                )
 
             if flaschenpost_item is None or not flaschenpost_item.strip():
                 target_item["flaschenpost_item"] = format_flaschenpost_item(
@@ -2007,7 +2203,7 @@ class CookidooMealplannerCoordinator(
         add_to_cart: bool | None = None,
         clear_calendar: bool | None = None,
     ) -> dict[str, Any]:
-        """Push planned meals to Cookidoo calendar, save Flaschenpost list, and record history."""
+        """Push planned meals to Cookidoo calendar, save Flaschenpost list, and update Virtual Pantry."""
         draft = self.store.current_week_draft
         if not draft or not any(s.get("recipe") for s in (draft.get("slots") or [])):
             raise HomeAssistantError("Kein aktiver Wochenplan vorhanden.")
@@ -2088,6 +2284,150 @@ class CookidooMealplannerCoordinator(
         if len(self.store.cooking_history) > 200:
             self.store.data["cooking_history"] = self.store.cooking_history[-200:]
 
+        vp_deducted_count = 0
+        vp_added_count = 0
+        if not bool(draft.get("virtual_pantry_committed", False)):
+            vp_list = [dict(e) for e in self.store.virtual_pantry if isinstance(e, dict)]
+            by_id = {
+                str(e.get("id") or ""): e for e in vp_list if str(e.get("id") or "").strip()
+            }
+
+            # 1. Deduct planned Virtual Pantry consumption directly (no double reserve deduction)
+            for usage in draft.get("virtual_pantry_usage") or []:
+                if not isinstance(usage, dict):
+                    continue
+                rem_deduct = float(usage.get("used_amount") or 0.0)
+                if rem_deduct <= 0.01:
+                    continue
+                source_ids = [
+                    str(s.get("id") or "")
+                    for s in (usage.get("sources") or [])
+                    if isinstance(s, dict) and s.get("id")
+                ]
+                if not source_ids:
+                    source_ids = [str(x) for x in (usage.get("ids") or []) if x]
+                if not source_ids and usage.get("id"):
+                    source_ids = [str(usage["id"])]
+
+                for sid in source_ids:
+                    if rem_deduct <= 0.01:
+                        break
+                    entry = by_id.get(sid)
+                    if entry is None:
+                        continue
+                    cur_amt = float(entry.get("amount") or 0.0)
+                    if cur_amt <= 0.01:
+                        continue
+                    unit_e = str(entry.get("unit") or usage.get("unit") or "stk")
+                    take = min(cur_amt, rem_deduct)
+                    new_amt = max(0.0, cur_amt - take)
+                    new_amt = round(new_amt, 2) if unit_e == "stk" else round(new_amt, 1)
+                    rem_deduct = max(0.0, rem_deduct - take)
+                    entry["amount"] = new_amt
+                    entry["updated_at"] = now_iso
+                    if new_amt <= 0:
+                        entry["display_amount"] = (
+                            "0 Stk." if unit_e == "stk" else f"0{unit_e}"
+                        )
+                    else:
+                        disp = format_amount_display(new_amt, unit_e)
+                        if unit_e == "stk":
+                            disp = f"{disp} Stk."
+                        entry["display_amount"] = disp
+                    vp_deducted_count += 1
+
+            vp_list = [
+                e
+                for e in vp_list
+                if float(e.get("amount") or 0.0)
+                >= _vp_min_threshold(str(e.get("unit") or "stk"))
+            ]
+
+            # 2. Auto-add Flaschenpost pack surpluses from checked items
+            if bool(self.store.taste_profile.get("virtual_pantry_auto_leftovers", True)):
+                reserve_pct = float(
+                    self.store.taste_profile.get(
+                        "virtual_pantry_reserve_pct", DEFAULT_VIRTUAL_PANTRY_RESERVE_PCT
+                    )
+                )
+                existing_by_key: dict[tuple[str, str], dict[str, Any]] = {}
+                for e in vp_list:
+                    c_canon, _, u_norm = normalize_virtual_pantry_unit(
+                        str(e.get("canonical_name") or e.get("name") or ""),
+                        float(e.get("amount") or 0.0),
+                        str(e.get("unit") or "stk"),
+                    )
+                    existing_by_key[(c_canon.lower(), u_norm)] = e
+
+                for bucket in ("to_buy", "pantry_check", "ignored"):
+                    for item in draft.get(bucket) or []:
+                        if not item.get("checked"):
+                            continue
+                        exp = item.get("expected_leftover")
+                        if not isinstance(exp, dict):
+                            exp = compute_item_pack_leftover(item, reserve_pct=reserve_pct)
+                        if not exp:
+                            continue
+                        exp_amt = float(exp.get("amount") or 0.0)
+                        exp_unit = str(exp.get("unit") or item.get("unit") or "stk")
+                        exp_name = str(
+                            exp.get("canonical_name")
+                            or item.get("canonical_name")
+                            or item.get("product")
+                            or ""
+                        ).strip()
+                        if not exp_name or exp_amt < _vp_min_threshold(exp_unit):
+                            continue
+                        norm_new = normalize_virtual_pantry_input(
+                            exp_name,
+                            exp_amt,
+                            exp_unit,
+                            deduct_reserve=False,
+                            source="auto_pack",
+                            note=(
+                                str(item.get("stock_product_name") or item.get("product") or "").strip()
+                                or None
+                            ),
+                            created_at=now_iso,
+                            updated_at=now_iso,
+                        )
+                        norm_new["gross_amount"] = exp.get(
+                            "gross_amount", norm_new["gross_amount"]
+                        )
+                        norm_new["reserve_pct"] = exp.get("reserve_pct", reserve_pct)
+                        norm_new["reserve_amount"] = exp.get("reserve_amount", 0.0)
+
+                        key = (norm_new["canonical_name"].lower(), norm_new["unit"])
+                        if key in existing_by_key:
+                            ex = existing_by_key[key]
+                            merged_amt = round(
+                                float(ex.get("amount") or 0.0) + float(norm_new["amount"]),
+                                2 if norm_new["unit"] == "stk" else 1,
+                            )
+                            ex["amount"] = merged_amt
+                            ex["updated_at"] = now_iso
+                            disp = format_amount_display(merged_amt, norm_new["unit"])
+                            if norm_new["unit"] == "stk":
+                                disp = f"{disp} Stk."
+                            ex["display_amount"] = disp
+                            ex["gross_amount"] = round(
+                                float(ex.get("gross_amount") or 0.0)
+                                + float(norm_new["gross_amount"]),
+                                2 if norm_new["unit"] == "stk" else 1,
+                            )
+                            ex["reserve_amount"] = round(
+                                float(ex.get("reserve_amount") or 0.0)
+                                + float(norm_new["reserve_amount"]),
+                                2 if norm_new["unit"] == "stk" else 1,
+                            )
+                        else:
+                            vp_list.append(norm_new)
+                            existing_by_key[key] = norm_new
+                        vp_added_count += 1
+
+            self.store.virtual_pantry = vp_list
+            draft["virtual_pantry_committed"] = True
+
         draft["status"] = "committed"
         draft["committed_at"] = now_iso
         await self.store.async_save_data()
@@ -2099,4 +2439,6 @@ class CookidooMealplannerCoordinator(
             "flaschenpost_item_count": len(final_items),
             "added_to_cart": added_to_cart,
             "committed_at": now_iso,
+            "virtual_pantry_deducted": vp_deducted_count,
+            "virtual_pantry_added": vp_added_count,
         }

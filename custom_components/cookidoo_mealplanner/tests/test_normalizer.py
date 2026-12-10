@@ -402,6 +402,126 @@ class TestNormalizer(unittest.TestCase):
         self.assertIn("Ingwer (stk) → 5g Ingwer", agg["slot_substitutions"]["mon"])
         self.assertIn("Weizenmehl → Glutenfreies Mehl", agg["slot_substitutions"]["mon"])
 
+    def test_virtual_pantry_reserve_pack_leftover_and_matching(self) -> None:
+        # 1. Reserve math: 500 g with 20% reserve -> 400 g usable, 100 g reserve
+        usable_g, res_g = normalizer.apply_virtual_pantry_reserve(500.0, "g", 20.0)
+        self.assertEqual(usable_g, 400.0)
+        self.assertEqual(res_g, 100.0)
+
+        # Piece reserve floors fractional pieces (e.g. 5 Stk - 20% = 4 Stk; 3 Stk - 20% = 2 Stk)
+        usable_stk, _ = normalizer.apply_virtual_pantry_reserve(3.0, "stk", 20.0)
+        self.assertEqual(usable_stk, 2.0)
+
+        # Minimum threshold checks (<5g/5ml and <1 stk are ignored)
+        self.assertEqual(normalizer._vp_min_threshold("g"), 5.0)
+        self.assertEqual(normalizer._vp_min_threshold("ml"), 5.0)
+        self.assertEqual(normalizer._vp_min_threshold("stk"), 1.0)
+
+        # 2. Pack leftover math: 500g Schweine Steak pack - 150g used - 20% reserve (100g) = 250g usable
+        pack_item = {
+            "canonical_name": "Schweine Steak",
+            "amount": 150.0,
+            "unit": "g",
+            "stock_status": "in_stock",
+            "stock_packs": 1,
+            "stock_package_weight_g": 500.0,
+        }
+        leftover = normalizer.compute_item_pack_leftover(pack_item, reserve_pct=20.0)
+        self.assertIsNotNone(leftover)
+        assert leftover is not None
+        self.assertEqual(leftover["amount"], 250.0)
+        self.assertEqual(leftover["unit"], "g")
+        self.assertEqual(leftover["gross_amount"], 500.0)
+        self.assertEqual(leftover["used_amount"], 150.0)
+        self.assertEqual(leftover["reserve_amount"], 100.0)
+
+        # Sub-threshold leftover (< 5g) returns None
+        tiny_leftover = normalizer.compute_item_pack_leftover(
+            {**pack_item, "amount": 397.0}, reserve_pct=20.0
+        )
+        self.assertIsNone(tiny_leftover)
+
+        # 3. Compound spacing & liquid g<->ml matching
+        vp_map = normalizer.build_virtual_pantry_map(
+            [
+                {"id": "vp1", "canonical_name": "Schweine Steak", "amount": 250.0, "unit": "g"},
+                {"id": "vp2", "canonical_name": "Schlagsahne", "amount": 200.0, "unit": "g"},
+            ]
+        )
+        hit_compound = normalizer.match_virtual_pantry_entry(vp_map, "Schweinesteak", "g")
+        self.assertIsNotNone(hit_compound)
+        assert hit_compound is not None
+        self.assertEqual(hit_compound["id"], "vp1")
+
+        # Note: LIQUID_GRAM_EQUIVALENTS maps Sahne/Schlagsahne g -> ml cleanly on build and match
+        hit_liquid = normalizer.match_virtual_pantry_entry(vp_map, "Schlagsahne", "ml")
+        self.assertIsNotNone(hit_liquid)
+        assert hit_liquid is not None
+        self.assertEqual(hit_liquid["id"], "vp2")
+
+    def test_aggregate_week_virtual_pantry_deduction_and_sku_invalidation(self) -> None:
+        vp_entries = [
+            {"id": "vp_steak", "canonical_name": "Schweine Steak", "amount": 250.0, "unit": "g"},
+            {"id": "vp_sahne", "canonical_name": "Schlagsahne", "amount": 100.0, "unit": "ml"},
+        ]
+        slots = [
+            {
+                "day_key": "mon",
+                "day_short": "Mo",
+                "portions_override": 2,
+                "recipe": {
+                    "recipe_id": "r_vp",
+                    "portions": 2,
+                    "ingredients": [
+                        {"name": "Schweinesteak", "description": "150 g"},
+                        {"name": "Schlagsahne", "description": "300 ml"},
+                    ],
+                },
+            }
+        ]
+        prev_items = {
+            "schlagsahne::ml": {
+                "item_key": "schlagsahne::ml",
+                "amount": 300.0,
+                "stock_status": "in_stock",
+                "stock_article_id": 777,
+                "stock_packs": 2,
+                "stock_line_total_eur": 2.98,
+                "stock_product_name": "Bio Schlagsahne",
+            }
+        }
+        agg = normalizer.aggregate_week_ingredients(
+            slots,
+            taste_profile=self.profile,
+            pantry_config=self.pantry,
+            ingredient_cache={"schlagsahne": {"article_id": 777, "category": "Eier & Molkerei", "product": "Schlagsahne"}},
+            previous_items_map=prev_items,
+            virtual_pantry=vp_entries,
+        )
+
+        # 1. Schweinesteak (150g <= 250g) is 100% covered -> pantry_covered, absent from to_buy
+        to_buy_names = {it["canonical_name"] for it in agg["to_buy"]}
+        self.assertNotIn("Schweinesteak", to_buy_names)
+        covered_by_name = {it["canonical_name"]: it for it in agg["pantry_covered"]}
+        self.assertIn("Schweinesteak", covered_by_name)
+        self.assertEqual(covered_by_name["Schweinesteak"]["virtual_pantry_used"], 150.0)
+        self.assertEqual(covered_by_name["Schweinesteak"]["virtual_pantry_id"], "vp_steak")
+
+        # 2. Schlagsahne (300ml - 100ml = 200ml) stays in to_buy with stale SKU invalidated for re-resolution
+        sahne = next(it for it in agg["to_buy"] if it["canonical_name"] == "Schlagsahne")
+        self.assertEqual(sahne["amount"], 200.0)
+        self.assertEqual(sahne["virtual_pantry_used"], 100.0)
+        self.assertEqual(sahne["virtual_pantry_total_needed"], 300.0)
+        self.assertEqual(sahne["stock_article_id"], 777)
+        self.assertEqual(sahne["stock_status"], "unchecked")
+
+        # 3. virtual_pantry_usage reports both depletions accurately
+        usage_by_id = {u["id"]: u for u in agg["virtual_pantry_usage"]}
+        self.assertEqual(usage_by_id["vp_steak"]["used_amount"], 150.0)
+        self.assertEqual(usage_by_id["vp_steak"]["remaining_amount"], 100.0)
+        self.assertEqual(usage_by_id["vp_sahne"]["used_amount"], 100.0)
+        self.assertEqual(usage_by_id["vp_sahne"]["remaining_amount"], 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()
