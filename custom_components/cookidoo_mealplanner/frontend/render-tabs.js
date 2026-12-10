@@ -11,7 +11,9 @@ import {
   formatCatalogSyncTime,
   formatEur,
   formatRating,
-} from "./constants.js?v=1.6.0";
+  formatSubstitutionRuleSummary,
+  parseSubstitutionRule,
+} from "./constants.js?v=1.6.1";
 
 export function renderWeekNavBar(card) {
   const state = card._state;
@@ -328,9 +330,16 @@ export function renderIngredientRow(card, item) {
             </div>
           </div>
         </label>
-        <button class="btn btn-sm btn-icon" data-action="edit-item" data-item-key="${esc(item.item_key)}" title="Flaschenpost-SKU & Zuordnung wählen">
-          ✏️
-        </button>
+        <div class="shop-row-actions">
+          ${
+            item.pantry_bucket === "pantry_check"
+              ? `<button class="btn btn-sm btn-icon" data-action="move-item-to-buy" data-item-key="${esc(item.item_key)}" title="Direkt auf Einkaufsliste verschieben" ${card._busy ? "disabled" : ""}>🛒</button>`
+              : `<button class="btn btn-sm btn-icon" data-action="move-item-pantry-check" data-item-key="${esc(item.item_key)}" title="Direkt in Vorrats-Check verschieben" ${card._busy ? "disabled" : ""}>🏠</button>`
+          }
+          <button class="btn btn-sm btn-icon" data-action="edit-item" data-item-key="${esc(item.item_key)}" title="Flaschenpost-SKU, Ersetzung & Zuordnung wählen">
+            ✏️
+          </button>
+        </div>
       </div>
     `;
 }
@@ -898,24 +907,44 @@ export function renderTabProfile(card) {
         </div>
 
         <div class="profile-card">
-          <h3>🌾 Automatische Ersetzungen (nur für Flaschenpost)</h3>
+          <h3>🔁 Automatische Zutaten-Ersetzungen (Name, Einheit &amp; Menge)</h3>
+          <div class="pool-meta">Ersetzt automatisch Zutatennamen, Einheiten (z. B. g → ml bei Flüssigkeiten) oder Stückzahlen (z. B. 1 Stück Ingwer → 5 g) für aktuelle und zukünftige Rezepte.</div>
           <div class="sub-table">
             ${substitutions
-              .map(
-                ([orig, rep]) => `
+              .map(([orig, rep]) => {
+                const rule = parseSubstitutionRule(orig, rep);
+                const { leftSuffix, right } = formatSubstitutionRuleSummary(rule);
+                return `
               <div class="sub-row">
-                <strong>${esc(orig)}</strong>
+                <div>
+                  <strong>${esc(rule.orig)}</strong>
+                  ${leftSuffix ? `<span class="sub-rule-badge">${esc(leftSuffix)}</span>` : ""}
+                </div>
                 <span>→</span>
-                <span>${esc(rep)}</span>
-                <button class="btn btn-sm btn-icon" data-action="remove-sub" data-key="${esc(orig)}">✕</button>
+                <span>${esc(right)}</span>
+                <button class="btn btn-sm btn-icon" data-action="remove-sub" data-key="${esc(orig)}" title="Regel entfernen">✕</button>
               </div>
-            `
-              )
+            `;
+              })
               .join("")}
           </div>
-          <div class="inline-add">
-            <input type="text" id="input-sub-orig" placeholder="Original im Rezept (z. B. Weizenmehl)" />
-            <input type="text" id="input-sub-rep" placeholder="Einkauf bei Flaschenpost (z. B. Dinkelmehl)" />
+          <div class="sub-form-grid">
+            <input type="text" id="input-sub-orig" style="flex:1;min-width:150px;" placeholder="Zutat im Rezept (z. B. Ingwer, Weizenmehl)" />
+            <select id="input-sub-from-unit" title="Quell-Einheit">
+              <option value="">Alle Einheiten</option>
+              <option value="stk">wenn Stück (stk)</option>
+              <option value="g">wenn g</option>
+              <option value="ml">wenn ml</option>
+            </select>
+            <span>→</span>
+            <input type="number" step="any" min="0.01" id="input-sub-amount" placeholder="Menge (opt.)" style="width:110px;" />
+            <select id="input-sub-unit" title="Ziel-Einheit">
+              <option value="">Einheit behalten</option>
+              <option value="g">g</option>
+              <option value="ml">ml</option>
+              <option value="stk">Stück (stk)</option>
+            </select>
+            <input type="text" id="input-sub-rep" style="flex:1;min-width:160px;" placeholder="Ziel-Zutat (leer = gleiche Zutat)" />
             <button class="btn btn-sm" data-action="add-sub">+ Regel hinzufügen</button>
           </div>
         </div>

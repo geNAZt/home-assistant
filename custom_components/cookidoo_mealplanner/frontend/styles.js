@@ -855,6 +855,13 @@ export const CARD_STYLES = `
         border-top: 1px solid var(--mp-border);
       }
 
+      .shop-row-actions {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex-shrink: 0;
+      }
+
       .shop-row-left {
         display: flex;
         align-items: center;
@@ -1123,6 +1130,24 @@ export const CARD_STYLES = `
         background: var(--mp-bg-subtle);
         padding: 7px 10px;
         border-radius: 10px;
+      }
+
+      .sub-rule-badge {
+        display: inline-block;
+        font-size: 11px;
+        font-weight: 700;
+        color: var(--mp-amber);
+        background: var(--mp-amber-soft);
+        padding: 2px 6px;
+        border-radius: 6px;
+        margin-left: 6px;
+      }
+
+      .sub-form-grid {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        align-items: center;
       }
 
       .banned-list {

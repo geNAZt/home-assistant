@@ -10,7 +10,7 @@ import {
   formatPackQty,
   formatRating,
   matchCustomUnitEntry,
-} from "./constants.js?v=1.6.0";
+} from "./constants.js?v=1.6.1";
 
 export function renderPickerChipsHtml(card) {
   const pm = card._pickerModal;
@@ -324,6 +324,7 @@ export function renderModals(card) {
               </div>
             </div>
           `;
+    const isPantryCheck = em.pantry_bucket === "pantry_check";
     return `
         <div class="modal-backdrop" data-action="close-modals">
           <div class="modal" style="max-width:580px" data-stop-prop="1">
@@ -332,7 +333,14 @@ export function renderModals(card) {
               <button class="btn btn-sm" data-action="close-modals">✕</button>
             </div>
             <div class="modal-body">
-              <div class="field-label">Zutat: ${esc(em.canonical_name)}</div>
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                <div class="field-label">Zutat: ${esc(em.canonical_name)}</div>
+                ${
+                  isPantryCheck
+                    ? `<button class="btn btn-sm" data-action="move-modal-to-buy" ${card._busy ? "disabled" : ""}>🛒 Auf Einkaufsliste</button>`
+                    : `<button class="btn btn-sm" data-action="move-modal-pantry-check" ${card._busy ? "disabled" : ""}>🏠 In Vorrats-Check</button>`
+                }
+              </div>
               ${activeBoxHtml}
               <label class="field-label">Menge & Einheit</label>
               <div class="inline-add">
@@ -342,6 +350,40 @@ export function renderModals(card) {
                   <option value="ml" ${em.unit === "ml" ? "selected" : ""}>ml</option>
                   <option value="stk" ${em.unit === "stk" ? "selected" : ""}>Stück (count)</option>
                 </select>
+              </div>
+              <div class="sku-active-box">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                  <strong>🔁 Dauerhafte Ersetzung für „${esc(em.subOrigKey || em.canonical_name)}“</strong>
+                  ${em.hasExistingSub ? `<span class="sub-rule-badge">✓ Regel aktiv</span>` : ""}
+                </div>
+                <div class="pool-meta">Gilt sofort und automatisch für zukünftige Rezepte (z. B. 1 Stück Ingwer → 5 g Ingwer, oder g → ml).</div>
+                <div class="sub-form-grid">
+                  <select id="item-sub-from-unit" title="Wann anwenden">
+                    <option value="" ${em.subFromUnit === "" ? "selected" : ""}>Alle Einheiten</option>
+                    <option value="stk" ${em.subFromUnit === "stk" ? "selected" : ""}>wenn Stück (stk)</option>
+                    <option value="g" ${em.subFromUnit === "g" ? "selected" : ""}>wenn Gramm (g)</option>
+                    <option value="ml" ${em.subFromUnit === "ml" ? "selected" : ""}>wenn Milliliter (ml)</option>
+                  </select>
+                  <span>→</span>
+                  <input type="number" step="any" min="0.01" id="item-sub-amount" value="${esc(em.subAmount ?? "")}" placeholder="Menge (opt.)" style="width:110px" />
+                  <select id="item-sub-unit" title="Ziel-Einheit">
+                    <option value="" ${em.subUnit === "" ? "selected" : ""}>Einheit behalten</option>
+                    <option value="g" ${em.subUnit === "g" ? "selected" : ""}>g</option>
+                    <option value="ml" ${em.subUnit === "ml" ? "selected" : ""}>ml</option>
+                    <option value="stk" ${em.subUnit === "stk" ? "selected" : ""}>Stück (stk)</option>
+                  </select>
+                  <input type="text" id="item-sub-target" style="flex:1;min-width:150px;" value="${esc(em.subTarget ?? em.canonical_name ?? "")}" placeholder="Ziel-Zutat (optional)" />
+                </div>
+                <div class="header-actions" style="justify-content:flex-end;">
+                  ${
+                    em.hasExistingSub
+                      ? `<button class="btn btn-sm" data-action="delete-item-replacement" ${card._busy ? "disabled" : ""}>🗑️ Regel löschen</button>`
+                      : ""
+                  }
+                  <button class="btn btn-sm btn-primary" data-action="save-item-replacement" ${card._busy ? "disabled" : ""}>
+                    💾 Ersetzung speichern
+                  </button>
+                </div>
               </div>
               <label class="field-label">🔍 Exakte Flaschenpost-SKU suchen & dauerhaft verknüpfen</label>
               <div class="inline-add">

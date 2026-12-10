@@ -455,6 +455,7 @@ async def ws_update_profile(
         vol.Optional("article_id"): vol.Any(None, vol.Coerce(int)),
         vol.Optional("clear_sku", default=False): bool,
         vol.Optional("not_available"): vol.Any(None, bool),
+        vol.Optional("pantry_bucket"): vol.In(["to_buy", "pantry_check", "always_ignore"]),
         vol.Optional("config_entry_id"): str,
     }
 )
@@ -464,7 +465,7 @@ async def ws_update_ingredient_mapping(
     connection: websocket_api.ActiveConnection,
     msg: dict[str, Any],
 ) -> None:
-    """Toggle checked status, pin/clear Flaschenpost SKU, or tweak query mapping & persist to cache."""
+    """Toggle checked status, move pantry bucket, pin/clear Flaschenpost SKU, or tweak mapping."""
     try:
         coord = resolve_coordinator(hass, msg.get("config_entry_id"))
         await coord.async_update_ingredient_mapping(
@@ -478,11 +479,51 @@ async def ws_update_ingredient_mapping(
             article_id=msg.get("article_id"),
             clear_sku=bool(msg.get("clear_sku", False)),
             not_available=msg.get("not_available"),
+            pantry_bucket=msg.get("pantry_bucket"),
         )
         connection.send_result(msg["id"], coord.get_full_ui_state())
     except Exception as err:
         _LOGGER.exception(
             "Error in cookidoo_mealplanner/update_ingredient_mapping: %s", err
+        )
+        connection.send_error(msg["id"], "error", str(err))
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "cookidoo_mealplanner/save_ingredient_replacement",
+        vol.Required("original_name"): str,
+        vol.Optional("target_name", default=""): str,
+        vol.Optional("from_unit", default=""): vol.In(["", "g", "ml", "stk"]),
+        vol.Optional("unit", default=""): vol.In(["", "g", "ml", "stk"]),
+        vol.Optional("amount"): vol.Any(
+            None, vol.All(vol.Coerce(float), vol.Range(min=0.01))
+        ),
+        vol.Optional("delete", default=False): bool,
+        vol.Optional("config_entry_id"): str,
+    }
+)
+@websocket_api.async_response
+async def ws_save_ingredient_replacement(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Persist an ingredient replacement rule (name, unit, and/or amount) and refresh current week."""
+    try:
+        coord = resolve_coordinator(hass, msg.get("config_entry_id"))
+        state = await coord.async_save_ingredient_replacement(
+            original_name=msg["original_name"],
+            target_name=str(msg.get("target_name") or ""),
+            from_unit=str(msg.get("from_unit") or ""),
+            unit=str(msg.get("unit") or ""),
+            amount=msg.get("amount"),
+            delete=bool(msg.get("delete", False)),
+        )
+        connection.send_result(msg["id"], state)
+    except Exception as err:
+        _LOGGER.exception(
+            "Error in cookidoo_mealplanner/save_ingredient_replacement: %s", err
         )
         connection.send_error(msg["id"], "error", str(err))
 
@@ -724,6 +765,7 @@ def async_register_websocket_commands(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_rate_recipe)
     websocket_api.async_register_command(hass, ws_update_profile)
     websocket_api.async_register_command(hass, ws_update_ingredient_mapping)
+    websocket_api.async_register_command(hass, ws_save_ingredient_replacement)
     websocket_api.async_register_command(hass, ws_set_sku_custom_amount)
     websocket_api.async_register_command(hass, ws_delete_sku_custom_amount)
     websocket_api.async_register_command(hass, ws_search_flaschenpost_skus)

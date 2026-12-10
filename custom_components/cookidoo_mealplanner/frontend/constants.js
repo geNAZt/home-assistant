@@ -113,6 +113,63 @@ export function matchCustomUnitEntry(entry, uiUnit) {
   return norm === "unit" || ["stück", "stueck", "stk", "count", "unit"].includes(rawU);
 }
 
+export function parseSubstitutionRule(orig, val) {
+  const origClean = String(orig || "").trim();
+  if (val && typeof val === "object" && !Array.isArray(val)) {
+    const target = String(val.target || val.replacement || origClean).trim() || origClean;
+    const fromUnit = String(val.from_unit || "").trim().toLowerCase();
+    const unit = String(val.unit || "").trim().toLowerCase();
+    const rawAmt = val.amount;
+    const amountNum =
+      rawAmt !== null && rawAmt !== undefined && String(rawAmt).trim() !== ""
+        ? Number(String(rawAmt).replace(",", "."))
+        : null;
+    const amount =
+      amountNum !== null && Number.isFinite(amountNum) && amountNum > 0 ? amountNum : null;
+    const isRich = Boolean(fromUnit || unit || amount !== null);
+    return { orig: origClean, target, fromUnit, unit, amount, isRich };
+  }
+  const target = String(val || "").trim();
+  return { orig: origClean, target, fromUnit: "", unit: "", amount: null, isRich: false };
+}
+
+export function findSubstitutionRule(substitutions, canonicalName, substitutionLabel = "") {
+  if (!substitutions || typeof substitutions !== "object") return null;
+  const candidates = [];
+  const needle = String(canonicalName || "").trim().toLowerCase();
+  if (needle) candidates.push(needle);
+  if (substitutionLabel) {
+    const leftRaw = String(substitutionLabel).split("→")[0] || "";
+    const leftClean = leftRaw.replace(/\s*\((stk|g|ml)\)\s*$/i, "").trim().toLowerCase();
+    if (leftClean && !candidates.includes(leftClean)) {
+      candidates.push(leftClean);
+    }
+  }
+  for (const cand of candidates) {
+    for (const [orig, val] of Object.entries(substitutions)) {
+      if (String(orig).trim().toLowerCase() === cand) {
+        return parseSubstitutionRule(orig, val);
+      }
+    }
+  }
+  return null;
+}
+
+export function formatSubstitutionRuleSummary(rule) {
+  const uLabel = (u) => (u === "stk" ? "Stück" : u);
+  const leftSuffix = rule.fromUnit ? `wenn ${uLabel(rule.fromUnit)}` : "";
+  const rightUnit = rule.unit || rule.fromUnit;
+  let right = rule.target;
+  if (rule.amount !== null && rightUnit) {
+    right = `${formatPackQty(rule.amount)} ${uLabel(rightUnit)} ${rule.target}`;
+  } else if (rule.amount !== null) {
+    right = `${formatPackQty(rule.amount)} ${rule.target}`;
+  } else if (rule.unit) {
+    right = `(${uLabel(rule.unit)}) ${rule.target}`;
+  }
+  return { leftSuffix, right };
+}
+
 export function countCheckedShopping(draft) {
   if (!draft) return 0;
   let count = 0;

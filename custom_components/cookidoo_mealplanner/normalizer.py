@@ -40,6 +40,8 @@ LIQUID_GRAM_EQUIVALENTS: set[str] = {
     "buttermilch",
     "kefir",
     "passierte tomaten",
+    "passata",
+    "tomatenpassata",
     "sojasauce",
     "glutenfreie sojasauce",
     "tamari",
@@ -64,6 +66,16 @@ LIQUID_GRAM_EQUIVALENTS: set[str] = {
     "apfelessig",
     "reisessig",
     "ahornsirup",
+    "agavendicksaft",
+    "olivenöl",
+    "rapsöl",
+    "sonnenblumenöl",
+    "sesamöl",
+    "pflanzenöl",
+    "bratöl",
+    "kokosöl",
+    "leinöl",
+    "walnussöl",
     "wasser",
 }
 
@@ -711,28 +723,179 @@ _SAFE_PANTRY_COMPOUNDS: dict[str, set[str]] = {
     "essig": {"weißweinessig", "rotweinessig", "apfelessig", "branntweinessig"},
 }
 
+_VALID_SUB_UNITS = frozenset({"g", "ml", "stk"})
+
+
+def _normalize_sub_unit(raw: Any) -> str:
+    """Normalize substitution rule unit ('', 'g', 'ml', 'stk')."""
+    u = str(raw or "").strip().lower()
+    if u in ("kg", "g", "gr", "gramm"):
+        return "g"
+    if u in ("l", "ltr", "liter", "ml", "milliliter"):
+        return "ml"
+    if u in ("stk", "stck", "stück", "stueck", "st", "count", "unit"):
+        return "stk"
+    return u if u in _VALID_SUB_UNITS else ""
+
+
+def _parse_substitution_entry(
+    key: str, val: Any
+) -> tuple[str, str, str, str, float | None] | None:
+    """Parse string or dict substitution rule into (key_clean, target_clean, from_unit, to_unit, amount)."""
+    key_clean = str(key or "").strip()
+    if not key_clean:
+        return None
+    if isinstance(val, dict):
+        target_clean = str(val.get("target") or val.get("replacement") or key_clean).strip() or key_clean
+        from_unit = _normalize_sub_unit(val.get("from_unit"))
+        to_unit = _normalize_sub_unit(val.get("unit"))
+        raw_amt = val.get("amount")
+        amt: float | None = None
+        if raw_amt is not None and str(raw_amt).strip() != "":
+            try:
+                parsed_amt = float(str(raw_amt).replace(",", "."))
+                if parsed_amt > 0:
+                    amt = parsed_amt
+            except (TypeError, ValueError):
+                amt = None
+        if target_clean.lower() == key_clean.lower() and not to_unit and amt is None:
+            return None
+        return key_clean, target_clean, from_unit, to_unit, amt
+    target_clean = str(val or "").strip()
+    if not target_clean:
+        return None
+    return key_clean, target_clean, "", "", None
+
+
+def _freeze_substitutions(
+    substitutions: dict[str, Any] | None,
+) -> tuple[tuple[str, str, str, str, float | None], ...]:
+    """Convert arbitrary substitution dict (with str or dict values) into a hashable tuple."""
+    if not substitutions:
+        return ()
+    frozen: list[tuple[str, str, str, str, float | None]] = []
+    for key, val in substitutions.items():
+        parsed = _parse_substitution_entry(str(key), val)
+        if parsed is not None:
+            frozen.append(parsed)
+    return tuple(frozen)
+
 
 @lru_cache(maxsize=256)
 def _compile_substitution_rules(
-    sub_items: tuple[tuple[str, str], ...],
-) -> tuple[tuple[str, str, str, str, tuple[str, ...], re.Pattern[str]], ...]:
+    sub_items: tuple[tuple[str, str, str, str, float | None], ...],
+) -> tuple[
+    tuple[str, str, str, str, str, str, float | None, tuple[str, ...], re.Pattern[str]],
+    ...,
+]:
     rules = []
-    for key, replacement in sorted(sub_items, key=lambda kv: len(kv[0]), reverse=True):
-        key_clean = key.strip()
-        rep_clean = replacement.strip()
-        if not key_clean or not rep_clean:
-            continue
+    ordered = sorted(
+        sub_items,
+        key=lambda item: (1 if item[2] else 0, len(item[0])),
+        reverse=True,
+    )
+    for key_clean, rep_clean, from_unit, to_unit, amt in ordered:
         key_lower = key_clean.lower()
         rep_lower = rep_clean.lower()
         excls = _NATURALLY_GF_EXCLUSIONS.get(key_lower, ())
         pat = re.compile(rf"(?<![a-zäöüß]){re.escape(key_lower)}(?![a-zäöüß])")
-        rules.append((key_clean, rep_clean, key_lower, rep_lower, excls, pat))
+        rules.append(
+            (key_clean, rep_clean, key_lower, rep_lower, from_unit, to_unit, amt, excls, pat)
+        )
     return tuple(rules)
+
+
+def _format_sub_badge(
+    key_clean: str,
+    rep_clean: str,
+    source_unit: str,
+    to_unit: str,
+    amt: float | None,
+) -> tuple[str, str]:
+    """Build compact readable (left, right) badge pair for substitution pill."""
+    if not to_unit and amt is None:
+        return key_clean, rep_clean
+    eff_unit = to_unit or source_unit or "stk"
+    left = f"{key_clean} ({source_unit})" if source_unit else key_clean
+    if amt is not None:
+        amt_disp = format_amount_display(amt, eff_unit)
+        if eff_unit == "stk":
+            amt_disp = f"{amt_disp} Stk."
+        right = f"{amt_disp} {rep_clean}" if amt_disp else rep_clean
+    else:
+        right = f"({eff_unit}) {rep_clean}"
+    return left, right
+
+
+def _match_substitution_rule(
+    candidate_names: tuple[str, ...],
+    source_unit: str,
+    substitutions: dict[str, Any] | None,
+    *,
+    allow_unit_override: bool = True,
+) -> tuple[str, str, float | None, tuple[str, str]] | None:
+    """Match the first applicable substitution rule for (names, source_unit).
+
+    Returns (target_name, to_unit, to_amount, (badge_left, badge_right)) or None.
+    """
+    if not substitutions:
+        return None
+    frozen = _freeze_substitutions(substitutions)
+    if not frozen:
+        return None
+    rules = _compile_substitution_rules(frozen)
+
+    seen_lower: set[str] = set()
+    clean_candidates: list[tuple[str, str]] = []
+    for cname in candidate_names:
+        s = (cname or "").strip()
+        if not s:
+            continue
+        sl = s.lower()
+        if sl not in seen_lower:
+            seen_lower.add(sl)
+            clean_candidates.append((s, sl))
+    if not clean_candidates:
+        return None
+
+    for key_clean, rep_clean, key_lower, rep_lower, from_unit, to_unit, amt, excls, pat in rules:
+        if from_unit and source_unit != from_unit:
+            continue
+        if not allow_unit_override and (to_unit or amt is not None) and from_unit:
+            continue
+
+        eff_to_unit = to_unit if allow_unit_override else ""
+        eff_amt = amt if allow_unit_override else None
+
+        for _cand_raw, lower_name in clean_candidates:
+            if not eff_to_unit and eff_amt is None:
+                if rep_lower in lower_name:
+                    return None
+            if excls and any(excl in lower_name for excl in excls):
+                continue
+            matched = (
+                lower_name == key_lower
+                or pat.search(lower_name) is not None
+                or (len(key_lower) >= 4 and key_lower in lower_name)
+            )
+            if not matched:
+                continue
+
+            name_unchanged = rep_lower == lower_name
+            unit_unchanged = (not eff_to_unit) or (eff_to_unit == source_unit)
+            amt_unchanged = eff_amt is None
+            if name_unchanged and unit_unchanged and amt_unchanged:
+                continue
+
+            badge = _format_sub_badge(key_clean, rep_clean, source_unit, eff_to_unit, eff_amt)
+            return rep_clean, eff_to_unit, eff_amt, badge
+
+    return None
 
 
 def apply_substitutions(
     name: str,
-    substitutions: dict[str, str] | None,
+    substitutions: dict[str, Any] | None,
 ) -> tuple[str, tuple[str, str] | None]:
     """Apply configured household substitutions (e.g. gluten-free swaps).
 
@@ -740,18 +903,10 @@ def apply_substitutions(
     """
     if not name or not substitutions:
         return name, None
-
-    lower_name = name.lower()
-    rules = _compile_substitution_rules(tuple(substitutions.items()))
-    for key_clean, rep_clean, key_lower, rep_lower, excls, pat in rules:
-        if rep_lower in lower_name:
-            return name, None
-        if excls and any(excl in lower_name for excl in excls):
-            continue
-        if lower_name == key_lower or pat.search(lower_name) or (len(key_lower) >= 4 and key_lower in lower_name):
-            return rep_clean, (key_clean, rep_clean)
-
-    return name, None
+    hit = _match_substitution_rule((name,), "", substitutions, allow_unit_override=False)
+    if hit is None:
+        return name, None
+    return hit[0], hit[3]
 
 
 @lru_cache(maxsize=256)
@@ -929,7 +1084,7 @@ def parse_ingredient_entry(
     raw_item: dict[str, Any] | str,
     *,
     scale_factor: float = 1.0,
-    substitutions: dict[str, str] | None = None,
+    substitutions: dict[str, Any] | None = None,
     pantry_config: dict[str, list[str]] | None = None,
     ingredient_cache: dict[str, dict[str, Any]] | None = None,
 ) -> NormalizedIngredient | None:
@@ -945,16 +1100,23 @@ def parse_ingredient_entry(
     if parsed_parts is None:
         return None
     raw_display, qty, unit, cleaned = parsed_parts
-
-    # Apply household substitutions (e.g. Gluten-Free) before canonicalization
-    substituted_name, sub_applied = apply_substitutions(cleaned, substitutions)
-    canonical = canonicalize_ingredient_name(substituted_name)
-    lower_canon = canonical.lower()
+    canon_pre = canonicalize_ingredient_name(cleaned)
+    lower_canon_pre = canon_pre.lower()
 
     # Handle trace units (TL, EL, Prise, Messerspitze)
     is_trace = False
     el_equiv = 0.0
     if unit in _TRACE_UNITS:
+        sub_hit = _match_substitution_rule(
+            (cleaned, canon_pre), "", substitutions, allow_unit_override=False
+        )
+        if sub_hit is not None:
+            canonical = canonicalize_ingredient_name(sub_hit[0])
+            sub_applied = sub_hit[3]
+        else:
+            canonical = canon_pre
+            sub_applied = None
+
         is_trace = True
         base_qty = (qty if qty is not None else 1.0) * scale_factor
         if unit == "el":
@@ -969,8 +1131,8 @@ def parse_ingredient_entry(
 
         # Container default fallback if no explicit weight was found
         if unit in _CONTAINER_UNITS:
-            if lower_canon in CONTAINER_DEFAULTS:
-                def_amt, def_unit = CONTAINER_DEFAULTS[lower_canon]
+            if lower_canon_pre in CONTAINER_DEFAULTS:
+                def_amt, def_unit = CONTAINER_DEFAULTS[lower_canon_pre]
                 base_qty = base_qty * def_amt
                 unit = def_unit
             else:
@@ -984,32 +1146,65 @@ def parse_ingredient_entry(
             base_qty *= 1000.0
             unit = "ml"
 
-        # Convert Cookidoo liquid weights (g) to ml
-        if unit == "g" and lower_canon in LIQUID_GRAM_EQUIVALENTS:
-            unit = "ml"
+        source_unit = "g" if unit == "g" else "ml" if unit == "ml" else "stk"
+        sub_hit = _match_substitution_rule(
+            (cleaned, canon_pre), source_unit, substitutions, allow_unit_override=True
+        )
+        unit_forced = False
+        if sub_hit is not None:
+            substituted_name, rule_unit, rule_amount, sub_applied = sub_hit
+            canonical = canonicalize_ingredient_name(substituted_name)
+            lower_canon = canonical.lower()
+            if rule_amount is not None:
+                if source_unit == "stk":
+                    base_qty = base_qty * rule_amount
+                else:
+                    base_qty = rule_amount * scale_factor
+                unit_forced = True
+            if rule_unit:
+                unit = rule_unit
+                unit_forced = True
+            elif rule_amount is not None:
+                unit = source_unit
+        else:
+            sub_applied = None
+            canonical = canon_pre
+            lower_canon = lower_canon_pre
 
-        # Piece heuristics
-        if unit in ("", "stk", "zehe", "bund", "zweig", "stiel", "kopf", "stange", "scheibe", "handvoll"):
-            if lower_canon in COUNT_ITEMS:
-                canonical = COUNT_ITEMS[lower_canon]
-                lower_canon = canonical.lower()
-                final_amount = float(max(1, math.ceil(base_qty)))
-                final_unit = "stk"
-            elif lower_canon in PIECE_TO_GRAMS and unit in ("", "stk"):
-                grams_per_piece, canon_plural = PIECE_TO_GRAMS[lower_canon]
-                canonical = canon_plural
-                lower_canon = canonical.lower()
-                final_amount = round(base_qty * grams_per_piece, 1)
-                final_unit = "g"
+        if not unit_forced:
+            # Convert Cookidoo liquid weights (g) to ml
+            if unit == "g" and lower_canon in LIQUID_GRAM_EQUIVALENTS:
+                unit = "ml"
+
+            # Piece heuristics
+            if unit in ("", "stk", "zehe", "bund", "zweig", "stiel", "kopf", "stange", "scheibe", "handvoll", "blatt"):
+                if lower_canon in COUNT_ITEMS:
+                    canonical = COUNT_ITEMS[lower_canon]
+                    lower_canon = canonical.lower()
+                    final_amount = float(max(1, math.ceil(base_qty)))
+                    final_unit = "stk"
+                elif lower_canon in PIECE_TO_GRAMS and unit in ("", "stk"):
+                    grams_per_piece, canon_plural = PIECE_TO_GRAMS[lower_canon]
+                    canonical = canon_plural
+                    lower_canon = canonical.lower()
+                    final_amount = round(base_qty * grams_per_piece, 1)
+                    final_unit = "g"
+                else:
+                    final_amount = float(max(1, math.ceil(base_qty)))
+                    final_unit = "stk"
+            elif unit in ("g", "ml"):
+                final_amount = round(base_qty, 1)
+                final_unit = unit
             else:
                 final_amount = float(max(1, math.ceil(base_qty)))
                 final_unit = "stk"
-        elif unit in ("g", "ml"):
-            final_amount = round(base_qty, 1)
-            final_unit = unit
         else:
-            final_amount = float(max(1, math.ceil(base_qty)))
-            final_unit = "stk"
+            if unit in ("g", "ml"):
+                final_amount = round(base_qty, 1)
+                final_unit = unit
+            else:
+                final_amount = float(max(1, math.ceil(base_qty)))
+                final_unit = "stk"
 
     # Pantry classification
     pantry_cfg = pantry_config or {}

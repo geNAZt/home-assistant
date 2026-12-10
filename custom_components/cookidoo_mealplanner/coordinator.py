@@ -66,7 +66,12 @@ from .cookidoo_client import (
 from .crawler import CatalogCrawlerMixin
 from .flaschenpost_catalog import FlaschenpostCatalogIndex
 from .llm_helper import LocalLlmHelper, recipe_needs_translation
-from .normalizer import format_amount_display, format_flaschenpost_item
+from .normalizer import (
+    _normalize_sub_unit,
+    _parse_substitution_entry,
+    format_amount_display,
+    format_flaschenpost_item,
+)
 from .planner import (
     _recipe_contains_disliked,
     _recipe_matches_preferred_categories,
@@ -1532,7 +1537,18 @@ class CookidooMealplannerCoordinator(
                 "banned_recipe_ids",
             ):
                 if key in taste_profile:
-                    self.store.taste_profile[key] = taste_profile[key]
+                    if key == "substitutions" and isinstance(taste_profile[key], dict):
+                        cleaned_subs: dict[str, Any] = {}
+                        for sub_k, sub_v in taste_profile[key].items():
+                            parsed_sub = _parse_substitution_entry(str(sub_k), sub_v)
+                            if parsed_sub is not None:
+                                k_clean, t_clean, f_u, t_u, s_amt = parsed_sub
+                                cleaned_subs[k_clean] = self._build_substitution_value(
+                                    k_clean, t_clean, f_u, t_u, s_amt
+                                )
+                        self.store.taste_profile[key] = cleaned_subs
+                    else:
+                        self.store.taste_profile[key] = taste_profile[key]
 
         if pantry_config is not None:
             if "always_ignore" in pantry_config:
@@ -1643,8 +1659,90 @@ class CookidooMealplannerCoordinator(
                         )
 
             self._refresh_draft(draft, recipe_pool=pool_for_update)
+            self._schedule_stock_check()
             if self.llm.is_configured:
                 self._schedule_background_translation(week_start=ws)
+        await self.store.async_save_data()
+        self.async_set_updated_data(self.build_status_summary())
+        return self.get_full_ui_state()
+
+    @staticmethod
+    def _build_substitution_value(
+        orig_clean: str,
+        target_clean: str,
+        from_u: str,
+        to_u: str,
+        amt_val: float | None,
+    ) -> str | dict[str, Any]:
+        """Serialize a substitution rule as plain string (name-only) or rich dict."""
+        if not from_u and not to_u and amt_val is None:
+            return target_clean
+        rule: dict[str, Any] = {"target": target_clean or orig_clean}
+        if from_u:
+            rule["from_unit"] = from_u
+        if to_u:
+            rule["unit"] = to_u
+        if amt_val is not None:
+            amt_rounded = round(float(amt_val), 2)
+            rule["amount"] = int(amt_rounded) if float(amt_rounded).is_integer() else amt_rounded
+        return rule
+
+    async def async_save_ingredient_replacement(
+        self,
+        *,
+        original_name: str,
+        target_name: str = "",
+        from_unit: str = "",
+        unit: str = "",
+        amount: float | None = None,
+        delete: bool = False,
+    ) -> dict[str, Any]:
+        """Create, update, or delete a persistent ingredient replacement rule and refresh draft."""
+        orig_clean = str(original_name or "").strip()
+        if not orig_clean:
+            raise ServiceValidationError("Zutat darf nicht leer sein.")
+
+        subs = dict(self.store.taste_profile.get("substitutions") or {})
+        orig_lower = orig_clean.lower()
+        existing_key = next(
+            (k for k in subs if str(k).strip().lower() == orig_lower),
+            None,
+        )
+
+        if delete:
+            if existing_key is not None:
+                subs.pop(existing_key, None)
+            else:
+                subs.pop(orig_clean, None)
+        else:
+            target_clean = str(target_name or "").strip() or orig_clean
+            from_u = _normalize_sub_unit(from_unit)
+            to_u = _normalize_sub_unit(unit)
+            amt_val: float | None = None
+            if amount is not None and str(amount).strip() != "":
+                try:
+                    parsed_amt = float(str(amount).replace(",", "."))
+                except (TypeError, ValueError) as err:
+                    raise ServiceValidationError("Ungültige Ziel-Menge.") from err
+                if parsed_amt <= 0:
+                    raise ServiceValidationError("Ziel-Menge muss größer als 0 sein.")
+                amt_val = round(parsed_amt, 2)
+
+            if target_clean.lower() == orig_lower and not to_u and amt_val is None:
+                raise ServiceValidationError(
+                    "Bitte Ziel-Zutat, Ziel-Einheit oder Ziel-Menge angeben."
+                )
+
+            key_to_use = existing_key if existing_key is not None else orig_clean
+            subs[key_to_use] = self._build_substitution_value(
+                orig_clean, target_clean, from_u, to_u, amt_val
+            )
+
+        self.store.taste_profile["substitutions"] = subs
+        draft = self.store.current_week_draft
+        if draft:
+            self._refresh_draft(draft)
+            self._schedule_stock_check()
         await self.store.async_save_data()
         self.async_set_updated_data(self.build_status_summary())
         return self.get_full_ui_state()
@@ -1662,8 +1760,9 @@ class CookidooMealplannerCoordinator(
         article_id: int | None = None,
         clear_sku: bool = False,
         not_available: bool | None = None,
+        pantry_bucket: str | None = None,
     ) -> dict[str, Any] | None:
-        """Update checkbox, pinned Flaschenpost SKU, availability flag, or mapping for an ingredient item."""
+        """Update checkbox, pantry bucket, pinned Flaschenpost SKU, availability flag, or mapping for an ingredient item."""
         draft = self.store.current_week_draft
         if not draft:
             return None
@@ -1853,7 +1952,48 @@ class CookidooMealplannerCoordinator(
         if cache_dirty:
             await self.store.async_save_ingredient_cache()
 
-        self._update_slot_availability_warnings(draft)
+        bucket_refreshed = False
+        if pantry_bucket is not None:
+            if pantry_bucket not in ("to_buy", "pantry_check", "always_ignore"):
+                raise ServiceValidationError(f"Ungültiger Vorrats-Bereich: {pantry_bucket}")
+            canon = str(target_item.get("canonical_name") or "").strip()
+            if canon:
+                canon_lower = canon.lower()
+                always_ignore = [
+                    str(x).strip()
+                    for x in (self.store.pantry_config.get("always_ignore") or [])
+                    if str(x).strip() and str(x).strip().lower() != canon_lower
+                ]
+                check_at_home = [
+                    str(x).strip()
+                    for x in (self.store.pantry_config.get("check_at_home") or [])
+                    if str(x).strip() and str(x).strip().lower() != canon_lower
+                ]
+                if pantry_bucket == "pantry_check":
+                    check_at_home.append(canon)
+                    if checked is None:
+                        target_item["checked"] = False
+                        target_item["manual_checked"] = False
+                elif pantry_bucket == "always_ignore":
+                    always_ignore.append(canon)
+                    if checked is None:
+                        target_item["checked"] = False
+                        target_item["manual_checked"] = False
+                elif pantry_bucket == "to_buy":
+                    if checked is None:
+                        target_item["checked"] = (
+                            False if target_item.get("stock_status") == "not_found" else True
+                        )
+                        target_item["manual_checked"] = False
+                    if target_item.get("stock_status") == "unchecked":
+                        recheck_needed = True
+                self.store.pantry_config["always_ignore"] = always_ignore
+                self.store.pantry_config["check_at_home"] = check_at_home
+                self._refresh_draft(draft)
+                bucket_refreshed = True
+
+        if not bucket_refreshed:
+            self._update_slot_availability_warnings(draft)
         await self.store.async_save_data()
         if recheck_needed:
             self._schedule_stock_check()

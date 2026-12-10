@@ -1,7 +1,7 @@
 /**
  * Cookidoo Mealplanner - HelloFresh-style Weekly Meal Planner Card
  * Zero-build Vanilla ES Module Web Component for Home Assistant
- * Version: 1.6.0
+ * Version: 1.6.1
  */
 
 import {
@@ -10,10 +10,11 @@ import {
   countCheckedShopping,
   defaultCustomUnitForItem,
   esc,
+  findSubstitutionRule,
   formatPackQty,
   matchCustomUnitEntry,
-} from "./constants.js?v=1.6.0";
-import { CARD_STYLES } from "./styles.js?v=1.6.0";
+} from "./constants.js?v=1.6.1";
+import { CARD_STYLES } from "./styles.js?v=1.6.1";
 import {
   renderTabProfile,
   renderTabShop,
@@ -21,13 +22,13 @@ import {
   renderTabWeek,
   renderTrainerChipsHtml,
   renderTrainerResultsHtml,
-} from "./render-tabs.js?v=1.6.0";
+} from "./render-tabs.js?v=1.6.1";
 import {
   renderModals,
   renderPickerChipsHtml,
   renderPickerResultsHtml,
   renderSkuResultsHtml,
-} from "./render-modals.js?v=1.6.0";
+} from "./render-modals.js?v=1.6.1";
 
 class CookidooMealplannerCard extends HTMLElement {
   constructor() {
@@ -329,6 +330,10 @@ class CookidooMealplannerCard extends HTMLElement {
     const skuSearchEl = root.getElementById("sku-search-input");
     const custAmtEl = root.getElementById("sku-custom-amount");
     const custUnitEl = root.getElementById("sku-custom-unit");
+    const subFromUnitEl = root.getElementById("item-sub-from-unit");
+    const subAmtEl = root.getElementById("item-sub-amount");
+    const subUnitEl = root.getElementById("item-sub-unit");
+    const subTargetEl = root.getElementById("item-sub-target");
     if (amtEl) em.amount = amtEl.value;
     if (unitEl) em.unit = unitEl.value;
     if (catEl) em.category = catEl.value;
@@ -336,6 +341,10 @@ class CookidooMealplannerCard extends HTMLElement {
     if (skuSearchEl) em.skuQuery = skuSearchEl.value;
     if (custAmtEl) em.customAmountInput = custAmtEl.value;
     if (custUnitEl) em.customUnitInput = custUnitEl.value;
+    if (subFromUnitEl) em.subFromUnit = subFromUnitEl.value;
+    if (subAmtEl) em.subAmount = subAmtEl.value;
+    if (subUnitEl) em.subUnit = subUnitEl.value;
+    if (subTargetEl) em.subTarget = subTargetEl.value;
   }
 
   _syncEditItemModalFromState() {
@@ -687,6 +696,8 @@ class CookidooMealplannerCard extends HTMLElement {
         if (target.id === "edit-item-category") { this._editItemModal.category = target.value; return; }
         if (target.id === "edit-item-product") { this._editItemModal.product = target.value; return; }
         if (target.id === "sku-custom-amount") { this._editItemModal.customAmountInput = target.value; return; }
+        if (target.id === "item-sub-amount") { this._editItemModal.subAmount = target.value; return; }
+        if (target.id === "item-sub-target") { this._editItemModal.subTarget = target.value; return; }
       }
 
       if (target.id === "input-ai-hint") {
@@ -717,6 +728,14 @@ class CookidooMealplannerCard extends HTMLElement {
       if (this._editItemModal) {
         if (target.id === "edit-item-unit") {
           this._editItemModal.unit = target.value;
+          return;
+        }
+        if (target.id === "item-sub-from-unit") {
+          this._editItemModal.subFromUnit = target.value;
+          return;
+        }
+        if (target.id === "item-sub-unit") {
+          this._editItemModal.subUnit = target.value;
           return;
         }
         if (target.id === "sku-custom-unit") {
@@ -789,6 +808,7 @@ class CookidooMealplannerCard extends HTMLElement {
     const enterActionMap = {
       "input-liked-tag": "add-liked-tag",
       "input-disliked": "add-disliked",
+      "input-sub-amount": "add-sub",
       "input-sub-rep": "add-sub",
       "input-pantry-ignore": "add-ignore",
       "input-pantry-check": "add-check",
@@ -1137,6 +1157,98 @@ class CookidooMealplannerCard extends HTMLElement {
         }
         break;
       }
+      case "move-item-pantry-check":
+      case "move-item-to-buy": {
+        const key = el.dataset.itemKey;
+        const found = this._findDraftItem(key);
+        if (!key) break;
+        const nextBucket = action === "move-item-pantry-check" ? "pantry_check" : "to_buy";
+        const itemLabel = found?.canonical_name || "Artikel";
+        await this._callWsAction(
+          {
+            type: "cookidoo_mealplanner/update_ingredient_mapping",
+            item_key: key,
+            pantry_bucket: nextBucket,
+          },
+          nextBucket === "pantry_check"
+            ? `„${itemLabel}“ in den Vorrats-Check verschoben 🏠`
+            : `„${itemLabel}“ auf die Einkaufsliste verschoben 🛒`
+        );
+        break;
+      }
+      case "move-modal-pantry-check":
+      case "move-modal-to-buy": {
+        const em = this._editItemModal;
+        if (!em) break;
+        const nextBucket = action === "move-modal-pantry-check" ? "pantry_check" : "to_buy";
+        const itemLabel = em.canonical_name || "Artikel";
+        const key = em.item_key;
+        this._editItemModal = null;
+        await this._callWsAction(
+          {
+            type: "cookidoo_mealplanner/update_ingredient_mapping",
+            item_key: key,
+            pantry_bucket: nextBucket,
+          },
+          nextBucket === "pantry_check"
+            ? `„${itemLabel}“ in den Vorrats-Check verschoben 🏠`
+            : `„${itemLabel}“ auf die Einkaufsliste verschoben 🛒`
+        );
+        break;
+      }
+      case "save-item-replacement": {
+        const root = this.shadowRoot;
+        const em = this._editItemModal;
+        if (!em || !root) break;
+        this._snapshotEditItemForm();
+        const origName = em.subOrigKey || em.canonical_name || "";
+        const fromUnit = root.getElementById("item-sub-from-unit")?.value ?? em.subFromUnit ?? "";
+        const unit = root.getElementById("item-sub-unit")?.value ?? em.subUnit ?? "";
+        const targetRaw = String(root.getElementById("item-sub-target")?.value ?? em.subTarget ?? "").trim();
+        const amtRaw = String(root.getElementById("item-sub-amount")?.value ?? em.subAmount ?? "").replace(",", ".").trim();
+        let amount = null;
+        if (amtRaw !== "") {
+          const parsed = Number(amtRaw);
+          if (!Number.isFinite(parsed) || parsed <= 0) {
+            this._showToast("Bitte eine gültige Ziel-Menge (> 0) eingeben.", true);
+            break;
+          }
+          amount = parsed;
+        }
+        const effTarget = targetRaw || origName;
+        if (effTarget.toLowerCase() === origName.toLowerCase() && !unit && amount === null) {
+          this._showToast("Bitte Ziel-Zutat, Ziel-Einheit oder Ziel-Menge angeben.", true);
+          break;
+        }
+        this._editItemModal = null;
+        await this._callWsAction(
+          {
+            type: "cookidoo_mealplanner/save_ingredient_replacement",
+            original_name: origName,
+            target_name: effTarget,
+            from_unit: fromUnit,
+            unit,
+            amount,
+          },
+          `Ersetzung für „${origName}“ gespeichert 🔁`
+        );
+        break;
+      }
+      case "delete-item-replacement": {
+        const em = this._editItemModal;
+        if (!em) break;
+        const origName = em.subOrigKey || em.canonical_name || "";
+        this._editItemModal = null;
+        await this._callWsAction(
+          {
+            type: "cookidoo_mealplanner/save_ingredient_replacement",
+            original_name: origName,
+            delete: true,
+          },
+          `Ersetzung für „${origName}“ entfernt ✓`
+        );
+        break;
+      }
       case "edit-item": {
         const key = el.dataset.itemKey;
         const found = this._findDraftItem(key);
@@ -1150,6 +1262,13 @@ class CookidooMealplannerCard extends HTMLElement {
               : defUnit === "Stück" && Number(found.stock_piece_count || 1) > 1
               ? String(found.stock_piece_count)
               : "";
+          const existingRule = findSubstitutionRule(
+            this._state?.profile?.substitutions,
+            found.canonical_name,
+            found.substitution || ""
+          );
+          const defaultFromUnit =
+            found.unit === "g" || found.unit === "ml" || found.unit === "stk" ? found.unit : "";
           this._editItemModal = {
             ...cloneObj(found),
             skuQuery: found.stock_product_name || found.product || found.canonical_name || "",
@@ -1157,6 +1276,12 @@ class CookidooMealplannerCard extends HTMLElement {
             skuLoading: true,
             customUnitInput: defUnit,
             customAmountInput: initialCustomAmt,
+            subOrigKey: existingRule ? existingRule.orig : found.canonical_name || "",
+            subFromUnit: existingRule ? existingRule.fromUnit : defaultFromUnit,
+            subTarget: existingRule ? existingRule.target : found.canonical_name || "",
+            subAmount: existingRule && existingRule.amount !== null ? String(existingRule.amount) : "",
+            subUnit: existingRule ? existingRule.unit : "",
+            hasExistingSub: Boolean(existingRule),
           };
           this._render();
           await this._runSkuSearch();
@@ -1441,16 +1566,48 @@ class CookidooMealplannerCard extends HTMLElement {
         }
         break;
       case "add-sub": {
-        const orig = this.shadowRoot?.getElementById("input-sub-orig")?.value?.trim();
-        const rep = this.shadowRoot?.getElementById("input-sub-rep")?.value?.trim();
-        if (orig && rep && this._profileDraft) {
-          this._profileDraft.substitutions = {
-            ...(this._profileDraft.substitutions || {}),
-            [orig]: rep,
-          };
-          this._profileDirty = true;
-          this._render();
+        const root = this.shadowRoot;
+        const orig = root?.getElementById("input-sub-orig")?.value?.trim();
+        const fromUnit = root?.getElementById("input-sub-from-unit")?.value || "";
+        const amtRaw = String(root?.getElementById("input-sub-amount")?.value || "").replace(",", ".").trim();
+        const toUnit = root?.getElementById("input-sub-unit")?.value || "";
+        const repRaw = root?.getElementById("input-sub-rep")?.value?.trim();
+        if (!this._profileDraft) break;
+        if (!orig) {
+          this._showToast("Bitte Original-Zutat angeben.", true);
+          break;
         }
+        let amt = null;
+        if (amtRaw !== "") {
+          const parsedAmt = Number(amtRaw);
+          if (!Number.isFinite(parsedAmt) || parsedAmt <= 0) {
+            this._showToast("Bitte eine gültige Ziel-Menge (> 0) eingeben.", true);
+            break;
+          }
+          amt = parsedAmt;
+        }
+        const effTarget = repRaw || orig;
+        if (effTarget.toLowerCase() === orig.toLowerCase() && !toUnit && amt === null) {
+          this._showToast("Bitte Ziel-Zutat, Ziel-Einheit oder Ziel-Menge angeben.", true);
+          break;
+        }
+        const subsMap = { ...(this._profileDraft.substitutions || {}) };
+        const existingKey = Object.keys(subsMap).find(
+          (k) => String(k).trim().toLowerCase() === orig.toLowerCase()
+        );
+        const targetKey = existingKey || orig;
+        if (!fromUnit && !toUnit && amt === null) {
+          subsMap[targetKey] = effTarget;
+        } else {
+          const rule = { target: effTarget };
+          if (fromUnit) rule.from_unit = fromUnit;
+          if (toUnit) rule.unit = toUnit;
+          if (amt !== null) rule.amount = amt;
+          subsMap[targetKey] = rule;
+        }
+        this._profileDraft.substitutions = subsMap;
+        this._profileDirty = true;
+        this._render();
         break;
       }
       case "remove-sub":

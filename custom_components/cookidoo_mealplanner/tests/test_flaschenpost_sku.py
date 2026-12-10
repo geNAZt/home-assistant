@@ -1509,5 +1509,256 @@ class TestFlaschenpostSku(unittest.TestCase):
         asyncio.run(_run())
 
 
+    def test_coordinator_pantry_bucket_quick_toggle_preserves_sku_and_recalculates(self) -> None:
+        """One-click move between Einkauf (to_buy) and Vorrats-Check preserves SKU pins & persists."""
+
+        async def _run() -> None:
+            parmesan = {
+                "article_id": 3001,
+                "name": "Parmigiano Reggiano",
+                "description": "150 g",
+                "categories": ["Käse"],
+                "is_available": True,
+                "price_eur": 3.99,
+                "package_weight_g": 150.0,
+            }
+            hass = _FakeFpHass(live_search_results=[parmesan], catalog_products=[parmesan])
+            entry = types.SimpleNamespace(
+                entry_id="entry_bucket_toggle",
+                data={const.CONF_VERIFY_WAREHOUSE_STOCK: False},
+                options={},
+            )
+            st = store_mod.CookidooMealplannerStore(hass, "entry_bucket_toggle")
+            await st.async_load()
+
+            recipe = {
+                "recipe_id": "r_parm",
+                "title": "Pasta Parmesan",
+                "portions": 2,
+                "rating": 4.8,
+                "active_time_min": 20,
+                "categories": ["Pasta"],
+                "ingredients": [{"name": "Parmesan", "description": "100 g"}],
+            }
+            st.put_cached_detail(recipe)
+            st.ingredient_cache["parmesan"] = {
+                "category": "Käse",
+                "product": "Parmigiano Reggiano",
+                "article_id": 3001,
+                "stock_product_name": "Parmigiano Reggiano",
+                "not_available": False,
+            }
+            draft = {
+                "week_start": "2026-12-14",
+                "week_label": "KW 51 (14.12.–20.12.)",
+                "status": "draft",
+                "slots": [
+                    {
+                        "day_key": "mon",
+                        "day_label": "Montag",
+                        "day_short": "Mo",
+                        "date": "2026-12-14",
+                        "recipe": planner._slot_recipe_summary(recipe),
+                        "locked": False,
+                        "portions_override": 2,
+                        "suggestions": [],
+                        "alternatives_queue": [],
+                    }
+                ],
+            }
+            planner.refresh_draft_metadata(
+                draft,
+                st.recipe_pool,
+                st.taste_profile,
+                st.pantry_config,
+                [],
+                ingredient_cache=st.ingredient_cache,
+            )
+            st.set_week_draft(draft, select=True)
+
+            fake_client = types.SimpleNamespace(
+                cookidoo=object(),
+                session=object(),
+                async_ensure_logged_in=lambda: asyncio.sleep(0),
+            )
+            llm = llm_helper.LocalLlmHelper(hass, base_url="", api_key="", model="")
+            coord = coordinator_mod.CookidooMealplannerCoordinator(
+                hass, entry, st, fake_client, llm
+            )
+
+            # 1. Move to pantry_check -> unchecked by default, persisted to check_at_home, SKU kept
+            await coord.async_update_ingredient_mapping(
+                item_key="parmesan::g", pantry_bucket="pantry_check"
+            )
+            self.assertFalse(
+                any(it["item_key"] == "parmesan::g" for it in st.current_week_draft["to_buy"])
+            )
+            pc_item = next(
+                it for it in st.current_week_draft["pantry_check"] if it["item_key"] == "parmesan::g"
+            )
+            self.assertFalse(pc_item["checked"])
+            self.assertEqual(pc_item["pantry_bucket"], "pantry_check")
+            self.assertEqual(pc_item["stock_article_id"], 3001)
+            self.assertIn("Parmesan", st.pantry_config["check_at_home"])
+
+            # 2. Move back to to_buy -> checked by default, removed from check_at_home, SKU kept
+            await coord.async_update_ingredient_mapping(
+                item_key="parmesan::g", pantry_bucket="to_buy"
+            )
+            self.assertFalse(
+                any(it["item_key"] == "parmesan::g" for it in st.current_week_draft["pantry_check"])
+            )
+            tb_item = next(
+                it for it in st.current_week_draft["to_buy"] if it["item_key"] == "parmesan::g"
+            )
+            self.assertTrue(tb_item["checked"])
+            self.assertEqual(tb_item["pantry_bucket"], "to_buy")
+            self.assertEqual(tb_item["stock_article_id"], 3001)
+            self.assertNotIn("parmesan", [x.lower() for x in st.pantry_config["check_at_home"]])
+
+            await coord.async_shutdown()
+
+        asyncio.run(_run())
+
+    def test_coordinator_save_ingredient_replacement_applies_to_draft_and_future_plans(self) -> None:
+        """Saving an ingredient replacement updates active draft, future week plans, LLM flattening, and deletes cleanly."""
+
+        async def _run() -> None:
+            hass = _FakeFpHass(live_search_results=[], catalog_products=[])
+            entry = types.SimpleNamespace(
+                entry_id="entry_replacement_test",
+                data={const.CONF_VERIFY_WAREHOUSE_STOCK: False},
+                options={},
+            )
+            st = store_mod.CookidooMealplannerStore(hass, "entry_replacement_test")
+            await st.async_load()
+
+            recipe = {
+                "recipe_id": "r_ginger_curry",
+                "title": "Ingwer Curry",
+                "portions": 2,
+                "rating": 4.9,
+                "active_time_min": 25,
+                "categories": ["Gemüse"],
+                "ingredients": [
+                    {"name": "Ingwer", "description": "1 Stück"},
+                    {"name": "Kokosmilch", "description": "400 ml"},
+                ],
+            }
+            st.put_cached_detail(recipe)
+            draft = {
+                "week_start": "2026-12-14",
+                "week_label": "KW 51 (14.12.–20.12.)",
+                "status": "draft",
+                "slots": [
+                    {
+                        "day_key": "mon",
+                        "day_label": "Montag",
+                        "day_short": "Mo",
+                        "date": "2026-12-14",
+                        "recipe": planner._slot_recipe_summary(recipe),
+                        "locked": False,
+                        "portions_override": 2,
+                        "suggestions": [],
+                        "alternatives_queue": [],
+                    }
+                ],
+            }
+            planner.refresh_draft_metadata(
+                draft,
+                st.recipe_pool,
+                st.taste_profile,
+                st.pantry_config,
+                [],
+                ingredient_cache=st.ingredient_cache,
+            )
+            st.set_week_draft(draft, select=True)
+            self.assertTrue(
+                any(it["item_key"] == "ingwer::stk" for it in st.current_week_draft["to_buy"])
+            )
+
+            fake_client = types.SimpleNamespace(
+                cookidoo=object(),
+                session=object(),
+                async_ensure_logged_in=lambda: asyncio.sleep(0),
+            )
+            llm = llm_helper.LocalLlmHelper(
+                hass, base_url="http://localhost:11434/v1", api_key="test", model="qwen3"
+            )
+            captured_payloads: list[dict] = []
+
+            async def _fake_chat_json(sys_prompt, payload, timeout_seconds=25.0):
+                captured_payloads.append(payload)
+                return {"mappings": {"ingwer": {"category": "Obst & Gemüse", "product": "Ingwer"}}}
+
+            llm._chat_json = _fake_chat_json  # type: ignore[method-assign]
+            coord = coordinator_mod.CookidooMealplannerCoordinator(
+                hass, entry, st, fake_client, llm
+            )
+
+            # 1. Save rich replacement: 1 Stück Ingwer -> 5 g Ingwer
+            await coord.async_save_ingredient_replacement(
+                original_name="Ingwer",
+                target_name="Ingwer",
+                from_unit="stk",
+                unit="g",
+                amount=5,
+            )
+            if coord._stock_task:
+                await coord._stock_task
+
+            self.assertEqual(
+                st.taste_profile["substitutions"]["Ingwer"],
+                {"target": "Ingwer", "from_unit": "stk", "unit": "g", "amount": 5.0},
+            )
+            self.assertFalse(
+                any(it["item_key"] == "ingwer::stk" for it in st.current_week_draft["to_buy"])
+            )
+            ing_item = next(
+                it for it in st.current_week_draft["to_buy"] if it["item_key"] == "ingwer::g"
+            )
+            self.assertEqual(ing_item["amount"], 5.0)
+            self.assertEqual(ing_item["unit"], "g")
+            self.assertEqual(ing_item["substitution"], "Ingwer (stk) → 5g Ingwer")
+
+            # 2. Verify future week plan generation uses saved rule automatically
+            future_draft = planner.generate_week_plan(
+                recipe_pool=st.recipe_pool,
+                taste_profile=st.taste_profile,
+                pantry_config=st.pantry_config,
+                cooking_history=[],
+                target_week_start=date(2026, 12, 21),
+                ingredient_cache=st.ingredient_cache,
+            )
+            active_slots = sum(1 for s in future_draft["slots"] if s.get("recipe"))
+            self.assertGreaterEqual(active_slots, 1)
+            future_ing = next(
+                it for it in future_draft["to_buy"] if it["item_key"] == "ingwer::g"
+            )
+            self.assertEqual(future_ing["amount"], 5.0 * active_slots)
+            self.assertEqual(future_ing["unit"], "g")
+
+            # 3. Verify llm_helper flattens dict substitution entries safely
+            await llm.async_normalize_ingredients(
+                ["Ingwer"], ["Obst & Gemüse"], st.taste_profile["substitutions"]
+            )
+            self.assertEqual(captured_payloads[0]["substitutions"]["Ingwer"], "Ingwer")
+
+            # 4. Delete replacement rule -> active draft reverts to ingwer::stk
+            await coord.async_save_ingredient_replacement(
+                original_name="Ingwer",
+                delete=True,
+            )
+            if coord._stock_task:
+                await coord._stock_task
+            self.assertNotIn("Ingwer", st.taste_profile["substitutions"])
+            self.assertTrue(
+                any(it["item_key"] == "ingwer::stk" for it in st.current_week_draft["to_buy"])
+            )
+
+            await coord.async_shutdown()
+
+        asyncio.run(_run())
+
 if __name__ == "__main__":
     unittest.main()

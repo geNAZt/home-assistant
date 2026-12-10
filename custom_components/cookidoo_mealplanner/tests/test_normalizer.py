@@ -248,7 +248,6 @@ class TestNormalizer(unittest.TestCase):
             "1,2kg Obst & Gemüse::Kartoffeln",
         )
 
-
     def test_pantry_compounds_and_naturally_gf_flours(self) -> None:
         kokos = normalizer.parse_ingredient_entry(
             {"name": "Kokosmilch", "description": "400 ml"},
@@ -283,6 +282,125 @@ class TestNormalizer(unittest.TestCase):
         assert dinkelmehl is not None
         self.assertEqual(dinkelmehl.canonical_name, "Glutenfreies Mehl")
         self.assertIsNotNone(dinkelmehl.substitution)
+
+    def test_rich_ingredient_replacements(self) -> None:
+        rich_subs = {
+            **self.profile["substitutions"],
+            "Ingwer": {"target": "Ingwer", "from_unit": "stk", "unit": "g", "amount": 5},
+            "Kokosjoghurt": {"target": "Kokosjoghurt", "from_unit": "g", "unit": "ml"},
+            "Knoblauch": {"target": "Knoblauch", "from_unit": "stk", "unit": "g", "amount": 5},
+        }
+
+        # 1. Piece -> 5g rule (with portion scaling) while keeping explicit grams untouched
+        ingwer_piece = normalizer.parse_ingredient_entry(
+            {"name": "frischer Ingwer", "description": "1 Stück"},
+            substitutions=rich_subs,
+            pantry_config=self.pantry,
+        )
+        assert ingwer_piece is not None
+        self.assertEqual(ingwer_piece.canonical_name, "Ingwer")
+        self.assertEqual(ingwer_piece.amount, 5.0)
+        self.assertEqual(ingwer_piece.unit, "g")
+        self.assertEqual(ingwer_piece.substitution, ("Ingwer (stk)", "5g Ingwer"))
+
+        ingwer_scaled = normalizer.parse_ingredient_entry(
+            {"name": "Ingwer", "description": "1 Stück"},
+            scale_factor=2.0,
+            substitutions=rich_subs,
+            pantry_config=self.pantry,
+        )
+        assert ingwer_scaled is not None
+        self.assertEqual(ingwer_scaled.amount, 10.0)
+        self.assertEqual(ingwer_scaled.unit, "g")
+
+        ingwer_grams = normalizer.parse_ingredient_entry(
+            {"name": "Ingwer", "description": "20 g"},
+            substitutions=rich_subs,
+            pantry_config=self.pantry,
+        )
+        assert ingwer_grams is not None
+        self.assertEqual(ingwer_grams.amount, 20.0)
+        self.assertEqual(ingwer_grams.unit, "g")
+        self.assertIsNone(ingwer_grams.substitution)
+
+        # 2. Liquid g -> ml rule + new oil/passata liquid defaults
+        kokos_g = normalizer.parse_ingredient_entry(
+            {"name": "Kokosjoghurt", "description": "200 g"},
+            substitutions=rich_subs,
+            pantry_config=self.pantry,
+        )
+        assert kokos_g is not None
+        self.assertEqual(kokos_g.amount, 200.0)
+        self.assertEqual(kokos_g.unit, "ml")
+        self.assertEqual(kokos_g.substitution, ("Kokosjoghurt (g)", "(ml) Kokosjoghurt"))
+
+        olivenoel = normalizer.parse_ingredient_entry(
+            {"name": "Olivenöl", "description": "100 g"},
+            substitutions=rich_subs,
+            pantry_config=self.pantry,
+        )
+        assert olivenoel is not None
+        self.assertEqual(olivenoel.amount, 100.0)
+        self.assertEqual(olivenoel.unit, "ml")
+
+        passata = normalizer.parse_ingredient_entry(
+            {"name": "Passierte Tomaten", "description": "250 g"},
+            substitutions=rich_subs,
+            pantry_config=self.pantry,
+        )
+        assert passata is not None
+        self.assertEqual(passata.amount, 250.0)
+        self.assertEqual(passata.unit, "ml")
+
+        # 3. Canonical key matching ("2 Zehen Knoblauch" -> canonical "Knoblauch", source_unit "stk")
+        knobi = normalizer.parse_ingredient_entry(
+            {"name": "Knoblauchzehen", "description": "2 Zehen"},
+            substitutions=rich_subs,
+            pantry_config=self.pantry,
+        )
+        assert knobi is not None
+        self.assertEqual(knobi.canonical_name, "Knoblauch")
+        self.assertEqual(knobi.amount, 10.0)
+        self.assertEqual(knobi.unit, "g")
+
+        # 4. Trace units must NOT be overridden to 5g
+        ingwer_tl = normalizer.parse_ingredient_entry(
+            {"name": "Ingwer", "description": "1 TL"},
+            substitutions=rich_subs,
+            pantry_config=self.pantry,
+        )
+        assert ingwer_tl is not None
+        self.assertTrue(ingwer_tl.is_trace)
+        self.assertEqual(ingwer_tl.unit, "trace")
+        self.assertIsNone(ingwer_tl.substitution)
+
+        # 5. Aggregation merges 1 Stück Ingwer (5g) + 20g Ingwer -> 25g Ingwer and keeps GF swaps intact
+        agg = normalizer.aggregate_week_ingredients(
+            [
+                {
+                    "day_key": "mon",
+                    "day_short": "Mo",
+                    "portions_override": 2,
+                    "recipe": {
+                        "recipe_id": "r_rich",
+                        "portions": 2,
+                        "ingredients": [
+                            {"name": "Ingwer", "description": "1 Stück"},
+                            {"name": "Ingwer", "description": "20 g"},
+                            {"name": "Weizenmehl", "description": "100 g"},
+                        ],
+                    },
+                }
+            ],
+            taste_profile={**self.profile, "substitutions": rich_subs},
+            pantry_config=self.pantry,
+        )
+        to_buy = {it["canonical_name"]: it for it in agg["to_buy"]}
+        self.assertEqual(to_buy["Ingwer"]["amount"], 25.0)
+        self.assertEqual(to_buy["Ingwer"]["unit"], "g")
+        self.assertIn("Glutenfreies Mehl", to_buy)
+        self.assertIn("Ingwer (stk) → 5g Ingwer", agg["slot_substitutions"]["mon"])
+        self.assertIn("Weizenmehl → Glutenfreies Mehl", agg["slot_substitutions"]["mon"])
 
 
 if __name__ == "__main__":

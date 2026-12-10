@@ -642,12 +642,21 @@ class LocalLlmHelper:
         self,
         ingredient_names: list[str],
         available_categories: list[str],
-        substitutions: dict[str, str],
+        substitutions: dict[str, Any],
     ) -> dict[str, dict[str, str]]:
         """Map raw German ingredient names to Flaschenpost `Category` and `Product`."""
         if not self.is_configured or not ingredient_names:
             return {}
 
+        clean_subs = {
+            str(k): (
+                str(v.get("target") or v.get("replacement") or k).strip()
+                if isinstance(v, dict)
+                else str(v)
+            )
+            for k, v in (substitutions or {}).items()
+            if str(k).strip()
+        }
         system_prompt = (
             "Du normalisierst deutsche Kochzutaten für die Flaschenpost-Einkaufsliste. "
             "Wähle für jede Zutat die passendste Kategorie aus `available_categories` und einen "
@@ -659,7 +668,7 @@ class LocalLlmHelper:
         payload = {
             "ingredients": ingredient_names[:40],
             "available_categories": available_categories,
-            "substitutions": substitutions,
+            "substitutions": clean_subs,
         }
 
         res = await self._chat_json(system_prompt, payload, timeout_seconds=25.0)
@@ -753,4 +762,3 @@ class LocalLlmHelper:
         if aid_int not in valid_ids:
             return None
         return {"article_id": aid_int, "reason": reason}
-
