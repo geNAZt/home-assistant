@@ -10,7 +10,7 @@ import {
   formatPackQty,
   formatRating,
   matchCustomUnitEntry,
-} from "./constants.js?v=1.6.3";
+} from "./constants.js?v=1.6.4";
 
 export function renderPickerChipsHtml(card) {
   const pm = card._pickerModal;

@@ -1,7 +1,7 @@
 /**
  * Cookidoo Mealplanner - HelloFresh-style Weekly Meal Planner Card
  * Zero-build Vanilla ES Module Web Component for Home Assistant
- * Version: 1.6.3
+ * Version: 1.6.4
  */
 
 import {
@@ -13,8 +13,8 @@ import {
   findSubstitutionRule,
   formatPackQty,
   matchCustomUnitEntry,
-} from "./constants.js?v=1.6.3";
-import { CARD_STYLES } from "./styles.js?v=1.6.3";
+} from "./constants.js?v=1.6.4";
+import { CARD_STYLES } from "./styles.js?v=1.6.4";
 import {
   renderTabProfile,
   renderTabShop,
@@ -22,13 +22,15 @@ import {
   renderTabWeek,
   renderTrainerChipsHtml,
   renderTrainerResultsHtml,
-} from "./render-tabs.js?v=1.6.3";
+} from "./render-tabs.js?v=1.6.4";
 import {
   renderModals,
   renderPickerChipsHtml,
   renderPickerResultsHtml,
   renderSkuResultsHtml,
-} from "./render-modals.js?v=1.6.3";
+} from "./render-modals.js?v=1.6.4";
+
+const VP_VISIBLE_STORAGE_KEY = "cookidoo_mealplanner.vp_visible";
 
 class CookidooMealplannerCard extends HTMLElement {
   constructor() {
@@ -47,6 +49,7 @@ class CookidooMealplannerCard extends HTMLElement {
     this._toastTimer = null;
     this._ignoredExpanded = false;
     this._vpCoveredExpanded = false;
+    this._vpVisible = CookidooMealplannerCard._loadVpVisible();
     this._vpForm = { name: "", amount: "", unit: "g", deductReserve: true, availableNextWeek: false, sourceItemKey: null };
     this._addToCartChecked = false;
     this._commitProgress = null;
@@ -308,6 +311,24 @@ class CookidooMealplannerCard extends HTMLElement {
         this._pickerModal.loading = false;
         this._renderPickerFragments();
       }
+    }
+  }
+
+
+  static _loadVpVisible() {
+    try {
+      return window.localStorage?.getItem(VP_VISIBLE_STORAGE_KEY) !== "0";
+    } catch (_err) {
+      return true;
+    }
+  }
+
+  _setVpVisible(visible) {
+    this._vpVisible = Boolean(visible);
+    try {
+      window.localStorage?.setItem(VP_VISIBLE_STORAGE_KEY, this._vpVisible ? "1" : "0");
+    } catch (_err) {
+      // localStorage nicht verfügbar (z. B. Privatmodus) – Zustand gilt nur für diese Sitzung
     }
   }
 
@@ -1343,6 +1364,8 @@ class CookidooMealplannerCard extends HTMLElement {
             sourceItemKey: null,
           };
         }
+        // Formular muss sichtbar sein, damit die Menge direkt angepasst werden kann
+        if (!this._vpVisible) this._setVpVisible(true);
         this._render();
         this._showToast(`„${this._vpForm.name}“ ins Vorrats-Formular übernommen 🧊`);
         requestAnimationFrame(() => {
@@ -1357,6 +1380,10 @@ class CookidooMealplannerCard extends HTMLElement {
       }
       case "toggle-vp-covered":
         this._vpCoveredExpanded = !this._vpCoveredExpanded;
+        this._render();
+        break;
+      case "toggle-vp-visible":
+        this._setVpVisible(!this._vpVisible);
         this._render();
         break;
       case "modal-save-vp": {

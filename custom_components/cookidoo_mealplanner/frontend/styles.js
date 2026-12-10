@@ -543,6 +543,25 @@ export const CARD_STYLES = `
         gap: 10px;
       }
 
+      .vp-card-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        flex-wrap: wrap;
+      }
+
+      .vp-card-title {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        min-width: 0;
+      }
+
+      .vp-card-collapsed {
+        padding: 8px 14px;
+      }
+
       .vp-form-row {
         display: flex;
         flex-wrap: wrap;

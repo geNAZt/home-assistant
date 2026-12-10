@@ -14,7 +14,7 @@ import {
   formatRating,
   formatSubstitutionRuleSummary,
   parseSubstitutionRule,
-} from "./constants.js?v=1.6.3";
+} from "./constants.js?v=1.6.4";
 
 export function renderWeekNavBar(card) {
   const state = card._state;
@@ -413,6 +413,7 @@ export function renderTabShop(card) {
   const vpUsageById = buildVpUsageById(draft.virtual_pantry_usage || []);
   const reservePct = Number(card._state?.profile?.virtual_pantry_reserve_pct ?? 20);
   const vpForm = card._vpForm || { name: "", amount: "", unit: "g", deductReserve: true, availableNextWeek: false, sourceItemKey: null };
+  const vpVisible = card._vpVisible !== false;
 
   const checkedTotalEur = [...toBuy, ...pantryCheck, ...ignored].reduce((sum, it) => {
     if (!it.checked) return sum;
@@ -466,11 +467,24 @@ export function renderTabShop(card) {
         </div>
       </div>
 
-      <div class="vp-card">
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-          <strong>🧊 Virtuelle Pantry (Resteverwertung · ${virtualPantry.length})</strong>
-          <span class="pool-meta">Restmengen werden automatisch vom Einkauf abgezogen & bei Rezeptvorschlägen bevorzugt</span>
+      <div class="vp-card ${vpVisible ? "" : "vp-card-collapsed"}">
+        <div class="vp-card-header">
+          <div class="vp-card-title">
+            <strong>🧊 Virtuelle Pantry (Resteverwertung · ${virtualPantry.length})</strong>
+            ${
+              vpVisible
+                ? `<span class="pool-meta">Restmengen werden automatisch vom Einkauf abgezogen & bei Rezeptvorschlägen bevorzugt</span>`
+                : `<span class="pool-meta">Ausgeblendet – Reste werden weiterhin vom Einkauf abgezogen</span>`
+            }
+          </div>
+          <button class="btn btn-sm" data-action="toggle-vp-visible" aria-expanded="${vpVisible ? "true" : "false"}"
+                  title="${vpVisible ? "Virtuelle Pantry ausblenden" : "Virtuelle Pantry einblenden"}">
+            ${vpVisible ? "▲ Ausblenden" : "▼ Einblenden"}
+          </button>
         </div>
+        ${
+          vpVisible
+            ? `
         <div class="vp-form-row">
           <input type="text" id="vp-add-name" style="flex:1;min-width:155px;"
                  value="${esc(vpForm.name || "")}"
@@ -533,6 +547,9 @@ export function renderTabShop(card) {
           </div>
         `
             : `<div class="pool-meta">Noch keine Reste gespeichert. Über „🧊“ an einer Zutat oder das Formular oben kannst du Reste für die nächsten Wochen vormerken.</div>`
+        }
+        `
+            : ""
         }
       </div>
 
