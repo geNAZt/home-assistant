@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
+from functools import lru_cache
 import math
 import re
 from typing import Any
@@ -488,10 +489,11 @@ _UNIT_MAP: dict[str, str] = {
     "x": "stk",
 }
 
-_TRACE_UNITS = {"tl", "el", "prise", "msp", "spritzer", "schuss", "tropfen"}
-_CONTAINER_UNITS = {"dose", "packung", "becher", "glas", "flasche", "tüte"}
+_UNIT_VALUES_SET: frozenset[str] = frozenset(_UNIT_MAP.values())
+_TRACE_UNITS = frozenset({"tl", "el", "prise", "msp", "spritzer", "schuss", "tropfen"})
+_CONTAINER_UNITS = frozenset({"dose", "packung", "becher", "glas", "flasche", "tüte"})
 
-_NOISE_ADJECTIVES = {
+_NOISE_ADJECTIVES = frozenset({
     "frisch",
     "frische",
     "frischer",
@@ -539,7 +541,7 @@ _NOISE_ADJECTIVES = {
     "ca",
     "etwa",
     "bio",
-}
+})
 
 _PAREN_WEIGHT_RE = re.compile(
     r"\((?:[^()]*?\b)?(?:ca\.?\s*)?(?:je\s*)?"
@@ -553,6 +555,16 @@ _DESC_QTY_UNIT_RE = re.compile(
 _LEADING_QTY_RE = re.compile(
     r"^\s*(?:ca\.?\s*)?(?P<qty>(?:\d+(?:[.,]\d+)?(?:\s*[-–]\s*\d+(?:[.,]\d+)?)?"
     r"(?:\s+\d+/\d+)?|\d+/\d+|[½¼¾⅓⅔⅛⅜⅝⅞]))\s*(?P<unit>[a-zA-ZäöüÄÖÜß.]+)?\s+(?P<name>.+)$"
+)
+_PAREN_STRIP_RE = re.compile(r"\([^)]*\)")
+_MULTI_SPACE_RE = re.compile(r"\s{2,}")
+_ODER_STRIP_RE = re.compile(r"\s+oder\s+.*$", re.IGNORECASE)
+_RANGE_NUM_RE = re.compile(r"^(\d+(?:\.\d+)?)\s*[-–]\s*(\d+(?:\.\d+)?)$")
+_MIXED_NUM_RE = re.compile(r"^(\d+)\s+(\d+)/(\d+)$")
+_FRAC_NUM_RE = re.compile(r"^(\d+)/(\d+)$")
+_UNICODE_FRAC_PATTERNS: tuple[tuple[str, float, re.Pattern[str]], ...] = tuple(
+    (char, val, re.compile(rf"(\d+)\s*{re.escape(char)}"))
+    for char, val in _UNICODE_FRACTIONS.items()
 )
 
 
@@ -576,37 +588,36 @@ class NormalizedIngredient:
 
 def _replace_unicode_fractions(text: str) -> str:
     """Replace unicode fraction chars in text with decimal representations."""
+    if text.isascii():
+        return text
     out = text
-    for char, val in _UNICODE_FRACTIONS.items():
-        # Handle "1 ½" -> "1.5"
-        out = re.sub(
-            rf"(\d+)\s*{re.escape(char)}",
-            lambda m, v=val: str(float(m.group(1)) + v),
-            out,
-        )
-        out = out.replace(char, str(val))
+    for char, val, pat in _UNICODE_FRAC_PATTERNS:
+        if char in out:
+            out = pat.sub(lambda m, v=val: str(float(m.group(1)) + v), out)
+            out = out.replace(char, str(val))
     return out
 
 
+@lru_cache(maxsize=4096)
 def _parse_number(raw: str | None) -> float | None:
     """Parse number, fraction, range, or German decimal into float."""
     if not raw:
         return None
     cleaned = _replace_unicode_fractions(raw.strip()).replace(",", ".")
     # Range e.g. "1 - 2" or "150-200"
-    range_match = re.match(r"^(\d+(?:\.\d+)?)\s*[-–]\s*(\d+(?:\.\d+)?)$", cleaned)
+    range_match = _RANGE_NUM_RE.match(cleaned)
     if range_match:
         low = float(range_match.group(1))
         high = float(range_match.group(2))
         return round((low + high) / 2.0, 2)
     # Mixed fraction e.g. "1 1/2"
-    mixed_match = re.match(r"^(\d+)\s+(\d+)/(\d+)$", cleaned)
+    mixed_match = _MIXED_NUM_RE.match(cleaned)
     if mixed_match:
         denom = float(mixed_match.group(3))
         if denom > 0:
             return float(mixed_match.group(1)) + float(mixed_match.group(2)) / denom
     # Simple fraction "1/2"
-    frac_match = re.match(r"^(\d+)/(\d+)$", cleaned)
+    frac_match = _FRAC_NUM_RE.match(cleaned)
     if frac_match:
         denom = float(frac_match.group(2))
         if denom > 0:
@@ -617,6 +628,7 @@ def _parse_number(raw: str | None) -> float | None:
         return None
 
 
+@lru_cache(maxsize=1024)
 def _normalize_unit(raw_unit: str | None) -> str:
     """Normalize German culinary unit tokens."""
     if not raw_unit:
@@ -625,6 +637,7 @@ def _normalize_unit(raw_unit: str | None) -> str:
     return _UNIT_MAP.get(u, u)
 
 
+@lru_cache(maxsize=8192)
 def clean_ingredient_name(name: str) -> str:
     """Strip preparation notes, parenthetical hints, and noise adjectives."""
     text = (name or "").strip()
@@ -636,11 +649,15 @@ def clean_ingredient_name(name: str) -> str:
         text = text.split(",", 1)[0].strip()
 
     # Remove parenthetical info (e.g. "(Dose)", "(ca. 400 g)", "(in Stücken)")
-    text = re.sub(r"\([^)]*\)", " ", text)
-    text = re.sub(r"\s{2,}", " ", text).strip()
+    if "(" in text:
+        text = _PAREN_STRIP_RE.sub(" ", text)
+    if "  " in text:
+        text = _MULTI_SPACE_RE.sub(" ", text)
+    text = text.strip()
 
     # Strip trailing qualifiers after " - " or " oder "
-    text = re.sub(r"\s+oder\s+.*$", "", text, flags=re.IGNORECASE).strip()
+    if "oder" in text.lower():
+        text = _ODER_STRIP_RE.sub("", text).strip()
 
     # Strip leading noise adjectives word by word
     words = text.split()
@@ -653,6 +670,7 @@ def clean_ingredient_name(name: str) -> str:
     return cleaned
 
 
+@lru_cache(maxsize=8192)
 def canonicalize_ingredient_name(cleaned_name: str) -> str:
     """Map cleaned German ingredient string to canonical aggregation form."""
     if not cleaned_name:
@@ -694,6 +712,24 @@ _SAFE_PANTRY_COMPOUNDS: dict[str, set[str]] = {
 }
 
 
+@lru_cache(maxsize=256)
+def _compile_substitution_rules(
+    sub_items: tuple[tuple[str, str], ...],
+) -> tuple[tuple[str, str, str, str, tuple[str, ...], re.Pattern[str]], ...]:
+    rules = []
+    for key, replacement in sorted(sub_items, key=lambda kv: len(kv[0]), reverse=True):
+        key_clean = key.strip()
+        rep_clean = replacement.strip()
+        if not key_clean or not rep_clean:
+            continue
+        key_lower = key_clean.lower()
+        rep_lower = rep_clean.lower()
+        excls = _NATURALLY_GF_EXCLUSIONS.get(key_lower, ())
+        pat = re.compile(rf"(?<![a-zäöüß]){re.escape(key_lower)}(?![a-zäöüß])")
+        rules.append((key_clean, rep_clean, key_lower, rep_lower, excls, pat))
+    return tuple(rules)
+
+
 def apply_substitutions(
     name: str,
     substitutions: dict[str, str] | None,
@@ -706,51 +742,89 @@ def apply_substitutions(
         return name, None
 
     lower_name = name.lower()
-    # Sort longer keys first so "Weizenmehl" matches before "Mehl"
-    for key, replacement in sorted(
-        substitutions.items(), key=lambda kv: len(kv[0]), reverse=True
-    ):
-        key_clean = key.strip()
-        rep_clean = replacement.strip()
-        if not key_clean or not rep_clean:
-            continue
-        if rep_clean.lower() in lower_name:
+    rules = _compile_substitution_rules(tuple(substitutions.items()))
+    for key_clean, rep_clean, key_lower, rep_lower, excls, pat in rules:
+        if rep_lower in lower_name:
             return name, None
-        key_lower = key_clean.lower()
-        if any(excl in lower_name for excl in _NATURALLY_GF_EXCLUSIONS.get(key_lower, ())):
+        if excls and any(excl in lower_name for excl in excls):
             continue
-        # Exact, word-level, or compound match (e.g. "Dinkelmehl" for "Mehl")
-        if lower_name == key_lower or re.search(
-            rf"(?<![a-zäöüß]){re.escape(key_lower)}(?![a-zäöüß])", lower_name
-        ) or (len(key_lower) >= 4 and key_lower in lower_name):
+        if lower_name == key_lower or pat.search(lower_name) or (len(key_lower) >= 4 and key_lower in lower_name):
             return rep_clean, (key_clean, rep_clean)
 
     return name, None
 
 
-def _matches_pantry_list(canonical_name: str, pantry_items: list[str]) -> bool:
-    """Check if an ingredient matches any configured pantry entry."""
-    lower = canonical_name.lower().strip()
-    if not lower:
-        return False
+@lru_cache(maxsize=256)
+def _compile_pantry_matcher(
+    pantry_entries: tuple[str, ...],
+) -> tuple[frozenset[str], frozenset[str], re.Pattern[str] | None]:
+    cleaned = [e.strip().lower() for e in pantry_entries if e and e.strip()]
+    if not cleaned:
+        return frozenset(), frozenset(), None
+    exact_set = frozenset(cleaned)
+    safe_compounds: set[str] = set()
+    for e_lower in exact_set:
+        safe_compounds |= _SAFE_PANTRY_COMPOUNDS.get(e_lower, set())
+    pattern = re.compile(
+        rf"(?<![a-zäöüß])(?:{'|'.join(re.escape(e) for e in cleaned)})(?![a-zäöüß])"
+    )
+    return exact_set, frozenset(safe_compounds), pattern
 
-    # Special case: "Salz und Pfeffer"
+
+@lru_cache(maxsize=8192)
+def _matches_pantry_cached(lower: str, pantry_entries: tuple[str, ...]) -> bool:
     if lower in ("salz und pfeffer", "salz & pfeffer"):
-        lower_set = {x.lower().strip() for x in pantry_items}
+        lower_set = {x.lower().strip() for x in pantry_entries}
         if "salz" in lower_set or "pfeffer" in lower_set:
             return True
 
-    for entry in pantry_items:
-        e_lower = entry.strip().lower()
-        if not e_lower:
-            continue
-        if lower == e_lower:
-            return True
-        if re.search(rf"(?<![a-zäöüß]){re.escape(e_lower)}(?![a-zäöüß])", lower):
-            return True
-        if lower in _SAFE_PANTRY_COMPOUNDS.get(e_lower, set()):
-            return True
+    exact_set, safe_compounds, pattern = _compile_pantry_matcher(pantry_entries)
+    if lower in exact_set or lower in safe_compounds:
+        return True
+    if pattern is not None and pattern.search(lower) is not None:
+        return True
     return False
+
+
+def _matches_pantry_list(canonical_name: str, pantry_items: list[str]) -> bool:
+    """Check if an ingredient matches any configured pantry entry."""
+    lower = canonical_name.lower().strip()
+    if not lower or not pantry_items:
+        return False
+    return _matches_pantry_cached(lower, tuple(pantry_items))
+
+
+_SORTED_BUILTIN_FP_PATTERNS: tuple[tuple[str, str, re.Pattern[str]], ...] = tuple(
+    (map_key, cat, re.compile(rf"(?<![a-zäöüß]){re.escape(map_key)}(?![a-zäöüß])"))
+    for map_key, (cat, _prod) in sorted(
+        BUILTIN_FLASCHENPOST_MAP.items(), key=lambda kv: len(kv[0]), reverse=True
+    )
+    if len(map_key) >= 4
+)
+
+
+@lru_cache(maxsize=4096)
+def _resolve_fp_category_builtin(canonical_name: str, key: str) -> tuple[str | None, str]:
+    if key in BUILTIN_FLASCHENPOST_MAP:
+        return BUILTIN_FLASCHENPOST_MAP[key]
+
+    for _map_key, cat, pat in _SORTED_BUILTIN_FP_PATTERNS:
+        if pat.search(key):
+            return cat, canonical_name
+
+    # Heuristic fallback by German keywords
+    if any(w in key for w in ("käse", "mozzarella", "parmesan", "feta", "gouda")):
+        return "Käse", canonical_name
+    if any(w in key for w in ("hähnchen", "pute", "rind", "schwein", "lachs", "fisch", "wurst", "hack")):
+        return "Fleisch & Fisch", canonical_name
+    if any(w in key for w in ("milch", "joghurt", "quark", "sahne", "butter")):
+        return "Eier & Molkerei", canonical_name
+    if any(w in key for w in ("nudeln", "spaghetti", "penne", "fusilli", "tagliatelle")):
+        return "Nudeln & Kartoffelprodukte", canonical_name
+    if any(w in key for w in ("reis", "linsen", "couscous", "quinoa", "bulgur")):
+        return "Reis & Getreide", canonical_name
+
+    return None, canonical_name
 
 
 def resolve_flaschenpost_mapping(
@@ -773,7 +847,7 @@ def resolve_flaschenpost_mapping(
         not_avail = bool(cached.get("not_available", False))
         return cat, prod, aid, not_avail
 
-    cat, prod = resolve_flaschenpost_category(canonical_name, None)
+    cat, prod = _resolve_fp_category_builtin(canonical_name, key)
     return cat, prod, None, False
 
 
@@ -789,44 +863,16 @@ def resolve_flaschenpost_category(
         prod = str(cached.get("product") or "").strip() or canonical_name
         return cat, prod
 
-    if key in BUILTIN_FLASCHENPOST_MAP:
-        return BUILTIN_FLASCHENPOST_MAP[key]
-
-    # Substring fallback on built-in map keys (longest match first)
-    for map_key, (cat, prod) in sorted(
-        BUILTIN_FLASCHENPOST_MAP.items(), key=lambda kv: len(kv[0]), reverse=True
-    ):
-        if len(map_key) >= 4 and re.search(
-            rf"(?<![a-zäöüß]){re.escape(map_key)}(?![a-zäöüß])", key
-        ):
-            return cat, canonical_name
-
-    # Heuristic fallback by German keywords
-    if any(w in key for w in ("käse", "mozzarella", "parmesan", "feta", "gouda")):
-        return "Käse", canonical_name
-    if any(w in key for w in ("hähnchen", "pute", "rind", "schwein", "lachs", "fisch", "wurst", "hack")):
-        return "Fleisch & Fisch", canonical_name
-    if any(w in key for w in ("milch", "joghurt", "quark", "sahne", "butter")):
-        return "Eier & Molkerei", canonical_name
-    if any(w in key for w in ("nudeln", "spaghetti", "penne", "fusilli", "tagliatelle")):
-        return "Nudeln & Kartoffelprodukte", canonical_name
-    if any(w in key for w in ("reis", "linsen", "couscous", "quinoa", "bulgur")):
-        return "Reis & Getreide", canonical_name
-
-    return None, canonical_name
+    return _resolve_fp_category_builtin(canonical_name, key)
 
 
-def parse_ingredient_entry(
-    raw_item: dict[str, Any] | str,
-    *,
-    scale_factor: float = 1.0,
-    substitutions: dict[str, str] | None = None,
-    pantry_config: dict[str, list[str]] | None = None,
-    ingredient_cache: dict[str, dict[str, Any]] | None = None,
-) -> NormalizedIngredient | None:
-    """Parse, clean, scale, and normalize a single Cookidoo ingredient."""
-    if isinstance(raw_item, str):
-        raw_text = raw_item.strip()
+@lru_cache(maxsize=8192)
+def _parse_raw_ingredient_parts(
+    is_str: bool, first: str, second: str
+) -> tuple[str, float | None, str, str] | None:
+    """Cached pure parsing of (raw_display, qty, unit, cleaned) from string or (name, description)."""
+    if is_str:
+        raw_text = first.strip()
         if not raw_text:
             return None
         match = _LEADING_QTY_RE.match(raw_text)
@@ -834,9 +880,8 @@ def parse_ingredient_entry(
             qty_str = match.group("qty")
             unit_raw = match.group("unit")
             name_raw = match.group("name")
-            # If unit_raw wasn't an actual unit (e.g. "2 rote Paprika"), push it back into name
             norm_u = _normalize_unit(unit_raw)
-            if unit_raw and norm_u not in _UNIT_MAP.values():
+            if unit_raw and norm_u not in _UNIT_VALUES_SET:
                 name_raw = f"{unit_raw} {name_raw}"
                 unit_raw = ""
         else:
@@ -845,8 +890,8 @@ def parse_ingredient_entry(
             name_raw = raw_text
         raw_display = raw_text
     else:
-        name_raw = str(raw_item.get("name") or "").strip()
-        desc_raw = str(raw_item.get("description") or "").strip()
+        name_raw = first.strip()
+        desc_raw = second.strip()
         if not name_raw:
             return None
         raw_display = f"{desc_raw} {name_raw}".strip() if desc_raw else name_raw
@@ -861,28 +906,45 @@ def parse_ingredient_entry(
                 if rest and not unit_raw:
                     unit_raw = rest
 
-    # Extract embedded weight/volume from "(400 g)" in either name or description
-    combined_for_paren = (
-        raw_item if isinstance(raw_item, str)
-        else f"{raw_item.get('description', '')} {raw_item.get('name', '')}"
-    )
-    paren_match = _PAREN_WEIGHT_RE.search(combined_for_paren)
-
     qty = _parse_number(qty_str)
     unit = _normalize_unit(unit_raw)
 
-    # Check if paren weight gives us exact g/ml for a container like "1 Dose (400 g)"
-    if paren_match and (unit in _CONTAINER_UNITS or unit == "" or unit == "stk"):
-        p_amt = _parse_number(paren_match.group("amt"))
-        p_unit = _normalize_unit(paren_match.group("unit"))
-        if p_amt is not None and p_unit in ("g", "kg", "ml", "l"):
-            multiplier = qty if (qty is not None and unit in _CONTAINER_UNITS) else 1.0
-            qty = p_amt * multiplier
-            unit = p_unit
+    if "(" in raw_display and (unit in _CONTAINER_UNITS or unit == "" or unit == "stk"):
+        paren_match = _PAREN_WEIGHT_RE.search(raw_display)
+        if paren_match:
+            p_amt = _parse_number(paren_match.group("amt"))
+            p_unit = _normalize_unit(paren_match.group("unit"))
+            if p_amt is not None and p_unit in ("g", "kg", "ml", "l"):
+                multiplier = qty if (qty is not None and unit in _CONTAINER_UNITS) else 1.0
+                qty = p_amt * multiplier
+                unit = p_unit
 
     cleaned = clean_ingredient_name(name_raw)
     if not cleaned:
         return None
+    return raw_display, qty, unit, cleaned
+
+
+def parse_ingredient_entry(
+    raw_item: dict[str, Any] | str,
+    *,
+    scale_factor: float = 1.0,
+    substitutions: dict[str, str] | None = None,
+    pantry_config: dict[str, list[str]] | None = None,
+    ingredient_cache: dict[str, dict[str, Any]] | None = None,
+) -> NormalizedIngredient | None:
+    """Parse, clean, scale, and normalize a single Cookidoo ingredient."""
+    if isinstance(raw_item, str):
+        parsed_parts = _parse_raw_ingredient_parts(True, raw_item, "")
+    else:
+        parsed_parts = _parse_raw_ingredient_parts(
+            False,
+            str(raw_item.get("name") or ""),
+            str(raw_item.get("description") or ""),
+        )
+    if parsed_parts is None:
+        return None
+    raw_display, qty, unit, cleaned = parsed_parts
 
     # Apply household substitutions (e.g. Gluten-Free) before canonicalization
     substituted_name, sub_applied = apply_substitutions(cleaned, substitutions)

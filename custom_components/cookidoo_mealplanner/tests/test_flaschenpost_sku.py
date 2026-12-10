@@ -8,8 +8,10 @@ from datetime import date, datetime, timezone
 import importlib.util
 from pathlib import Path
 import sys
+import time
 import types
 import unittest
+from unittest.mock import patch
 
 from tests import load_component_modules
 
@@ -832,6 +834,245 @@ class TestFlaschenpostSku(unittest.TestCase):
             )
             self.assertEqual(matched_item["stock_status"], "in_stock")
             self.assertIsNotNone(matched_item["stock_article_id"])
+
+            await coord.async_shutdown()
+
+        asyncio.run(_run())
+
+    def test_planner_branch_and_bound_parity_and_scale_cpu(self) -> None:
+        """Verify exact parity between branch-and-bound top-K ranking and brute-force scoring, plus <1s scale."""
+        raw_prods = dict(_sample_catalog_products())
+        for i in range(1500):
+            aid = 5000 + i
+            mod = i % 3
+            raw_prods[str(aid)] = fp_catalog.compact_catalog_product(
+                {
+                    "article_id": aid,
+                    "name": (
+                        f"Wiesenhof Frisches Hähnchenbrustfilet {i}"
+                        if mod == 0
+                        else (f"Bio Zucchini {i}" if mod == 1 else f"Frische Mungobohnensprossen {i}")
+                    ),
+                    "description": "400 g Packung",
+                    "categories": [
+                        "Fleisch & Fisch" if mod == 0 else "Obst & Gemüse"
+                    ],
+                    "is_available": (i % 5 != 0),
+                    "price_eur": 2.49,
+                    "package_weight_g": 400.0,
+                }
+            )
+        idx = fp_catalog.FlaschenpostCatalogIndex(
+            {"warehouse_id": 7, "synced_at": datetime.now(timezone.utc).isoformat(), "products": raw_prods}
+        )
+
+        pool = {}
+        for i in range(500):
+            rid = f"scale_{i}"
+            ings = (
+                [{"name": "Hähnchenbrustfilet", "description": "400 g"}, {"name": "Zucchini", "description": "200 g"}]
+                if i % 4 != 0
+                else [{"name": "Kaffir-Limettenblätter", "description": "2 Stück"}, {"name": "Szechuanpfeffer", "description": "5 g"}]
+            )
+            pool[rid] = {
+                "recipe_id": rid,
+                "title": f"Gericht {i} mit Zucchini",
+                "rating": 3.9 + (i % 10) * 0.1,
+                "rating_count": 30 + i,
+                "active_time_min": 15 + (i % 30),
+                "total_time_min": 25 + (i % 30),
+                "portions": 2,
+                "categories": ["Geflügel"] if i % 2 == 0 else ["Gemüse"],
+                "collections": ["Favoriten"] if i % 25 == 0 else [],
+                "ingredients": ings,
+                "is_favorite": (i % 25 == 0),
+                "translated_to": "de",
+            }
+
+        profile = deepcopy(const.DEFAULT_TASTE_PROFILE)
+        profile["liked_tags"] = ["Geflügel"]
+        pantry = deepcopy(const.DEFAULT_PANTRY_CONFIG)
+
+        # 1. Parity check on top 15 with non-empty selected_recipes
+        cands = list(pool.values())
+        selected = [pool["scale_1"], pool["scale_2"]]
+        synergy_cache: dict = {}
+        availability_cache: dict = {}
+        ctx = planner._ScoringContext(
+            profile,
+            pantry,
+            {"scale_0"},
+            synergy_cache,
+            flaschenpost_catalog_index=idx,
+            availability_cache=availability_cache,
+        )
+        ranked_bnb = planner._rank_top_k_with_ctx(
+            cands, False, ctx, selected, limit=15, jitter=0.0, boost_ids={"scale_9"}
+        )
+        brute = [
+            (
+                planner.score_recipe_for_slot(
+                    r,
+                    "mon",
+                    profile,
+                    selected,
+                    pantry,
+                    {"scale_0"},
+                    {},
+                    flaschenpost_catalog_index=idx,
+                )
+                + (40.0 if r["recipe_id"] == "scale_9" else 0.0),
+                r["recipe_id"],
+            )
+            for r in cands
+        ]
+        brute.sort(key=lambda t: t[0], reverse=True)
+        self.assertEqual([r["recipe_id"] for _, r in ranked_bnb], [rid for _, rid in brute[:15]])
+        for (sc_bnb, _), (sc_brute, _) in zip(ranked_bnb, brute[:15]):
+            self.assertAlmostEqual(sc_bnb, sc_brute, places=6)
+
+        # 2. Scale CPU check: generate + refresh_draft_metadata over 500 recipes x 1500 SKUs < 1.0s
+        t0 = time.perf_counter()
+        draft = planner.generate_week_plan(
+            recipe_pool=pool,
+            taste_profile=profile,
+            pantry_config=pantry,
+            cooking_history=[],
+            target_week_start=date(2026, 12, 14),
+            flaschenpost_catalog_index=idx,
+        )
+        draft = planner.refresh_draft_metadata(
+            draft,
+            pool,
+            profile,
+            pantry,
+            [],
+            flaschenpost_catalog_index=idx,
+        )
+        elapsed = time.perf_counter() - t0
+        self.assertLess(elapsed, 1.0)
+        self.assertEqual(len(draft["slots"]), 5)
+
+    def test_store_o1_counters_and_no_loop_on_failed_translation(self) -> None:
+        """Verify O(1) store counters/tags, zero recipe_pool copy on status/UI polling, and failed-translation guard."""
+
+        async def _run() -> None:
+            hass = _FakeFpHass()
+            entry = types.SimpleNamespace(
+                entry_id="test_o1",
+                data={
+                    "email": "a@b.de",
+                    "password": "pw",
+                    "target_list_name": "Kochen",
+                    "every_week_list_name": "Jede Woche",
+                    "verify_warehouse_stock": False,
+                },
+                options={},
+            )
+            st = store_mod.CookidooMealplannerStore(hass, "test_o1")
+            with patch.object(store_mod, "RECIPE_DETAIL_CACHE_MAX_SIZE", 3):
+                st.put_cached_detail(
+                    {"recipe_id": "a", "title": "A", "categories": ["Pasta"], "translated_to": "de"}
+                )
+                st.put_cached_detail(
+                    {"recipe_id": "b", "title": "B", "categories": ["Suppe"], "translated_to": "pl"}
+                )
+                self.assertEqual(st.translated_count, 1)
+                self.assertEqual(st.recipe_pool_size, 2)
+                self.assertEqual(st.get_available_tags(), ["Pasta", "Suppe"])
+
+                # Overwrite 'a' with non-German -> decrements translated_count
+                st.put_cached_detail(
+                    {"recipe_id": "a", "title": "A", "categories": ["Pasta"], "translated_to": None}
+                )
+                self.assertEqual(st.translated_count, 0)
+
+                # Mark 'b' as German, then evict oldest ('b' after 'a' moved to end) -> stays accurate
+                st.put_cached_detail(
+                    {"recipe_id": "b", "title": "B", "categories": ["Suppe"], "translated_to": "de"}
+                )
+                self.assertEqual(st.translated_count, 1)
+                st.put_cached_detail(
+                    {"recipe_id": "c", "title": "C", "categories": ["Ofen"], "translated_to": "de"}
+                )
+                st.put_cached_detail(
+                    {"recipe_id": "d", "title": "D", "categories": ["Salat"], "translated_to": None}
+                )
+                # 'a' was LRU before 'b', wait order after ops: a, b, c, d -> 'a' evicted; add 'e' -> 'b' evicted!
+                st.put_cached_detail(
+                    {"recipe_id": "e", "title": "E", "categories": ["Reis"], "translated_to": None}
+                )
+                self.assertEqual(len(st.recipe_detail_cache), 3)
+                self.assertEqual(st.translated_count, 1)  # only 'c' remains translated
+
+                # Persist & reload recomputes counters accurately
+                await st.async_save_detail_cache()
+                st2 = store_mod.CookidooMealplannerStore(hass, "test_o1")
+                st2._detail_cache_store = st._detail_cache_store
+                await st2.async_load()
+                self.assertEqual(st2.translated_count, 1)
+                self.assertEqual(st2.recipe_pool_size, 3)
+
+            # Verify favorites overlap & get_recipe
+            st.favorites_pool = {
+                "c": {"recipe_id": "c", "title": "C Fav", "collections": ["Top"], "is_favorite": True},
+                "f1": {"recipe_id": "f1", "title": "F1", "collections": ["Woche"], "is_favorite": True},
+            }
+            self.assertEqual(st.recipe_pool_size, 4)  # c, d, e + f1
+            self.assertEqual(st.get_recipe("c")["collections"], ["Top"])
+            self.assertIn("Top", st.get_available_tags())
+
+            # Coordinator build_status_summary & get_full_ui_state must NEVER copy recipe_pool
+            fake_client = types.SimpleNamespace(cookidoo=object(), session=object())
+            llm = llm_helper.LocalLlmHelper(
+                hass, base_url="http://localhost:11434/v1", api_key="", model="qwen3"
+            )
+            llm_calls = 0
+
+            async def _failing_translate(recipes, *, concurrency=1):
+                nonlocal llm_calls
+                llm_calls += 1
+                return []
+
+            llm.async_translate_recipes_batch = _failing_translate  # type: ignore[method-assign]
+
+            # Put an untranslated recipe in detail cache for translation loop test
+            st.put_cached_detail(
+                {
+                    "recipe_id": "pl_1",
+                    "title": "Chleb twarogowy z jajkami",
+                    "categories": ["Suppe"],
+                    "ingredients": [{"name": "mąki pszennej", "description": "400 g"}],
+                }
+            )
+            coord = coordinator_mod.CookidooMealplannerCoordinator(
+                hass, entry, st, fake_client, llm
+            )
+
+            with patch.object(
+                store_mod.CookidooMealplannerStore,
+                "recipe_pool",
+                new_callable=property,
+                fget=lambda _self: (_ for _ in ()).throw(AssertionError("Should not copy full recipe_pool!")),
+            ):
+                summary = coord.build_status_summary()
+                self.assertEqual(summary["recipe_pool_size"], st.recipe_pool_size)
+                self.assertEqual(summary["translated_count"], st.translated_count)
+
+                ui_state1 = coord.get_full_ui_state()
+                self.assertEqual(ui_state1["pool_stats"]["total"], st.recipe_pool_size)
+
+            # Wait for background translation task triggered by get_full_ui_state
+            if coord._translate_task:
+                await coord._translate_task
+            self.assertEqual(llm_calls, 1)
+            self.assertIn("pl_1", coord._attempted_translate_ids)
+
+            # Calling get_full_ui_state again must NOT re-queue failed 'pl_1'
+            coord._translate_task = None
+            coord.get_full_ui_state()
+            self.assertIsNone(coord._translate_task)
+            self.assertEqual(llm_calls, 1)
 
             await coord.async_shutdown()
 

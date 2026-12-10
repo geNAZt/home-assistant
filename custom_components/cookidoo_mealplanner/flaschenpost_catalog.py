@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timezone
+from functools import lru_cache
 import logging
 import math
 import re
@@ -382,11 +383,39 @@ _FRESH_PRODUCE_AND_SPICE_MODIFIERS = (
     "nudeln",
 )
 
+_TOKEN_RE = re.compile(r"[a-z0-9]+")
+_COMPACT_SEP_RE = re.compile(r"[\s\-]+")
 
+_STOP_QUERY_TOKENS: frozenset[str] = frozenset(
+    {"fuer", "mit", "und", "ohne", "frisch", "frische", "frischer", "bio", "natur", "fein", "feine", "klein", "gross"}
+)
+
+_RAW_FRESH_AISLE_NAMES: frozenset[str] = frozenset(
+    {
+        "obst & gemüse",
+        "gemüse",
+        "salat",
+        "kräuter",
+        "sprossen",
+        "fleisch & fisch",
+        "fleisch",
+        "geflügel",
+        "fisch & meeresfrüchte",
+        "gewürze",
+        "eier & molkerei",
+        "käse",
+        "reis & getreide",
+        "nudeln & kartoffelprodukte",
+        "obst- & gemüsekonserven",
+    }
+)
+
+
+@lru_cache(maxsize=8192)
 def _norm_de(text: str) -> str:
     """Lowercase and normalize German umlauts/punctuation for matching."""
     out = str(text or "").strip().lower()
-    out = (
+    return (
         out.replace("ä", "ae")
         .replace("ö", "oe")
         .replace("ü", "ue")
@@ -395,13 +424,50 @@ def _norm_de(text: str) -> str:
         .replace("è", "e")
         .replace("à", "a")
     )
-    return out
+
+
+@lru_cache(maxsize=8192)
+def _tokenize_tuple(text: str) -> tuple[str, ...]:
+    """Extract normalized alphanumeric word tokens as an immutable cached tuple."""
+    norm = _norm_de(text)
+    return tuple(t for t in _TOKEN_RE.findall(norm) if len(t) >= 2)
 
 
 def _tokenize(text: str) -> list[str]:
     """Extract normalized alphanumeric word tokens."""
-    norm = _norm_de(text)
-    return [t for t in re.findall(r"[a-z0-9]+", norm) if len(t) >= 2]
+    return list(_tokenize_tuple(text))
+
+
+# Pre-normalized lookup tuples (computed once at module import time)
+_SWEET_TRIGGERS_NORM: tuple[str, ...] = tuple(_norm_de(t) for t in _SWEET_TRIGGERS)
+_DELI_TRIGGERS_NORM: tuple[str, ...] = tuple(_norm_de(t) for t in _DELI_TRIGGERS)
+_BAKERY_TRIGGERS_NORM: tuple[str, ...] = tuple(_norm_de(t) for t in _BAKERY_TRIGGERS)
+_BEVERAGE_TRIGGERS_NORM: tuple[str, ...] = tuple(_norm_de(t) for t in _BEVERAGE_TRIGGERS)
+
+_SWEET_SNACK_CATS_PAIR: tuple[tuple[str, str], ...] = tuple(
+    (bad, _norm_de(bad)) for bad in _SWEET_SNACK_CATEGORIES
+)
+_PROCESSED_DELI_CATS_PAIR: tuple[tuple[str, str], ...] = tuple(
+    (bad, _norm_de(bad)) for bad in _PROCESSED_DELI_CATEGORIES
+)
+_BAKERY_CATS_PAIR: tuple[tuple[str, str], ...] = tuple(
+    (bad, _norm_de(bad)) for bad in _BAKERY_CATEGORIES
+)
+_BEVERAGE_CATS_PAIR: tuple[tuple[str, str], ...] = tuple(
+    (bad, _norm_de(bad)) for bad in _BEVERAGE_CATEGORIES
+)
+_BAKERY_DISH_MARKERS_PAIR: tuple[tuple[str, str], ...] = tuple(
+    (m, _norm_de(m)) for m in _BAKERY_DISH_MARKERS
+)
+_PREPARED_MEAT_MARKERS_PAIR: tuple[tuple[str, str], ...] = tuple(
+    (m, _norm_de(m)) for m in _PREPARED_MEAT_MARKERS
+)
+_FRESH_PRODUCE_MODS_NORM: tuple[str, ...] = tuple(
+    _norm_de(mod) for mod in _FRESH_PRODUCE_AND_SPICE_MODIFIERS
+)
+_SYNONYM_GROUPS_NORM: tuple[tuple[str, ...], ...] = tuple(
+    tuple(_norm_de(g) for g in group if _norm_de(g)) for group in _SYNONYM_GROUPS
+)
 
 
 def compact_catalog_product(prod: dict[str, Any]) -> dict[str, Any]:
@@ -528,17 +594,22 @@ def compute_pack_plan(
     }
 
 
-def _synonym_variants(query: str) -> list[str]:
-    """Return normalized query phrases + known culinary synonyms."""
+@lru_cache(maxsize=4096)
+def _synonym_variants_tuple(query: str) -> tuple[str, ...]:
+    """Return cached tuple of normalized query phrases + known culinary synonyms."""
     q_norm = _norm_de(query)
     variants: list[str] = [q_norm] if q_norm else []
-    for group in _SYNONYM_GROUPS:
-        group_norm = [_norm_de(g) for g in group]
+    for group_norm in _SYNONYM_GROUPS_NORM:
         if any(g == q_norm or (len(g) >= 5 and g in q_norm) for g in group_norm):
             for g in group_norm:
                 if g and g not in variants:
                     variants.append(g)
-    return variants
+    return tuple(variants)
+
+
+def _synonym_variants(query: str) -> list[str]:
+    """Return normalized query phrases + known culinary synonyms."""
+    return list(_synonym_variants_tuple(query))
 
 
 def expand_search_queries(ingredient_name: str, product_query: str | None = None) -> list[str]:
@@ -591,6 +662,103 @@ def expand_search_queries(ingredient_name: str, product_query: str | None = None
     return out
 
 
+@lru_cache(maxsize=4096)
+def _build_query_spec(ingredient_name: str, product_query: str) -> dict[str, Any]:
+    """Precompute normalized query flags and synonym token specs once per unique query pair."""
+    q_primary = (product_query or ingredient_name or "").strip()
+    q_combined = f"{ingredient_name} {product_query}".strip()
+    q_norm = _norm_de(q_combined)
+
+    variants_list: list[str] = []
+    for source_phrase in (q_primary, ingredient_name):
+        for v in _synonym_variants_tuple(source_phrase):
+            if v not in variants_list:
+                variants_list.append(v)
+
+    variant_items: list[tuple[str, str, tuple[str, ...]]] = []
+    for var in variants_list:
+        v_tokens = tuple(t for t in _tokenize_tuple(var) if t not in _STOP_QUERY_TOKENS)
+        if v_tokens:
+            var_compact = _COMPACT_SEP_RE.sub("", var)
+            variant_items.append((var, var_compact, v_tokens))
+
+    ing_norm = _norm_de(ingredient_name)
+    has_hyphen_ing = "-" in ing_norm
+    raw_hyphen_parts = (
+        tuple(p for p in _tokenize_tuple(ingredient_name) if len(p) >= 3)
+        if has_hyphen_ing
+        else ()
+    )
+
+    return {
+        "q_norm": q_norm,
+        "ing_norm": ing_norm,
+        "has_hyphen_ing": has_hyphen_ing,
+        "raw_hyphen_parts": raw_hyphen_parts,
+        "variant_items": tuple(variant_items),
+        "allow_sweet": any(trig in q_norm for trig in _SWEET_TRIGGERS_NORM),
+        "allow_deli": any(trig in q_norm for trig in _DELI_TRIGGERS_NORM),
+        "allow_bakery": any(trig in q_norm for trig in _BAKERY_TRIGGERS_NORM),
+        "allow_beverage": any(trig in q_norm for trig in _BEVERAGE_TRIGGERS_NORM),
+        "want_raw_meat": any(
+            m in q_norm for m in ("haehnchen", "pute", "rind", "schwein", "fleisch", "filet", "schnitzel")
+        ),
+        "want_soy_guard": any(
+            sw in q_norm for sw in ("spross", "keimling", "edamame", "sojasauce", "sojasosse")
+        ),
+    }
+
+
+def _category_rejection_reason_fast(
+    cats_low: str,
+    cats_norm: str,
+    p_name_norm: str,
+    q_spec: dict[str, Any],
+) -> str | None:
+    """Fast category/aisle rejection using precomputed query flags and pre-normalized constants."""
+    q_norm = q_spec["q_norm"]
+
+    for bad in _HARD_REJECT_CATEGORIES:
+        if bad in cats_low and bad not in q_norm:
+            return f"incompatible_category:{bad}"
+
+    if not q_spec["allow_sweet"]:
+        for bad, bad_norm in _SWEET_SNACK_CATS_PAIR:
+            if bad in cats_low or bad_norm in cats_norm:
+                return f"sweet_snack_aisle:{bad}"
+
+    if not q_spec["allow_deli"]:
+        for bad, bad_norm in _PROCESSED_DELI_CATS_PAIR:
+            if bad in cats_low or bad_norm in cats_norm:
+                return f"deli_readymeal_aisle:{bad}"
+
+    if not q_spec["allow_bakery"]:
+        for bad, bad_norm in _BAKERY_CATS_PAIR:
+            if bad in cats_low or bad_norm in cats_norm:
+                return f"bakery_aisle:{bad}"
+
+    if not q_spec["allow_beverage"] and "kochen & vorrat" not in cats_low:
+        for bad, bad_norm in _BEVERAGE_CATS_PAIR:
+            if bad in cats_low or bad_norm in cats_norm:
+                return f"beverage_aisle:{bad}"
+
+    for marker, m_norm in _BAKERY_DISH_MARKERS_PAIR:
+        if m_norm in p_name_norm and m_norm not in q_norm:
+            return f"processed_dish_marker:{marker}"
+
+    if q_spec["want_raw_meat"] and not q_spec["allow_deli"]:
+        for pm, pm_norm in _PREPARED_MEAT_MARKERS_PAIR:
+            if pm_norm in p_name_norm and pm_norm not in q_norm:
+                return f"prepared_meat_marker:{pm}"
+
+    if q_spec["want_soy_guard"]:
+        for sp in _SOY_PROCESSED_WORDS:
+            if sp in p_name_norm and sp not in q_norm:
+                return f"soy_derivative_mismatch:{sp}"
+
+    return None
+
+
 def _category_rejection_reason(
     item_cats: list[str],
     q_norm: str,
@@ -609,38 +777,37 @@ def _category_rejection_reason(
         if bad in cats_low and bad not in q_norm:
             return f"incompatible_category:{bad}"
 
-    if not any(_norm_de(trig) in q_norm for trig in _SWEET_TRIGGERS):
-        for bad in _SWEET_SNACK_CATEGORIES:
-            if bad in cats_low or _norm_de(bad) in cats_norm:
+    if not any(trig in q_norm for trig in _SWEET_TRIGGERS_NORM):
+        for bad, bad_norm in _SWEET_SNACK_CATS_PAIR:
+            if bad in cats_low or bad_norm in cats_norm:
                 return f"sweet_snack_aisle:{bad}"
 
-    if not any(_norm_de(trig) in q_norm for trig in _DELI_TRIGGERS):
-        for bad in _PROCESSED_DELI_CATEGORIES:
-            if bad in cats_low or _norm_de(bad) in cats_norm:
+    if not any(trig in q_norm for trig in _DELI_TRIGGERS_NORM):
+        for bad, bad_norm in _PROCESSED_DELI_CATS_PAIR:
+            if bad in cats_low or bad_norm in cats_norm:
                 return f"deli_readymeal_aisle:{bad}"
 
-    if not any(_norm_de(trig) in q_norm for trig in _BAKERY_TRIGGERS):
-        for bad in _BAKERY_CATEGORIES:
-            if bad in cats_low or _norm_de(bad) in cats_norm:
+    if not any(trig in q_norm for trig in _BAKERY_TRIGGERS_NORM):
+        for bad, bad_norm in _BAKERY_CATS_PAIR:
+            if bad in cats_low or bad_norm in cats_norm:
                 return f"bakery_aisle:{bad}"
 
     # Beverage aisle rejection unless recipe asks for juice/wine/tea/coffee/broth
-    if not any(_norm_de(trig) in q_norm for trig in _BEVERAGE_TRIGGERS):
-        for bad in _BEVERAGE_CATEGORIES:
-            if (bad in cats_low or _norm_de(bad) in cats_norm) and "kochen & vorrat" not in cats_low:
-                return f"beverage_aisle:{bad}"
+    if not any(trig in q_norm for trig in _BEVERAGE_TRIGGERS_NORM):
+        if "kochen & vorrat" not in cats_low:
+            for bad, bad_norm in _BEVERAGE_CATS_PAIR:
+                if bad in cats_low or bad_norm in cats_norm:
+                    return f"beverage_aisle:{bad}"
 
     # Reject bakery/confectionery/deli product names when asking for raw ingredients
-    for marker in _BAKERY_DISH_MARKERS:
-        m_norm = _norm_de(marker)
+    for marker, m_norm in _BAKERY_DISH_MARKERS_PAIR:
         if m_norm in p_name_norm and m_norm not in q_norm:
             return f"processed_dish_marker:{marker}"
 
     # Reject deli cold-cuts / pre-cooked strips / nuggets when asking for raw meat/poultry
     if any(m in q_norm for m in ("haehnchen", "pute", "rind", "schwein", "fleisch", "filet", "schnitzel")):
-        if not any(_norm_de(trig) in q_norm for trig in _DELI_TRIGGERS):
-            for pm in _PREPARED_MEAT_MARKERS:
-                pm_norm = _norm_de(pm)
+        if not any(trig in q_norm for trig in _DELI_TRIGGERS_NORM):
+            for pm, pm_norm in _PREPARED_MEAT_MARKERS_PAIR:
                 if pm_norm in p_name_norm and pm_norm not in q_norm:
                     return f"prepared_meat_marker:{pm}"
 
@@ -653,35 +820,39 @@ def _category_rejection_reason(
     return None
 
 
+@lru_cache(maxsize=8192)
+def _split_compound_parts_tuple(token: str) -> tuple[str, ...]:
+    """Split long German culinary compounds cleanly into qualifier + head when known."""
+    for m_norm in _FRESH_PRODUCE_MODS_NORM:
+        if len(token) > len(m_norm) + 2 and token.endswith(m_norm):
+            return (token[: -len(m_norm)], m_norm)
+        if len(token) > len(m_norm) + 2 and token.startswith(m_norm):
+            return (m_norm, token[len(m_norm) :])
+    return (token,)
+
+
 def _split_compound_parts(token: str) -> list[str]:
     """Split long German culinary compounds cleanly into qualifier + head when known."""
-    for mod in _FRESH_PRODUCE_AND_SPICE_MODIFIERS:
-        m_norm = _norm_de(mod)
-        if len(token) > len(m_norm) + 2 and token.endswith(m_norm):
-            prefix = token[: -len(m_norm)]
-            return [prefix, m_norm]
-        if len(token) > len(m_norm) + 2 and token.startswith(m_norm):
-            return [m_norm, token[len(m_norm) :]]
-    return [token]
+    return list(_split_compound_parts_tuple(token))
 
 
 def _token_matches_product(
-    tok: str, p_text_norm: str, p_name_compact: str, p_tokens: set[str]
+    tok: str, p_text_norm: str, p_name_compact: str, p_tokens: set[str] | frozenset[str]
 ) -> bool:
     """Strict German grocery token match preventing partial false positives."""
     if len(tok) <= 2:
         return tok in p_tokens
 
-    # Direct word start match in normalized text or space-collapsed product name
+    # Direct word start match in normalized tokens or space-collapsed product name
     # (e.g. "Hähnchenbrust Filet" -> "haehnchenbrustfilet")
-    if re.search(rf"(?<![a-z0-9]){re.escape(tok)}", p_text_norm):
+    if tok in p_tokens or any(pt.startswith(tok) for pt in p_tokens):
         return True
-    if tok in p_name_compact and len(tok) >= 5:
+    if len(tok) >= 5 and tok in p_name_compact:
         return True
 
     # For compound nouns (e.g. "kaffirlimettenblaetter", "szechuanpfeffer",
     # "haehnchenbrustfilet"), require ALL decomposed meaningful stems to match if not exact.
-    parts = _split_compound_parts(tok)
+    parts = _split_compound_parts_tuple(tok)
     if len(parts) >= 2:
         return all(
             any(pt.startswith(part[: min(len(part), 5)]) or part in pt for pt in p_tokens)
@@ -697,11 +868,6 @@ def _token_matches_product(
     return False
 
 
-_STOP_QUERY_TOKENS: frozenset[str] = frozenset(
-    {"fuer", "mit", "und", "ohne", "frisch", "frische", "frischer", "bio", "natur", "fein", "feine", "klein", "gross"}
-)
-
-
 def _precompute_product(product: dict[str, Any]) -> dict[str, Any]:
     """Precompute normalized strings and token sets for fast repeated catalog scoring."""
     p_name = str(product.get("name") or "").strip()
@@ -709,14 +875,15 @@ def _precompute_product(product: dict[str, Any]) -> dict[str, Any]:
     p_brand = str(product.get("brand") or "").strip()
     item_cats = [str(c) for c in (product.get("categories") or []) if c]
     p_name_norm = _norm_de(p_name)
-    p_name_compact = re.sub(r"[\s\-]+", "", p_name_norm)
+    p_name_compact = _COMPACT_SEP_RE.sub("", p_name_norm)
     p_text_norm = _norm_de(f"{p_name} {p_desc} {p_brand}")
-    p_tokens = set(_tokenize(p_text_norm))
-    p_name_tokens = set(_tokenize(p_name_norm))
+    p_tokens = frozenset(_tokenize_tuple(p_text_norm))
+    p_name_tokens = frozenset(_tokenize_tuple(p_name_norm))
     cats_lower = [c.lower() for c in item_cats]
     cats_low = " | ".join(cats_lower)
     cats_norm = _norm_de(cats_low)
     hay_norm = _norm_de(f"{p_name} {p_brand} {p_desc} {' '.join(item_cats)}")
+    has_raw_aisle = any(c in _RAW_FRESH_AISLE_NAMES for c in cats_lower)
     return {
         "item_cats": item_cats,
         "p_name_norm": p_name_norm,
@@ -728,7 +895,65 @@ def _precompute_product(product: dict[str, Any]) -> dict[str, Any]:
         "cats_low": cats_low,
         "cats_norm": cats_norm,
         "hay_norm": hay_norm,
+        "has_raw_aisle": has_raw_aisle,
     }
+
+
+def _match_variants_fast(
+    prep: dict[str, Any],
+    q_spec: dict[str, Any],
+    *,
+    score_mode: bool = True,
+) -> tuple[bool, float]:
+    """Match precomputed query variants against precomputed product; optionally return best variant score."""
+    p_name_norm = prep["p_name_norm"]
+    p_name_compact = prep["p_name_compact"]
+    p_text_norm = prep["p_text_norm"]
+    p_tokens = prep["p_tokens"]
+    p_name_tokens = prep["p_name_tokens"]
+    has_hyphen_ing = q_spec["has_hyphen_ing"]
+    ing_norm = q_spec["ing_norm"]
+    raw_hyphen_parts = q_spec["raw_hyphen_parts"]
+
+    best_variant_score = -1.0
+    matched_any = False
+
+    for var, var_compact, v_tokens in q_spec["variant_items"]:
+        if not all(
+            _token_matches_product(tok, p_text_norm, p_name_compact, p_tokens)
+            for tok in v_tokens
+        ):
+            continue
+
+        if has_hyphen_ing and var == ing_norm:
+            if not all(
+                _token_matches_product(p, p_text_norm, p_name_compact, p_tokens)
+                for p in raw_hyphen_parts
+            ):
+                continue
+
+        if not score_mode:
+            return True, 100.0
+
+        matched_any = True
+        v_score = 100.0
+        if p_name_norm == var or p_name_compact == var_compact:
+            v_score += 180.0
+        elif var in p_name_norm or (len(var_compact) >= 5 and var_compact in p_name_compact):
+            v_score += 120.0
+        elif all(
+            any(pt.startswith(tok[: min(len(tok), 5)]) for pt in p_name_tokens)
+            for tok in v_tokens
+        ):
+            v_score += 90.0
+
+        extra_tokens = len(p_name_tokens) - len(v_tokens)
+        v_score -= max(0, extra_tokens) * 4.0
+
+        if v_score > best_variant_score:
+            best_variant_score = v_score
+
+    return matched_any, best_variant_score
 
 
 def evaluate_sku_candidate(
@@ -741,6 +966,7 @@ def evaluate_sku_candidate(
     unit: str | None = None,
     only_available: bool = True,
     _prepped: dict[str, Any] | None = None,
+    _q_spec: dict[str, Any] | None = None,
 ) -> tuple[bool, float, str | None, dict[str, Any]]:
     """Validate and score a single Flaschenpost product against a culinary ingredient.
 
@@ -751,83 +977,24 @@ def evaluate_sku_candidate(
         return False, -9999.0, "out_of_stock", dict(product)
 
     prep = _prepped if _prepped is not None else _precompute_product(product)
-    item_cats = prep["item_cats"]
-    p_name_norm = prep["p_name_norm"]
-    p_name_compact = prep["p_name_compact"]
-    p_text_norm = prep["p_text_norm"]
-    p_tokens = prep["p_tokens"]
-    p_name_tokens = prep["p_name_tokens"]
-
-    q_primary = str(product_query or ingredient_name or "").strip()
-    q_combined = f"{ingredient_name} {product_query or ''}".strip()
-    q_norm = _norm_de(q_combined)
+    q_spec = (
+        _q_spec
+        if _q_spec is not None
+        else _build_query_spec(ingredient_name, str(product_query or ""))
+    )
 
     # 1. Hard supermarket-aisle / processed-food rejections
-    cat_reject = _category_rejection_reason(
-        item_cats,
-        q_norm,
-        p_name_norm,
-        cats_low=prep["cats_low"],
-        cats_norm=prep["cats_norm"],
+    cat_reject = _category_rejection_reason_fast(
+        prep["cats_low"],
+        prep["cats_norm"],
+        prep["p_name_norm"],
+        q_spec,
     )
     if cat_reject:
         return False, -5000.0, cat_reject, dict(product)
 
     # 2. Match against ingredient or any culinary synonym variant
-    variants_to_try = []
-    for source_phrase in (q_primary, ingredient_name):
-        for v in _synonym_variants(source_phrase):
-            if v not in variants_to_try:
-                variants_to_try.append(v)
-
-    ing_norm = _norm_de(ingredient_name)
-    has_hyphen_ing = "-" in ing_norm
-    raw_hyphen_parts = [p for p in _tokenize(ingredient_name) if len(p) >= 3] if has_hyphen_ing else []
-
-    best_variant_score = -1.0
-    matched_any = False
-    for var in variants_to_try:
-        v_tokens = [t for t in _tokenize(var) if t not in _STOP_QUERY_TOKENS]
-        if not v_tokens:
-            continue
-
-        # Every token in the synonym variant must match
-        if not all(
-            _token_matches_product(tok, p_text_norm, p_name_compact, p_tokens)
-            for tok in v_tokens
-        ):
-            continue
-
-        # Special guard: when query is a hyphenated / multi-word exotic compound like
-        # "Kaffir-Limettenblätter", reject partial matches missing rare qualifier
-        if has_hyphen_ing and var == ing_norm:
-            if not all(
-                _token_matches_product(p, p_text_norm, p_name_compact, p_tokens)
-                for p in raw_hyphen_parts
-            ):
-                continue
-
-        matched_any = True
-        v_score = 100.0
-        # Exact name match or starts with query
-        var_compact = re.sub(r"[\s\-]+", "", var)
-        if p_name_norm == var or p_name_compact == var_compact:
-            v_score += 180.0
-        elif var in p_name_norm or (len(var_compact) >= 5 and var_compact in p_name_compact):
-            v_score += 120.0
-        elif all(
-            any(pt.startswith(tok[: min(len(tok), 5)]) for pt in p_name_tokens)
-            for tok in v_tokens
-        ):
-            v_score += 90.0
-
-        # Penalize extra unrelated words in product name (e.g. "Zimt-Zucker" if wanting "Zimt")
-        extra_tokens = len(p_name_tokens) - len(v_tokens)
-        v_score -= max(0, extra_tokens) * 4.0
-
-        if v_score > best_variant_score:
-            best_variant_score = v_score
-
+    matched_any, best_variant_score = _match_variants_fast(prep, q_spec, score_mode=True)
     if not matched_any:
         return False, -2000.0, "no_token_match", dict(product)
 
@@ -845,26 +1012,7 @@ def evaluate_sku_candidate(
             score += 80.0
 
     # Prefer raw/fresh cooking aisles over condiments/processed aisles
-    if any(
-        c in cats_lower
-        for c in (
-            "obst & gemüse",
-            "gemüse",
-            "salat",
-            "kräuter",
-            "sprossen",
-            "fleisch & fisch",
-            "fleisch",
-            "geflügel",
-            "fisch & meeresfrüchte",
-            "gewürze",
-            "eier & molkerei",
-            "käse",
-            "reis & getreide",
-            "nudeln & kartoffelprodukte",
-            "obst- & gemüsekonserven",
-        )
-    ):
+    if prep.get("has_raw_aisle"):
         score += 45.0
 
     # 4. Pack efficiency & overage check for weighted/liquid items
@@ -909,6 +1057,7 @@ def select_best_flaschenpost_sku(
     max_alternatives: int = 5,
 ) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
     """Filter, validate, and rank Flaschenpost candidates for a recipe ingredient."""
+    q_spec = _build_query_spec(ingredient_name, str(product_query or ""))
     scored: list[tuple[float, dict[str, Any]]] = []
     seen_aids: set[int] = set()
 
@@ -930,6 +1079,7 @@ def select_best_flaschenpost_sku(
             amount=amount,
             unit=unit,
             only_available=only_available,
+            _q_spec=q_spec,
         )
         if ok:
             scored.append((score, enriched))
@@ -983,6 +1133,7 @@ class FlaschenpostCatalogIndex:
         self._tri_idx: dict[str, set[int]] = {}
         self._tok2_idx: dict[str, set[int]] = {}
         self._hay_tri_idx: dict[str, set[int]] = {}
+        self._avail_memo: dict[tuple[str, str], bool] = {}
 
         for idx_i, prod in enumerate(self.products.values()):
             prep = _precompute_product(prod)
@@ -1022,7 +1173,7 @@ class FlaschenpostCatalogIndex:
         if len(tok) <= 2:
             return self._tok2_idx.get(tok, set())
         direct = self._tri_idx.get(tok[:3], set())
-        parts = _split_compound_parts(tok)
+        parts = _split_compound_parts_tuple(tok)
         if len(parts) >= 2:
             part_sets = [
                 self._tok2_idx.get(pt, set()) if len(pt) <= 2 else self._tri_idx.get(pt[:3], set())
@@ -1035,22 +1186,12 @@ class FlaschenpostCatalogIndex:
                     return direct | comp_match
         return direct
 
-    def _candidate_indices_strict(
-        self, ingredient_name: str, product_query: str | None
-    ) -> set[int]:
-        q_primary = str(product_query or ingredient_name or "").strip()
-        variants: list[str] = []
-        for source_phrase in (q_primary, ingredient_name):
-            for v in _synonym_variants(source_phrase):
-                if v not in variants:
-                    variants.append(v)
-
+    def _candidate_indices_from_spec(self, q_spec: dict[str, Any]) -> set[int]:
         matched: set[int] = set()
-        for var in variants:
-            v_tokens = [t for t in _tokenize(var) if t not in _STOP_QUERY_TOKENS]
-            if not v_tokens:
-                continue
+        for _var, _var_compact, v_tokens in q_spec["variant_items"]:
             sets = [self._indices_for_token(tok) for tok in v_tokens]
+            if not sets:
+                continue
             sets.sort(key=len)
             if not sets[0]:
                 continue
@@ -1061,6 +1202,52 @@ class FlaschenpostCatalogIndex:
                     break
             matched |= cur
         return matched
+
+    def _candidate_indices_strict(
+        self, ingredient_name: str, product_query: str | None
+    ) -> set[int]:
+        q_spec = _build_query_spec(ingredient_name, str(product_query or ""))
+        return self._candidate_indices_from_spec(q_spec)
+
+    def has_ingredient_in_stock(
+        self,
+        canonical_name: str,
+        *,
+        product_query: str | None = None,
+    ) -> bool:
+        """Fast memoized availability check for planner recipe scoring (short-circuits on first valid SKU)."""
+        if not self._items:
+            return False
+        pq_str = str(product_query or canonical_name or "").strip()
+        memo_key = (canonical_name.lower(), pq_str.lower())
+        cached = self._avail_memo.get(memo_key)
+        if cached is not None:
+            return cached
+
+        q_spec = _build_query_spec(canonical_name, pq_str)
+        cand_indices = self._candidate_indices_from_spec(q_spec)
+        found = False
+        if cand_indices:
+            for idx_i in cand_indices:
+                prod, prep = self._items[idx_i]
+                if not bool(prod.get("is_available", True)):
+                    continue
+                if _category_rejection_reason_fast(
+                    prep["cats_low"],
+                    prep["cats_norm"],
+                    prep["p_name_norm"],
+                    q_spec,
+                ):
+                    continue
+                ok, _ = _match_variants_fast(prep, q_spec, score_mode=False)
+                if ok:
+                    found = True
+                    break
+
+        if len(self._avail_memo) >= 16384:
+            self._avail_memo.clear()
+        self._avail_memo[memo_key] = found
+        return found
 
     def search_products(
         self,
@@ -1080,8 +1267,9 @@ class FlaschenpostCatalogIndex:
             return []
 
         ing_eff = ingredient_name or q_clean
+        q_spec = _build_query_spec(ing_eff, q_clean)
         if strict_culinary:
-            cand_indices = self._candidate_indices_strict(ing_eff, q_clean)
+            cand_indices = self._candidate_indices_from_spec(q_spec)
             if not cand_indices:
                 return []
             scored: list[tuple[float, dict[str, Any]]] = []
@@ -1096,6 +1284,7 @@ class FlaschenpostCatalogIndex:
                     unit=unit,
                     only_available=only_available,
                     _prepped=prep,
+                    _q_spec=q_spec,
                 )
                 if ok:
                     scored.append((sc, enriched))
@@ -1109,7 +1298,7 @@ class FlaschenpostCatalogIndex:
             return [item for _, item in scored[:limit]]
 
         # Interactive user search in UI modal: looser substring/token matching across non-disallowed aisles
-        q_tokens = _tokenize(q_clean)
+        q_tokens = _tokenize_tuple(q_clean)
         cand_indices_set: set[int] | None = None
         for t in q_tokens:
             if len(t) >= 3:
@@ -1135,6 +1324,7 @@ class FlaschenpostCatalogIndex:
                 unit=unit,
                 only_available=only_available,
                 _prepped=prep,
+                _q_spec=q_spec,
             )
             if ok:
                 matches.append((sc + 500.0, enriched))
@@ -1200,7 +1390,7 @@ class FlaschenpostCatalogIndex:
         out_of_stock_terms: set[str] | None = None,
     ) -> tuple[list[str], int | None]:
         """Return (unavailable_ingredient_names, availability_percent_or_None) for a recipe."""
-        substitutions = dict(taste_profile.get("substitutions") or {})
+        substitutions = taste_profile.get("substitutions") or {}
         oos_terms = out_of_stock_terms or set()
         cache = ingredient_cache or {}
 
@@ -1245,15 +1435,8 @@ class FlaschenpostCatalogIndex:
                             unavailable.append(canon)
                         continue
 
-                cat, prod_name = resolve_flaschenpost_category(canon, cache)
-                best, _ = self.resolve_ingredient(
-                    canon,
-                    product_query=prod_name,
-                    expected_category=cat,
-                    amount=parsed.amount,
-                    unit=parsed.unit,
-                )
-                if best is None:
+                _cat, prod_name = resolve_flaschenpost_category(canon, cache)
+                if not self.has_ingredient_in_stock(canon, product_query=prod_name):
                     if canon not in unavailable:
                         unavailable.append(canon)
 

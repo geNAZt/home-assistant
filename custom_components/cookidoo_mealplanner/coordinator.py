@@ -6,6 +6,7 @@ import asyncio
 from collections.abc import Callable
 import contextlib
 from datetime import date, datetime, timedelta
+from itertools import islice
 import logging
 import random
 from typing import Any
@@ -131,6 +132,7 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._cron_task: asyncio.Task[None] | None = None
         self._cron_unsub: Callable[[], None] | None = None
         self._pending_translate_ids: set[str] = set()
+        self._attempted_translate_ids: set[str] = set()
         self._sync_lock = asyncio.Lock()
         self._generate_lock = asyncio.Lock()
         self._crawl_lock = asyncio.Lock()
@@ -312,10 +314,8 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "week_start": week_start,
             "planned_count": planned_count,
             "to_buy_count": len(draft.get("to_buy") or []),
-            "recipe_pool_size": len(self.store.recipe_pool),
-            "translated_count": sum(
-                1 for r in self.store.recipe_detail_cache.values() if r.get("translated_to") == "de"
-            ),
+            "recipe_pool_size": self.store.recipe_pool_size,
+            "translated_count": self.store.translated_count,
             "crawl_last_batch_new": int(crawl_st.get("last_batch_new") or 0),
             "crawl_completed_passes": int(crawl_st.get("completed_passes") or 0),
             "crawl_estimated_total_hits": int(crawl_st.get("estimated_total_hits") or 0),
@@ -357,16 +357,17 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     def _loved_and_banned_examples(self) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         """Return full/cached recipe dicts for LLM taste training & curation."""
-        pool = self.store.recipe_pool
         loved_ids = [str(x) for x in (self.store.taste_profile.get("loved_recipe_ids") or [])]
         banned_ids = [str(x) for x in (self.store.taste_profile.get("banned_recipe_ids") or [])]
 
         loved_examples: list[dict[str, Any]] = []
         seen_loved: set[str] = set()
         for rid in loved_ids:
-            if rid in pool and rid not in seen_loved:
-                loved_examples.append(pool[rid])
-                seen_loved.add(rid)
+            if rid not in seen_loved:
+                rec = self.store.get_recipe(rid)
+                if rec is not None:
+                    loved_examples.append(rec)
+                    seen_loved.add(rid)
         if len(loved_examples) < 10:
             for rid, fav in self.store.favorites_pool.items():
                 if rid not in seen_loved and rid not in banned_ids:
@@ -375,7 +376,11 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     if len(loved_examples) >= 15:
                         break
 
-        banned_examples = [pool[rid] for rid in banned_ids if rid in pool]
+        banned_examples = []
+        for rid in banned_ids:
+            rec = self.store.get_recipe(rid)
+            if rec is not None:
+                banned_examples.append(rec)
         return loved_examples, banned_examples
 
     def _other_planned_recipe_ids(self, exclude_week_start: str) -> set[str]:
@@ -392,7 +397,6 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     def get_full_ui_state(self) -> dict[str, Any]:
         """Return complete state payload for WebSocket API & Lovelace card."""
-        pool = self.store.recipe_pool
         loved_ids_list = [
             str(x) for x in (self.store.taste_profile.get("loved_recipe_ids") or [])
         ]
@@ -406,7 +410,7 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         loved_recipes = [
             self._recipe_card_preview(
                 rid,
-                pool.get(rid, {"recipe_id": rid, "title": rid}),
+                self.store.get_recipe(rid) or {"recipe_id": rid, "title": rid},
                 loved_ids=loved_ids,
                 favorites_ids=favorites_ids,
             )
@@ -415,7 +419,7 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         banned_recipes = [
             self._recipe_card_preview(
                 rid,
-                pool.get(rid, {"recipe_id": rid, "title": rid}),
+                self.store.get_recipe(rid) or {"recipe_id": rid, "title": rid},
                 loved_ids=loved_ids,
                 favorites_ids=favorites_ids,
             )
@@ -441,10 +445,7 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             if len(unrated_recipes) >= 48:
                 break
 
-        all_tags: set[str] = set()
-        for rec in pool.values():
-            all_tags.update(str(c) for c in (rec.get("categories") or []) if c)
-            all_tags.update(str(c) for c in (rec.get("collections") or []) if c)
+        available_tags = self.store.get_available_tags(40)
 
         selected_ws = self.store.selected_week_start
         selected_draft = self.store.get_week_draft(selected_ws)
@@ -483,12 +484,18 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             )
 
         if self.llm.is_configured:
+            attempted = self._attempted_translate_ids
             needs_draft_translate = bool(
                 selected_draft
                 and any(
-                    (slot.get("recipe") and recipe_needs_translation(slot["recipe"]))
+                    (
+                        slot.get("recipe")
+                        and str(slot["recipe"].get("recipe_id") or "") not in attempted
+                        and recipe_needs_translation(slot["recipe"])
+                    )
                     or any(
-                        recipe_needs_translation(sug)
+                        str(sug.get("recipe_id") or "") not in attempted
+                        and recipe_needs_translation(sug)
                         for sug in (slot.get("suggestions") or [])
                     )
                     for slot in (selected_draft.get("slots") or [])
@@ -497,7 +504,8 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             unrated_need_tr = [
                 str(r["recipe_id"])
                 for r in unrated_recipes[:24]
-                if recipe_needs_translation(
+                if str(r["recipe_id"]) not in attempted
+                and recipe_needs_translation(
                     self.store.recipe_detail_cache.get(str(r["recipe_id"]), r)
                 )
             ]
@@ -526,11 +534,11 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 },
             },
             "pool_stats": {
-                "total": len(pool),
+                "total": self.store.recipe_pool_size,
                 "favorites_count": len(self.store.favorites_pool),
                 "cache_count": len(self.store.recipe_detail_cache),
                 "last_synced": self.store.last_synced,
-                "available_tags": sorted(all_tags)[:40],
+                "available_tags": available_tags,
                 "loved_recipes": loved_recipes,
                 "favorite_recipes": favorite_recipes,
                 "unrated_recipes": unrated_recipes,
@@ -749,6 +757,7 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 rid = str(tr.get("recipe_id") or "").strip()
                 if not rid or tr.get("translated_to") != "de":
                     continue
+                self._attempted_translate_ids.discard(rid)
                 translated_map[rid] = tr
                 self.store.put_cached_detail(tr)
                 cache_dirty = True
@@ -766,6 +775,12 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     self.store.favorites_pool[rid] = fav_copy
                     data_dirty = True
 
+            failed_ids = [rid for rid in to_translate if rid not in translated_map]
+            if failed_ids:
+                if len(self._attempted_translate_ids) > 2000:
+                    self._attempted_translate_ids.clear()
+                self._attempted_translate_ids.update(failed_ids)
+
         if cache_dirty:
             await self.store.async_save_detail_cache()
         if data_dirty:
@@ -780,18 +795,23 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if not draft or not self.llm.is_configured:
             return False
 
-        pool = self.store.recipe_pool
+        attempted = self._attempted_translate_ids
         needing: dict[str, dict[str, Any]] = {}
         for slot in draft.get("slots") or []:
             rec = slot.get("recipe")
             if rec and recipe_needs_translation(rec):
                 rid = str(rec.get("recipe_id") or "")
-                if rid and rid not in needing:
-                    needing[rid] = pool.get(rid, rec)
+                if rid and rid not in needing and rid not in attempted:
+                    needing[rid] = self.store.get_recipe(rid) or rec
             for sug in slot.get("suggestions") or []:
                 s_rid = str(sug.get("recipe_id") or "")
-                if s_rid and s_rid not in needing and recipe_needs_translation(sug):
-                    needing[s_rid] = pool.get(s_rid, sug)
+                if (
+                    s_rid
+                    and s_rid not in needing
+                    and s_rid not in attempted
+                    and recipe_needs_translation(sug)
+                ):
+                    needing[s_rid] = self.store.get_recipe(s_rid) or sug
         if not needing:
             return False
 
@@ -855,8 +875,9 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if not self.llm.is_configured:
             return
         for rid in recipe_ids or []:
-            if rid:
-                self._pending_translate_ids.add(str(rid))
+            rid_s = str(rid)
+            if rid_s and rid_s not in self._attempted_translate_ids:
+                self._pending_translate_ids.add(rid_s)
         if self._translate_task and not self._translate_task.done():
             return
         target_ws = week_start or self.store.selected_week_start
@@ -877,12 +898,15 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     self._schedule_stock_check()
                     self.async_set_updated_data(self.build_status_summary())
 
+            any_bg_translated = False
             while self._pending_translate_ids:
                 batch_ids: list[str] = []
                 while self._pending_translate_ids and len(batch_ids) < 4:
                     batch_ids.append(self._pending_translate_ids.pop())
                 batch_recipes = []
                 for rid in batch_ids:
+                    if rid in self._attempted_translate_ids:
+                        continue
                     rec = (
                         self.store.recipe_detail_cache.get(rid)
                         or self.store.favorites_pool.get(rid)
@@ -895,7 +919,9 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     batch_recipes, check_cache=False
                 )
                 if tr_map:
-                    self.async_set_updated_data(self.build_status_summary())
+                    any_bg_translated = True
+            if any_bg_translated:
+                self.async_set_updated_data(self.build_status_summary())
         except asyncio.CancelledError:
             raise
         except Exception as err:
@@ -913,7 +939,7 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 pass
 
         if should_sync:
-            has_cached_pool = bool(self.store.recipe_pool)
+            has_cached_pool = self.store.recipe_pool_size > 0
             try:
                 if has_cached_pool:
                     async with asyncio.timeout(30):
@@ -929,16 +955,22 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     raise UpdateFailed(f"Cookidoo nicht erreichbar: {err}") from err
                 _LOGGER.warning(
                     "Cookidoo favorites sync skipped/timed out during refresh (keeping %d cached recipes): %s",
-                    len(self.store.recipe_pool),
+                    self.store.recipe_pool_size,
                     err,
                 )
 
         if self.store.current_week_draft is not None and self.llm.is_configured:
             draft = self.store.current_week_draft
+            attempted = self._attempted_translate_ids
             has_untranslated = any(
-                (slot.get("recipe") and recipe_needs_translation(slot["recipe"]))
+                (
+                    slot.get("recipe")
+                    and str(slot["recipe"].get("recipe_id") or "") not in attempted
+                    and recipe_needs_translation(slot["recipe"])
+                )
                 or any(
-                    recipe_needs_translation(sug)
+                    str(sug.get("recipe_id") or "") not in attempted
+                    and recipe_needs_translation(sug)
                     for sug in (slot.get("suggestions") or [])
                 )
                 for slot in (draft.get("slots") or [])
@@ -1113,11 +1145,18 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                         for rid, rec in synced_favs.items()
                         if recipe_needs_translation(rec)
                     ]
-                    stale_cached = [
-                        rec
-                        for rec in list(self.store.recipe_detail_cache.values())
-                        if recipe_needs_translation(rec)
-                    ][:25]
+                    stale_cached = list(
+                        islice(
+                            (
+                                rec
+                                for rec in self.store.recipe_detail_cache.values()
+                                if recipe_needs_translation(rec)
+                                and str(rec.get("recipe_id") or "")
+                                not in self._attempted_translate_ids
+                            ),
+                            25,
+                        )
+                    )
                     if wait_for_translation and stale_cached:
                         await self._async_translate_recipes_if_needed(
                             stale_cached, check_cache=False
@@ -1161,7 +1200,7 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 if notify:
                     self.async_set_updated_data(self.build_status_summary())
         return {
-            "pool_size": len(self.store.recipe_pool),
+            "pool_size": self.store.recipe_pool_size,
             "favorites_count": len(self.store.favorites_pool),
             "last_synced": self.store.last_synced,
         }
@@ -2309,14 +2348,15 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                         rec = s.get("recipe")
                         if s.get("locked") and rec and rec.get("recipe_id"):
                             rid = str(rec["recipe_id"])
-                            pool_for_plan.setdefault(rid, self.store.recipe_pool.get(rid, rec))
+                            pool_for_plan.setdefault(rid, self.store.get_recipe(rid) or rec)
                     raw_ratio = self.store.taste_profile.get("discovery_ratio")
                     disc_ratio = int(raw_ratio if raw_ratio is not None else DEFAULT_DISCOVERY_RATIO)
                     if disc_ratio < 100:
                         for lid in self.store.taste_profile.get("loved_recipe_ids") or []:
                             lid_str = str(lid)
-                            if lid_str in self.store.recipe_pool:
-                                pool_for_plan.setdefault(lid_str, self.store.recipe_pool[lid_str])
+                            loved_rec = self.store.get_recipe(lid_str)
+                            if loved_rec is not None:
+                                pool_for_plan.setdefault(lid_str, loved_rec)
                 else:
                     pool_for_plan = combined_pool
 
@@ -2494,13 +2534,14 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             if active_rec and recipe_needs_translation(active_rec):
                 rid = str(active_rec.get("recipe_id") or "")
                 tr_map = await self._async_translate_recipes_if_needed(
-                    [self.store.recipe_pool.get(rid, active_rec)]
+                    [pool.get(rid, active_rec)]
                 )
                 if rid in tr_map and target_slot is not None:
                     target_slot["recipe"] = _slot_recipe_summary(tr_map[rid])
+                    pool[rid] = tr_map[rid]
                     refresh_draft_metadata(
                         draft,
-                        self.store.recipe_pool,
+                        pool,
                         self.store.taste_profile,
                         self.store.pantry_config,
                         self.store.cooking_history,
@@ -2850,6 +2891,7 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if rating == "ban" and draft:
             ws = str(draft.get("week_start") or "")
             swapped_any = False
+            pool_cache: dict[str, dict[str, Any]] | None = None
             for slot in list(draft.get("slots") or []):
                 rec = slot.get("recipe")
                 in_suggestions = any(
@@ -2857,11 +2899,13 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     for s in (slot.get("suggestions") or [])
                 )
                 if rec and rec.get("recipe_id") == recipe_id:
+                    if pool_cache is None:
+                        pool_cache = self.store.recipe_pool
                     slot["locked"] = False
                     swap_slot_recipe(
                         draft,
                         slot["day_key"],
-                        recipe_pool=self.store.recipe_pool,
+                        recipe_pool=pool_cache,
                         taste_profile=profile,
                         pantry_config=self.store.pantry_config,
                         cooking_history=self.store.cooking_history,
@@ -2873,9 +2917,11 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     )
                     swapped_any = True
                 elif in_suggestions:
+                    if pool_cache is None:
+                        pool_cache = self.store.recipe_pool
                     refresh_draft_metadata(
                         draft,
-                        self.store.recipe_pool,
+                        pool_cache,
                         profile,
                         self.store.pantry_config,
                         self.store.cooking_history,
@@ -2913,7 +2959,18 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         tags_lower = [t.strip().lower() for t in (filter_tags or []) if t.strip()]
 
         matches: list[tuple[int, dict[str, Any]]] = []
-        for rec in self.store.recipe_pool.values():
+        fav_ids = set(self.store.favorites_pool)
+
+        def _iter_pool():
+            for fid in fav_ids:
+                f_rec = self.store.get_recipe(fid)
+                if f_rec is not None:
+                    yield f_rec
+            for rid, c_rec in self.store.recipe_detail_cache.items():
+                if rid not in fav_ids:
+                    yield c_rec
+
+        for rec in _iter_pool():
             rid = str(rec.get("recipe_id") or "")
             if not rid or rid in banned_ids:
                 continue
@@ -3055,6 +3112,9 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 if str(c).strip()
             ]
 
+            pool_for_update = self.store.recipe_pool
+            fp_idx = self._fp_catalog_index()
+            out_of_stock = self._out_of_stock_terms()
             for slot in list(draft.get("slots") or []):
                 if slot.get("locked"):
                     continue
@@ -3088,22 +3148,22 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     swap_slot_recipe(
                         draft,
                         slot["day_key"],
-                        recipe_pool=self.store.recipe_pool,
+                        recipe_pool=pool_for_update,
                         taste_profile=self.store.taste_profile,
                         pantry_config=self.store.pantry_config,
                         cooking_history=self.store.cooking_history,
                         ingredient_cache=self.store.ingredient_cache,
                         mode="smart",
                         keep_suggestions=False,
-                        out_of_stock_terms=self._out_of_stock_terms(),
-                        flaschenpost_catalog_index=self._fp_catalog_index(),
+                        out_of_stock_terms=out_of_stock,
+                        flaschenpost_catalog_index=fp_idx,
                         extra_cooldown_ids=other_ids,
                     )
                 else:
                     sug_invalid = any(
                         str(sg.get("recipe_id") or "") in banned
                         or _recipe_contains_disliked(
-                            self.store.recipe_pool.get(str(sg.get("recipe_id") or ""), sg),
+                            pool_for_update.get(str(sg.get("recipe_id") or ""), sg),
                             disliked,
                         )
                         for sg in (slot.get("suggestions") or [])
@@ -3111,20 +3171,20 @@ class CookidooMealplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     if sug_invalid:
                         refresh_draft_metadata(
                             draft,
-                            self.store.recipe_pool,
+                            pool_for_update,
                             self.store.taste_profile,
                             self.store.pantry_config,
                             self.store.cooking_history,
                             ingredient_cache=self.store.ingredient_cache,
-                            out_of_stock_terms=self._out_of_stock_terms(),
-                            flaschenpost_catalog_index=self._fp_catalog_index(),
+                            out_of_stock_terms=out_of_stock,
+                            flaschenpost_catalog_index=fp_idx,
                             extra_cooldown_ids=other_ids,
                             force_refresh_suggestions_day=slot["day_key"],
                         )
 
             refresh_draft_metadata(
                 draft,
-                self.store.recipe_pool,
+                pool_for_update,
                 self.store.taste_profile,
                 self.store.pantry_config,
                 self.store.cooking_history,

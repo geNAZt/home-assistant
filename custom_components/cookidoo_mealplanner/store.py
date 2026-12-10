@@ -93,6 +93,15 @@ class CookidooMealplannerStore:
         self.ingredient_cache: dict[str, dict[str, Any]] = {}
         self.recipe_detail_cache: OrderedDict[str, dict[str, Any]] = OrderedDict()
         self.flaschenpost_catalog: dict[str, Any] = _default_flaschenpost_catalog()
+        self._translated_count: int = 0
+        self._cached_tags: list[str] | None = None
+
+    def _recompute_detail_cache_counters(self) -> None:
+        """Recompute cached translated count & invalidate derived tag cache."""
+        self._translated_count = sum(
+            1 for r in self.recipe_detail_cache.values() if r.get("translated_to") == "de"
+        )
+        self._cached_tags = None
 
     async def async_load(self) -> None:
         """Load persisted data from .storage."""
@@ -149,6 +158,7 @@ class CookidooMealplannerStore:
                 if isinstance(v, dict)
             }
 
+        self.recipe_detail_cache.clear()
         loaded_details = await self._detail_cache_store.async_load()
         if isinstance(loaded_details, dict):
             items = loaded_details.get("items")
@@ -163,6 +173,7 @@ class CookidooMealplannerStore:
                     val = items.get(rid)
                     if isinstance(val, dict):
                         self.recipe_detail_cache[rid] = dict(val)
+        self._recompute_detail_cache_counters()
 
         loaded_fp_cat = await self._fp_catalog_store.async_load()
         if isinstance(loaded_fp_cat, dict):
@@ -212,10 +223,18 @@ class CookidooMealplannerStore:
         rid = str(recipe.get("recipe_id") or "")
         if not rid:
             return
+        prev = self.recipe_detail_cache.get(rid)
+        if prev is not None and prev.get("translated_to") == "de":
+            self._translated_count = max(0, self._translated_count - 1)
         self.recipe_detail_cache[rid] = dict(recipe)
+        if recipe.get("translated_to") == "de":
+            self._translated_count += 1
         self.recipe_detail_cache.move_to_end(rid)
         while len(self.recipe_detail_cache) > RECIPE_DETAIL_CACHE_MAX_SIZE:
-            self.recipe_detail_cache.popitem(last=False)
+            _, evicted = self.recipe_detail_cache.popitem(last=False)
+            if evicted.get("translated_to") == "de":
+                self._translated_count = max(0, self._translated_count - 1)
+        self._cached_tags = None
 
     @property
     def favorites_pool(self) -> dict[str, dict[str, Any]]:
@@ -225,6 +244,51 @@ class CookidooMealplannerStore:
     @favorites_pool.setter
     def favorites_pool(self, value: dict[str, dict[str, Any]]) -> None:
         self.data["favorites_pool"] = value
+        self._cached_tags = None
+
+    @property
+    def recipe_pool_size(self) -> int:
+        """Return total unique recipes across detail cache + favorites without copying the pool."""
+        extra_favs = sum(
+            1 for rid in self.favorites_pool if rid not in self.recipe_detail_cache
+        )
+        return len(self.recipe_detail_cache) + extra_favs
+
+    @property
+    def translated_count(self) -> int:
+        """Return O(1) count of German-translated recipes in recipe_detail_cache."""
+        return self._translated_count
+
+    def get_recipe(self, rid: str) -> dict[str, Any] | None:
+        """Return merged recipe dict for a single recipe_id without copying the full pool."""
+        cached = self.recipe_detail_cache.get(rid)
+        fav = self.favorites_pool.get(rid)
+        if cached is not None and fav is not None:
+            merged = dict(cached)
+            merged["is_favorite"] = True
+            if fav.get("collections"):
+                merged["collections"] = list(fav["collections"])
+            return merged
+        if cached is not None:
+            return cached
+        if fav is not None:
+            fav_copy = dict(fav)
+            fav_copy["is_favorite"] = True
+            return fav_copy
+        return None
+
+    def get_available_tags(self, limit: int = 40) -> list[str]:
+        """Return cached sorted unique category/collection tags across cache and favorites."""
+        if self._cached_tags is None:
+            all_tags: set[str] = set()
+            for rec in self.recipe_detail_cache.values():
+                all_tags.update(str(c) for c in (rec.get("categories") or []) if c)
+                all_tags.update(str(c) for c in (rec.get("collections") or []) if c)
+            for rec in self.favorites_pool.values():
+                all_tags.update(str(c) for c in (rec.get("categories") or []) if c)
+                all_tags.update(str(c) for c in (rec.get("collections") or []) if c)
+            self._cached_tags = sorted(all_tags)
+        return self._cached_tags[:limit]
 
     @property
     def recipe_pool(self) -> dict[str, dict[str, Any]]:
