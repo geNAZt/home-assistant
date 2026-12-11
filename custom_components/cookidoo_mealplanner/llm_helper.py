@@ -400,11 +400,11 @@ class LocalLlmHelper:
         }
 
         res = await self._chat_json(
-            system_prompt, payload, timeout_seconds=60.0, purpose="translate"
+            system_prompt, payload, timeout_seconds=300.0, purpose="translate"
         )
         if not res:
             res = await self._chat_json(
-                system_prompt, payload, timeout_seconds=60.0, purpose="translate"
+                system_prompt, payload, timeout_seconds=300.0, purpose="translate"
             )
         if not res:
             _LOGGER.warning(
