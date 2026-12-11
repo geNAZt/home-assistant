@@ -111,14 +111,20 @@ class CatalogCrawlerMixin:
         llm_queries: list[str] = []
         if self.llm.is_configured:
             try:
-                loved_examples, banned_examples = self._loved_and_banned_examples()
-                llm_queries = await self.llm.async_expand_search_queries(
-                    taste_profile,
-                    count=6,
-                    loved_examples=loved_examples,
-                    banned_examples=banned_examples,
-                    virtual_pantry=vp_items,
-                )
+                # Use the SQLite-cached search terms (cron-driven); refreshes in the background
+                # when the underlying data changed, without blocking the caller.
+                cached = await self.get_cached_search_queries()
+                if cached:
+                    llm_queries = list(cached)
+                else:
+                    loved_examples, banned_examples = self._loved_and_banned_examples()
+                    llm_queries = await self.llm.async_expand_search_queries(
+                        taste_profile,
+                        count=6,
+                        loved_examples=loved_examples,
+                        banned_examples=banned_examples,
+                        virtual_pantry=vp_items,
+                    )
             except Exception as err:
                 _LOGGER.debug("LLM query expansion skipped: %s", err)
 

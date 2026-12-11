@@ -179,9 +179,43 @@ export const CARD_STYLES = `
         color: var(--mp-green);
       }
 
+      .status-pill.rank-loading {
+        background: rgba(124, 58, 237, 0.14);
+        color: #6d28d9;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
+
+      .spinner {
+        display: inline-block;
+        width: 14px;
+        height: 14px;
+        border-radius: 50%;
+        border: 2px solid currentColor;
+        border-right-color: transparent;
+        animation: cookidoo-spin 0.8s linear infinite;
+        flex: 0 0 auto;
+      }
+
+      .spinner-sm {
+        width: 12px;
+        height: 12px;
+        border-width: 2px;
+        vertical-align: -2px;
+        margin-right: 6px;
+      }
+
+      @keyframes cookidoo-spin {
+        to { transform: rotate(360deg); }
+      }
+
       .status-pill.generating {
         background: rgba(59, 130, 246, 0.14);
         color: #2563eb;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
       }
 
       .pool-meta {

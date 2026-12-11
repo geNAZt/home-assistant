@@ -59,9 +59,12 @@ export function renderTabWeek(card) {
   const slots = draft?.slots || [];
   const weekTitleLabel = draft?.week_label || state?.selected_week_label || "";
 
+  const isRanking = !!state?.is_ranking;
   const statusBadge =
-    status === "generating" || status === "syncing"
-      ? `<span class="status-pill generating">⏳ Durchsuche Cookidoo-Katalog…</span>`
+    isRanking
+      ? `<span class="status-pill rank-loading"><span class="spinner" aria-hidden="true"></span> KI bewertet Vorschläge…</span>`
+      : status === "generating" || status === "syncing"
+      ? `<span class="status-pill generating"><span class="spinner" aria-hidden="true"></span> Durchsuche Cookidoo-Katalog…</span>`
       : status === "committed"
       ? `<span class="status-pill committed">✅ Eingeplant auf Thermomix & Flaschenpost</span>`
       : status === "empty"
@@ -85,7 +88,7 @@ export function renderTabWeek(card) {
             🔄 Favoriten-Sync
           </button>
           <button class="btn btn-primary" data-action="generate-week" ${card._busy ? "disabled" : ""}>
-            ${card._busy ? "⏳ Erstelle…" : "🎲 Neue Vorschläge"}
+            ${card._busy ? (isRanking ? `<span class="spinner spinner-sm" aria-hidden="true"></span> Bewerte…` : "⏳ Erstelle…") : "🎲 Neue Vorschläge"}
           </button>
         </div>
       </div>
@@ -1312,6 +1315,22 @@ function prettyAuditText(text) {
   }
 }
 
+function renderSearchTermsStatus(st) {
+  if (!st) return "";
+  const generatedAt = st.generated_at ? formatAuditTime(st.generated_at) : null;
+  const queries = (st.queries || []).filter(Boolean);
+  const stale = st.is_stale ? `<span class="status-pill draft">veraltet</span>` : (queries.length ? `<span class="status-pill committed">aktuell</span>` : "");
+  return `
+      <div class="audit-translation">
+        <div class="audit-translation-title">🔎 Suchbegriffe ${stale}</div>
+        <div class="audit-translation-meta">
+          ${queries.length ? `<span>${queries.map((q) => `<code>${esc(q)}</code>`).join(" · ")}</span>` : `<span>Noch keine Suchbegriffe generiert</span>`}
+          <span>Letzte Regeneration: ${generatedAt ? esc(generatedAt) : "noch keiner"}${st.error ? ` · Fehler: ${esc(st.error)}` : ""}</span>
+        </div>
+      </div>
+    `;
+}
+
 function renderAuditTranslationStatus(tr) {
   if (!tr) return "";
   const lastRun = tr.last_finished_at || tr.last_started_at;
@@ -1419,11 +1438,16 @@ export function renderTabAudit(card) {
           <button class="btn btn-sm" data-action="audit-run-translation" ${
             busy || !data?.llm_enabled ? "disabled" : ""
           } title="Startet sofort einen Hintergrund-Übersetzungslauf">🌐 Jetzt übersetzen</button>
+          <button class="btn btn-sm" data-action="audit-refresh-search-terms" ${
+            busy || !data?.llm_enabled ? "disabled" : ""
+          } title="Erzeugt Suchbegriffe sofort neu (hintergrundbasiert, ~6 Anfragen)">🔎 Suchbegriffe neu</button>
           <button class="btn btn-sm" data-action="audit-clear" ${busy || !entries.length ? "disabled" : ""}>🗑️ Leeren</button>
         </div>
       </div>
 
       ${renderAuditTranslationStatus(data?.translation)}
+
+      ${renderSearchTermsStatus(data?.search_terms)}
 
       ${
         !data

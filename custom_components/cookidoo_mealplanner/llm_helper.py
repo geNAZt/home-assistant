@@ -736,7 +736,7 @@ class LocalLlmHelper:
             "candidates": compact_candidates,
         }
 
-        res = await self._chat_json(system_prompt, payload, timeout_seconds=25.0, purpose="rank_week")
+        res = await self._chat_json(system_prompt, payload, timeout_seconds=60.0, purpose="rank_week")
         if not res:
             return None
         selected = res.get("selected_recipe_ids")

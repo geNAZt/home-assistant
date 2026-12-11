@@ -885,6 +885,34 @@ async def ws_run_translation_sweep(
         connection.send_error(msg["id"], "error", str(err))
 
 
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "cookidoo_mealplanner/refresh_search_terms",
+        vol.Optional("config_entry_id"): str,
+    }
+)
+@websocket_api.async_response
+async def ws_refresh_search_terms(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Force regeneration of cached search terms now (non-blocking kickoff)."""
+    try:
+        coord = resolve_coordinator(hass, msg.get("config_entry_id"))
+        started = coord.schedule_search_terms_refresh()
+        connection.send_result(
+            msg["id"],
+            {
+                "started": started,
+                "search_terms": dict(getattr(coord, "_search_terms_summary_cache", None) or {}),
+            },
+        )
+    except Exception as err:
+        _LOGGER.exception("Error in cookidoo_mealplanner/refresh_search_terms: %s", err)
+        connection.send_error(msg["id"], "error", str(err))
+
+
 def async_register_websocket_commands(hass: HomeAssistant) -> None:
     """Register all Cookidoo Mealplanner WebSocket commands once."""
     if hass.data.get(f"{DOMAIN}_ws_registered"):
@@ -918,4 +946,5 @@ def async_register_websocket_commands(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_get_llm_log)
     websocket_api.async_register_command(hass, ws_clear_llm_log)
     websocket_api.async_register_command(hass, ws_run_translation_sweep)
+    websocket_api.async_register_command(hass, ws_refresh_search_terms)
     hass.data[f"{DOMAIN}_ws_registered"] = True

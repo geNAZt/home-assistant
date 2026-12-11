@@ -61,6 +61,7 @@ class CookidooMealplannerStatusSensor(
         """Return lightweight summary attributes (no large arrays)."""
         summary = self.coordinator.build_status_summary()
         return {
+            "is_ranking": summary.get("is_ranking", False),
             "week_label": summary["week_label"],
             "week_start": summary["week_start"],
             "planned_count": summary["planned_count"],

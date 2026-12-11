@@ -94,6 +94,7 @@ from .planner import (
 )
 from .stock_sync import FlaschenpostStockMixin
 from .store import CookidooMealplannerStore
+from .search_terms_cron import SearchTermsCronMixin
 from .translation import TranslationLlmMixin
 
 _LOGGER = logging.getLogger(__name__)
@@ -119,6 +120,7 @@ def resolve_coordinator(
 class CookidooMealplannerCoordinator(
     CatalogCrawlerMixin,
     TranslationLlmMixin,
+    SearchTermsCronMixin,
     FlaschenpostStockMixin,
     DataUpdateCoordinator[dict[str, Any]],
 ):
@@ -151,6 +153,7 @@ class CookidooMealplannerCoordinator(
         self.llm = llm
         self.llm_audit = llm_audit or LlmAuditLog(None, entry.entry_id)
         self.is_generating = False
+        self.is_ranking = False
         self.is_syncing = False
         self.is_crawling = False
         self.is_syncing_fp_catalog = False
@@ -162,6 +165,15 @@ class CookidooMealplannerCoordinator(
         self._cron_task: asyncio.Task[None] | None = None
         self._auto_plan_task: asyncio.Task[None] | None = None
         self._auto_plan_pending: set[str] = set()
+        self._search_terms_storage = None
+        self._search_terms_task: asyncio.Task[None] | None = None
+        self._search_terms_cron_unsub: Callable[[], None] | None = None
+        self._search_terms_summary_cache: dict[str, Any] = {
+            "queries": [],
+            "generated_at": None,
+            "is_stale": False,
+            "error": None,
+        }
         self._cron_unsub: Callable[[], None] | None = None
         self._translate_cron_unsub: Callable[[], None] | None = None
         self._pending_translate_ids: set[str] = set()
@@ -246,6 +258,7 @@ class CookidooMealplannerCoordinator(
             "max_entries": self.llm_audit.max_entries,
             "llm_enabled": self.llm.is_configured,
             "translation": self.translation_status(),
+            "search_terms": dict(getattr(self, "_search_terms_summary_cache", None) or {"queries": [], "generated_at": None, "is_stale": False, "error": None}),
         }
 
     async def async_clear_llm_log(self) -> None:
@@ -264,14 +277,18 @@ class CookidooMealplannerCoordinator(
 
     async def async_shutdown(self) -> None:
         """Cancel background cron timers and any in-flight background tasks on unload."""
-        for attr in ("_cron_unsub", "_translate_cron_unsub"):
-            unsub = getattr(self, attr)
+        for attr in ("_cron_unsub", "_translate_cron_unsub", "_search_terms_cron_unsub"):
+            unsub = getattr(self, attr, None)
             if unsub is not None:
                 try:
                     unsub()
                 except Exception:
                     pass
                 setattr(self, attr, None)
+        try:
+            await self.async_shutdown_search_terms()
+        except Exception:
+            pass
         for task in (
             self._cron_task,
             self._stock_task,
@@ -279,6 +296,7 @@ class CookidooMealplannerCoordinator(
             self._replenish_task,
             self._translate_task,
             self._auto_plan_task,
+            self._search_terms_task,
         ):
             if task and not task.done():
                 task.cancel()
@@ -326,6 +344,7 @@ class CookidooMealplannerCoordinator(
 
     def build_status_summary(self) -> dict[str, Any]:
         """Build lightweight status & attributes dict for HA sensor (never stores big pools)."""
+        is_ranking = bool(getattr(self, "is_ranking", False))
         draft = self.store.current_week_draft or {}
         slots = draft.get("slots") or []
         planned_count = sum(1 for s in slots if s.get("recipe"))
@@ -337,6 +356,7 @@ class CookidooMealplannerCoordinator(
         crawler_cfg = self.store.crawler_config
         return {
             "status": self.get_status(),
+            "is_ranking": is_ranking,
             "week_label": week_label,
             "week_start": week_start,
             "planned_count": planned_count,
@@ -734,6 +754,7 @@ class CookidooMealplannerCoordinator(
 
         return {
             "status": self.get_status(),
+            "is_ranking": bool(getattr(self, "is_ranking", False)),
             "selected_week_start": selected_ws,
             "selected_week_label": selected_label,
             "available_weeks": available_weeks,
@@ -773,6 +794,7 @@ class CookidooMealplannerCoordinator(
                 "clear_calendar_on_commit": self.clear_calendar_on_commit,
                 "llm_enabled": self.llm.is_configured,
             },
+            "search_terms": dict(getattr(self, "_search_terms_summary_cache", None) or {"queries": [], "generated_at": None, "is_stale": False, "error": None}),
         }
 
     async def _async_update_data(self) -> dict[str, Any]:
@@ -1198,17 +1220,25 @@ class CookidooMealplannerCoordinator(
                             reverse=True,
                         )
                         loved_examples, banned_examples = self._loved_and_banned_examples()
-                        llm_res = await self.llm.async_rank_and_curate_week(
-                            candidates=pre_ranked[:42],
-                            taste_profile=self.store.taste_profile,
-                            needed_count=needed,
-                            locked_recipes=locked_recipes,
-                            loved_examples=loved_examples,
-                            banned_examples=banned_examples,
-                            virtual_pantry=filter_virtual_pantry_for_week(
-                                vp_items, ws_iso
-                            ),
-                        )
+                        self.is_ranking = True
+                        if notify:
+                            self.async_set_updated_data(self.build_status_summary())
+                        try:
+                            llm_res = await self.llm.async_rank_and_curate_week(
+                                candidates=pre_ranked[:42],
+                                taste_profile=self.store.taste_profile,
+                                needed_count=needed,
+                                locked_recipes=locked_recipes,
+                                loved_examples=loved_examples,
+                                banned_examples=banned_examples,
+                                virtual_pantry=filter_virtual_pantry_for_week(
+                                    vp_items, ws_iso
+                                ),
+                            )
+                        finally:
+                            self.is_ranking = False
+                            if notify:
+                                self.async_set_updated_data(self.build_status_summary())
                         if llm_res:
                             llm_ids, llm_notes = llm_res
 

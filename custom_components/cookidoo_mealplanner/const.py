@@ -62,6 +62,10 @@ TRANSLATION_CRON_BATCH_SIZE = 12
 # Failed translations are retried by the cron after this cooldown
 TRANSLATION_RETRY_AFTER = timedelta(hours=24)
 
+# LLM search-term expansion cron (re-generates only when data changed)
+SEARCH_TERMS_CRON_INTERVAL = timedelta(minutes=30)
+SEARCH_TERMS_CRON_STARTUP_DELAY_SECONDS = 45
+
 # Number of weeks after the opened/current week that are planned automatically
 AUTO_PLAN_LOOKAHEAD_WEEKS = 3
 

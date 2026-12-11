@@ -105,7 +105,7 @@ class CookidooMealplannerCard extends HTMLElement {
 
     const statusEntity = hass?.states?.["sensor.cookidoo_mealplanner_status"];
     const statusStamp = statusEntity
-      ? `${statusEntity.state}|${statusEntity.last_updated}|${statusEntity.attributes?.to_buy_count}|${statusEntity.attributes?.recipe_pool_size}|${statusEntity.attributes?.translated_count}|${statusEntity.attributes?.crawl_last_batch_new}|${statusEntity.attributes?.crawl_completed_passes}|${statusEntity.attributes?.cron_enabled}|${statusEntity.attributes?.fp_catalog_product_count}|${statusEntity.attributes?.fp_catalog_syncing}`
+      ? `${statusEntity.state}|${statusEntity.last_updated}|${statusEntity.attributes?.is_ranking}|${statusEntity.attributes?.to_buy_count}|${statusEntity.attributes?.recipe_pool_size}|${statusEntity.attributes?.translated_count}|${statusEntity.attributes?.crawl_last_batch_new}|${statusEntity.attributes?.crawl_completed_passes}|${statusEntity.attributes?.cron_enabled}|${statusEntity.attributes?.fp_catalog_product_count}|${statusEntity.attributes?.fp_catalog_syncing}`
       : null;
 
     if (firstSet) {
@@ -1116,6 +1116,30 @@ class CookidooMealplannerCard extends HTMLElement {
           this._auditLoading = false;
           this._render();
         }
+        break;
+      }
+      case "audit-refresh-search-terms": {
+        try {
+          const resp = await this._hass.callWS({ type: "cookidoo_mealplanner/refresh_search_terms" });
+          if (resp?.search_terms) {
+            if (!this._auditData) this._auditData = {};
+            this._auditData.search_terms = resp.search_terms;
+          }
+          this._showToast(
+            resp?.started
+              ? "Suchbegriffe werden neu generiert 🔎"
+              : "Suchbegriffe: bereits läuft oder LLM beschäftigt"
+          );
+          // Re-fetch shortly after kickoff so the status section shows fresh data.
+          if (resp?.started) {
+            setTimeout(() => {
+              if (this._activeTab === "audit") this._fetchAuditLog(true);
+            }, 6000);
+          }
+        } catch (err) {
+          this._showToast(`Fehler: ${err?.message || err}`, true);
+        }
+        this._render();
         break;
       }
       case "audit-run-translation": {
