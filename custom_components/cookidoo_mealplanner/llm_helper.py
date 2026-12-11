@@ -555,7 +555,7 @@ class LocalLlmHelper:
             ],
         }
         res = await self._chat_json(
-            system_prompt, payload, timeout_seconds=12.0, purpose="expand_queries"
+            system_prompt, payload, timeout_seconds=30.0, purpose="expand_queries"
         )
         if not res:
             return []
