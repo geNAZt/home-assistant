@@ -1,0 +1,28 @@
+- alias: christmas switch folgt wohnzimmer licht
+  id: wohnzimmer_christmas_follows_licht
+  mode: restart
+  trigger:
+    - platform: state
+      entity_id: light.licht_wohnzimmer_virtuell
+      to: "on"
+      id: licht_an
+    - platform: state
+      entity_id: light.licht_wohnzimmer_virtuell
+      to: "off"
+      id: licht_aus
+  action:
+    - choose:
+        - conditions:
+            - condition: trigger
+              id: licht_an
+          sequence:
+            - service: switch.turn_on
+              target:
+                entity_id: switch.wohnzimmer_christmas
+        - conditions:
+            - condition: trigger
+              id: licht_aus
+          sequence:
+            - service: switch.turn_off
+              target:
+                entity_id: switch.wohnzimmer_christmas
