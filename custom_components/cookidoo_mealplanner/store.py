@@ -12,6 +12,7 @@ from homeassistant.helpers.storage import Store
 
 from .const import (
     DEFAULT_CRAWLER_CONFIG,
+    DEFAULT_LLM_CONFIG,
     DEFAULT_PANTRY_CONFIG,
     DEFAULT_TASTE_PROFILE,
     RECIPE_DETAIL_CACHE_MAX_SIZE,
@@ -52,6 +53,7 @@ def _default_data() -> dict[str, Any]:
         "pantry_config": deepcopy(DEFAULT_PANTRY_CONFIG),
         "virtual_pantry": [],
         "crawler_config": deepcopy(DEFAULT_CRAWLER_CONFIG),
+        "llm_config": deepcopy(DEFAULT_LLM_CONFIG),
         "catalog_crawl_state": _default_crawl_state(),
         "week_drafts": {},
         "selected_week_start": None,
@@ -98,6 +100,7 @@ class CookidooMealplannerStore:
                 "pantry_config",
                 "virtual_pantry",
                 "crawler_config",
+                "llm_config",
                 "catalog_crawl_state",
                 "week_drafts",
                 "selected_week_start",
@@ -115,6 +118,8 @@ class CookidooMealplannerStore:
                 merged["virtual_pantry"] = []
             for pk, pv in DEFAULT_CRAWLER_CONFIG.items():
                 merged["crawler_config"].setdefault(pk, deepcopy(pv))
+            for pk, pv in DEFAULT_LLM_CONFIG.items():
+                merged["llm_config"].setdefault(pk, deepcopy(pv))
             for pk, pv in _default_crawl_state().items():
                 merged["catalog_crawl_state"].setdefault(pk, pv)
 
@@ -303,6 +308,15 @@ class CookidooMealplannerStore:
         if not isinstance(cfg, dict):
             cfg = deepcopy(DEFAULT_CRAWLER_CONFIG)
             self.data["crawler_config"] = cfg
+        return cfg
+
+    @property
+    def llm_config(self) -> dict[str, Any]:
+        """Return LLM usage settings (pause switch + cron intervals)."""
+        cfg = self.data.get("llm_config")
+        if not isinstance(cfg, dict):
+            cfg = deepcopy(DEFAULT_LLM_CONFIG)
+            self.data["llm_config"] = cfg
         return cfg
 
     @property

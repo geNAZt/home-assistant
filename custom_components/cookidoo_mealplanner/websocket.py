@@ -841,6 +841,37 @@ async def ws_get_llm_log(
 
 @websocket_api.websocket_command(
     {
+        vol.Required("type"): "cookidoo_mealplanner/update_llm_config",
+        vol.Optional("paused"): bool,
+        vol.Optional("translation_cron"): str,
+        vol.Optional("search_terms_cron"): str,
+        vol.Optional("config_entry_id"): str,
+    }
+)
+@websocket_api.async_response
+async def ws_update_llm_config(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Pause/resume LLM usage and set the interval of the LLM crons."""
+    try:
+        coord = resolve_coordinator(hass, msg.get("config_entry_id"))
+        await coord.async_update_llm_config(
+            paused=msg.get("paused"),
+            translation_cron=msg.get("translation_cron"),
+            search_terms_cron=msg.get("search_terms_cron"),
+        )
+        connection.send_result(msg["id"], coord.get_llm_log())
+    except ValueError as err:
+        connection.send_error(msg["id"], "invalid_cron", str(err))
+    except Exception as err:
+        _LOGGER.exception("Error in cookidoo_mealplanner/update_llm_config: %s", err)
+        connection.send_error(msg["id"], "error", str(err))
+
+
+@websocket_api.websocket_command(
+    {
         vol.Required("type"): "cookidoo_mealplanner/clear_llm_log",
         vol.Optional("config_entry_id"): str,
     }
@@ -945,6 +976,7 @@ def async_register_websocket_commands(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_commit_week)
     websocket_api.async_register_command(hass, ws_get_llm_log)
     websocket_api.async_register_command(hass, ws_clear_llm_log)
+    websocket_api.async_register_command(hass, ws_update_llm_config)
     websocket_api.async_register_command(hass, ws_run_translation_sweep)
     websocket_api.async_register_command(hass, ws_refresh_search_terms)
     hass.data[f"{DOMAIN}_ws_registered"] = True

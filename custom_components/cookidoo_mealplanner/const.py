@@ -66,6 +66,13 @@ TRANSLATION_RETRY_AFTER = timedelta(hours=24)
 SEARCH_TERMS_CRON_INTERVAL = timedelta(minutes=30)
 SEARCH_TERMS_CRON_STARTUP_DELAY_SECONDS = 45
 
+# User-controllable LLM usage: global pause switch + cron expressions of the LLM crons
+DEFAULT_LLM_CONFIG: dict[str, object] = {
+    "paused": False,
+    "translation_cron": f"*/{int(TRANSLATION_CRON_INTERVAL.total_seconds() // 60)} * * * *",
+    "search_terms_cron": f"*/{int(SEARCH_TERMS_CRON_INTERVAL.total_seconds() // 60)} * * * *",
+}
+
 # Number of weeks after the opened/current week that are planned automatically
 AUTO_PLAN_LOOKAHEAD_WEEKS = 3
 

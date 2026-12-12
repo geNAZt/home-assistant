@@ -26,6 +26,7 @@ from .catalog_search import (
 )
 from .const import (
     AUTO_PLAN_LOOKAHEAD_WEEKS,
+    DEFAULT_LLM_CONFIG,
     CONF_AUTO_ADD_TO_CART,
     CONF_CLEAR_CALENDAR_ON_COMMIT,
     CONF_COUNTRY,
@@ -92,6 +93,7 @@ from .planner import (
     score_recipe_for_slot,
     swap_slot_recipe,
 )
+from .cron import validate_cron
 from .stock_sync import FlaschenpostStockMixin
 from .store import CookidooMealplannerStore
 from .search_terms_cron import SearchTermsCronMixin
@@ -151,6 +153,7 @@ class CookidooMealplannerCoordinator(
             cookidoo_client.cookidoo, cookidoo_client.session
         )
         self.llm = llm
+        self.llm.paused = bool(store.llm_config.get("paused"))
         self.llm_audit = llm_audit or LlmAuditLog(None, entry.entry_id)
         self.is_generating = False
         self.is_ranking = False
@@ -249,7 +252,55 @@ class CookidooMealplannerCoordinator(
     def refresh_settings_from_entry(self) -> None:
         """Refresh LLM client when options change."""
         self.llm = self._build_llm(self.hass, self.config_entry, audit_log=self.llm_audit)
+        self.llm.paused = bool(store.llm_config.get("paused"))
+        self.llm_audit = llm_audit or LlmAuditLog(None, entry.entry_id)
         self.async_set_updated_data(self.build_status_summary())
+
+    def _llm_cron_expr(self, key: str) -> str:
+        """Return the stored cron expression for `key`, falling back to the default if invalid."""
+        raw = str(self.store.llm_config.get(key) or "")
+        try:
+            return validate_cron(raw)
+        except ValueError:
+            _LOGGER.warning("Invalid cron %r for %s, using default", raw, key)
+            return str(DEFAULT_LLM_CONFIG[key])
+
+    def get_llm_config(self) -> dict[str, Any]:
+        """Return the user-controllable LLM usage settings."""
+        cfg = self.store.llm_config
+        return {
+            "paused": bool(cfg.get("paused")),
+            "translation_cron": str(cfg.get("translation_cron") or ""),
+            "search_terms_cron": str(cfg.get("search_terms_cron") or ""),
+            "has_endpoint": self.llm.has_endpoint,
+        }
+
+    async def async_update_llm_config(
+        self,
+        *,
+        paused: bool | None = None,
+        translation_cron: str | None = None,
+        search_terms_cron: str | None = None,
+    ) -> dict[str, Any]:
+        """Persist LLM pause switch / cron expressions and reschedule the LLM crons.
+
+        Raises ValueError for invalid cron expressions (nothing is saved then).
+        """
+        cfg = self.store.llm_config
+        new_translation = validate_cron(translation_cron) if translation_cron is not None else None
+        new_search = validate_cron(search_terms_cron) if search_terms_cron is not None else None
+        if paused is not None:
+            cfg["paused"] = bool(paused)
+        if new_translation is not None:
+            cfg["translation_cron"] = new_translation
+        if new_search is not None:
+            cfg["search_terms_cron"] = new_search
+        self.llm.paused = bool(cfg.get("paused"))
+        await self.store.async_save_data()
+        self.start_translation_cron()
+        self.start_search_terms_cron()
+        self.async_set_updated_data(self.build_status_summary())
+        return self.get_llm_config()
 
     def get_llm_log(self, limit: int | None = None) -> dict[str, Any]:
         """Return the last LLM conversations (newest first) for the Audit tab."""
@@ -257,6 +308,7 @@ class CookidooMealplannerCoordinator(
             "entries": self.llm_audit.entries(limit),
             "max_entries": self.llm_audit.max_entries,
             "llm_enabled": self.llm.is_configured,
+            "llm_config": self.get_llm_config(),
             "translation": self.translation_status(),
             "search_terms": dict(getattr(self, "_search_terms_summary_cache", None) or {"queries": [], "generated_at": None, "is_stale": False, "error": None}),
         }
@@ -793,6 +845,7 @@ class CookidooMealplannerCoordinator(
                 "default_auto_add_to_cart": self.default_auto_add_to_cart,
                 "clear_calendar_on_commit": self.clear_calendar_on_commit,
                 "llm_enabled": self.llm.is_configured,
+                "llm_config": self.get_llm_config(),
             },
             "search_terms": dict(getattr(self, "_search_terms_summary_cache", None) or {"queries": [], "generated_at": None, "is_stale": False, "error": None}),
         }

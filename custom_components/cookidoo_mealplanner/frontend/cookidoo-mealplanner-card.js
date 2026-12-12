@@ -705,6 +705,24 @@ class CookidooMealplannerCard extends HTMLElement {
     }
   }
 
+  async _saveLlmConfig(patch) {
+    if (!this._hass) return;
+    try {
+      this._auditData = await this._hass.callWS({
+        type: "cookidoo_mealplanner/update_llm_config",
+        ...patch,
+      });
+      if ("paused" in patch) {
+        this._showToast(patch.paused ? "LLM pausiert ⏸️" : "LLM fortgesetzt ▶️");
+      } else {
+        this._showToast("LLM-Cron aktualisiert ✓");
+      }
+    } catch (err) {
+      this._showToast(`Fehler: ${err?.message || err}`, true);
+    }
+    this._render();
+  }
+
   async _flushDirtyProfileIfNeeded() {
     if (this._profileDirty && this._profileDraft && this._pantryDraft) {
       await this._saveProfile(false, false);
@@ -887,6 +905,15 @@ class CookidooMealplannerCard extends HTMLElement {
     root.addEventListener("change", (ev) => {
       const target = resolveElement(ev.target);
       if (!target) return;
+
+      if (target.dataset?.action === "audit-llm-translation-cron") {
+        this._saveLlmConfig({ translation_cron: target.value.trim() });
+        return;
+      }
+      if (target.dataset?.action === "audit-llm-search-cron") {
+        this._saveLlmConfig({ search_terms_cron: target.value.trim() });
+        return;
+      }
 
       if (target.id === "picker-rating-select") {
         if (!this._pickerModal) return;
@@ -1140,6 +1167,10 @@ class CookidooMealplannerCard extends HTMLElement {
           this._showToast(`Fehler: ${err?.message || err}`, true);
         }
         this._render();
+        break;
+      }
+      case "audit-llm-toggle-pause": {
+        await this._saveLlmConfig({ paused: !this._auditData?.llm_config?.paused });
         break;
       }
       case "audit-run-translation": {

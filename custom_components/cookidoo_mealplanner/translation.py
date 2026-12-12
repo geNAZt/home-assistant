@@ -18,6 +18,7 @@ from .const import (
     TRANSLATION_CRON_STARTUP_DELAY_SECONDS,
     TRANSLATION_RETRY_AFTER,
 )
+from .cron import async_track_cron
 from .llm_helper import recipe_needs_translation
 from .planner import _slot_recipe_summary, _suggestion_preview
 
@@ -328,8 +329,8 @@ class TranslationLlmMixin:
             self.schedule_translation_sweep()
 
         try:
-            self._translate_cron_unsub = async_track_time_interval(
-                self.hass, _on_translate_tick, TRANSLATION_CRON_INTERVAL
+            self._translate_cron_unsub = async_track_cron(
+                self.hass, self._llm_cron_expr("translation_cron"), _on_translate_tick
             )
         except Exception as err:
             _LOGGER.debug("Translation cron timer registration skipped: %s", err)

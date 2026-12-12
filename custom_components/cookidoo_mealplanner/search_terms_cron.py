@@ -10,7 +10,7 @@ import asyncio
 import hashlib
 import json
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.core import callback
@@ -20,6 +20,7 @@ from .const import (
     SEARCH_TERMS_CRON_INTERVAL,
     SEARCH_TERMS_CRON_STARTUP_DELAY_SECONDS,
 )
+from .cron import async_track_cron
 from .normalizer import filter_virtual_pantry_for_week
 from .search_terms import SearchTermsSqliteStorage
 
@@ -127,6 +128,8 @@ class SearchTermsCronMixin:
 
         @callback
         def _on_search_terms_tick(_now: datetime | None = None) -> None:
+            if not self.llm.is_configured:
+                return
             if self.is_generating or self.is_syncing:
                 return
             task = getattr(self, "_search_terms_task", None)
@@ -138,8 +141,8 @@ class SearchTermsCronMixin:
             )
 
         try:
-            self._search_terms_cron_unsub = async_track_time_interval(
-                self.hass, _on_search_terms_tick, SEARCH_TERMS_CRON_INTERVAL
+            self._search_terms_cron_unsub = async_track_cron(
+                self.hass, self._llm_cron_expr("search_terms_cron"), _on_search_terms_tick
             )
         except Exception as err:
             _LOGGER.debug("Search-terms cron timer registration skipped: %s", err)

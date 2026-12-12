@@ -1397,6 +1397,25 @@ function renderAuditEntry(card, entry) {
     `;
 }
 
+function renderLlmCronInput(action, current) {
+  return `<input type="text" data-action="${action}" value="${esc(current || "")}" placeholder="*/10 * * * *" spellcheck="false" style="width:130px;font-family:monospace" title="Cron: Minute Stunde Tag Monat Wochentag, z.B. 0 3 * * * = täglich 03:00" />`;
+}
+
+function renderLlmControls(data, busy) {
+  const cfg = data?.llm_config;
+  if (!cfg) return "";
+  const paused = Boolean(cfg.paused);
+  return `
+      <div class="audit-stats" style="align-items:center;gap:12px;flex-wrap:wrap">
+        <button class="btn btn-sm ${paused ? "btn-primary" : ""}" data-action="audit-llm-toggle-pause" ${
+          busy || !cfg.has_endpoint ? "disabled" : ""
+        }>${paused ? "▶️ LLM fortsetzen" : "⏸️ LLM pausieren"}</button>
+        ${paused ? `<span class="status-pill draft">LLM pausiert – keine neuen Anfragen</span>` : ""}
+        <label class="pool-meta">Übersetzungs-Cron ${renderLlmCronInput("audit-llm-translation-cron", cfg.translation_cron)}</label>
+        <label class="pool-meta">Suchbegriffe-Cron ${renderLlmCronInput("audit-llm-search-cron", cfg.search_terms_cron)}</label>
+      </div>`;
+}
+
 export function renderTabAudit(card) {
   const data = card._auditData;
   const entries = data?.entries || [];
@@ -1430,7 +1449,7 @@ export function renderTabAudit(card) {
           <h2>LLM-Audit</h2>
           <div class="week-meta">
             <span class="pool-meta">Die letzten ${esc(maxEntries)} Anfragen an das lokale LLM, inkl. Prompt, Anfrage und Antwort.</span>
-            ${data && !data.llm_enabled ? `<span class="status-pill draft">Kein LLM konfiguriert</span>` : ""}
+            ${data && !data.llm_enabled && !data.llm_config?.paused ? `<span class="status-pill draft">Kein LLM konfiguriert</span>` : ""}
           </div>
         </div>
         <div class="header-actions">
@@ -1444,6 +1463,8 @@ export function renderTabAudit(card) {
           <button class="btn btn-sm" data-action="audit-clear" ${busy || !entries.length ? "disabled" : ""}>🗑️ Leeren</button>
         </div>
       </div>
+
+      ${renderLlmControls(data, busy)}
 
       ${renderAuditTranslationStatus(data?.translation)}
 

@@ -203,11 +203,20 @@ class LocalLlmHelper:
         self._api_key = api_key.strip()
         self._model = model.strip() or "llama3"
         self._audit_log = audit_log
+        self.paused = False
+
+    @property
+    def has_endpoint(self) -> bool:
+        """Return True if a base URL is configured (regardless of pause state)."""
+        return bool(self._base_url)
 
     @property
     def is_configured(self) -> bool:
-        """Return True if a base URL is configured."""
-        return bool(self._base_url)
+        """Return True if the LLM may be used: endpoint configured and not paused by the user.
+
+        Every caller gates its LLM work on this, so pausing disables all new LLM calls.
+        """
+        return bool(self._base_url) and not self.paused
 
     async def _chat_json(
         self,
