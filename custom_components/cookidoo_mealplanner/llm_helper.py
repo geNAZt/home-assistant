@@ -185,6 +185,131 @@ def _compact_virtual_pantry(
     return out
 
 
+# Module-level JSON schemas for LM Studio / OpenAI-compatible json_schema response format
+_SCHEMA_GENERIC_OBJECT: dict[str, Any] = {"name": "json_response", "strict": False, "schema": {"type": "object"}}
+
+_SCHEMA_TEST_CONNECTION: dict[str, Any] = {
+    "name": "test_connection",
+    "strict": True,
+    "schema": {
+        "type": "object",
+        "properties": {"ok": {"type": "boolean"}},
+        "required": ["ok"],
+        "additionalProperties": False,
+    },
+}
+
+_SCHEMA_TRANSLATE_RECIPE: dict[str, Any] = {
+    "name": "translate_recipe",
+    "strict": True,
+    "schema": {
+        "type": "object",
+        "properties": {
+            "title": {"type": "string"},
+            "categories": {"type": "array", "items": {"type": "string"}},
+            "ingredients": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "idx": {"type": "integer"},
+                        "name": {"type": "string"},
+                        "description": {"type": "string"},
+                        "preparation": {"type": "string"},
+                    },
+                    "required": ["idx", "name", "description", "preparation"],
+                    "additionalProperties": False,
+                },
+            },
+        },
+        "required": ["title", "categories", "ingredients"],
+        "additionalProperties": False,
+    },
+}
+
+_SCHEMA_EXPAND_QUERIES: dict[str, Any] = {
+    "name": "expand_search_queries",
+    "strict": True,
+    "schema": {
+        "type": "object",
+        "properties": {
+            "queries": {"type": "array", "items": {"type": "string"}},
+        },
+        "required": ["queries"],
+        "additionalProperties": False,
+    },
+}
+
+_SCHEMA_LEARN_PROFILE: dict[str, Any] = {
+    "name": "learn_profile",
+    "strict": True,
+    "schema": {
+        "type": "object",
+        "properties": {
+            "ai_hint": {"type": "string"},
+            "suggested_liked_tags": {"type": "array", "items": {"type": "string"}},
+        },
+        "required": ["ai_hint", "suggested_liked_tags"],
+        "additionalProperties": False,
+    },
+}
+
+_SCHEMA_RANK_WEEK: dict[str, Any] = {
+    "name": "rank_and_curate_week",
+    "strict": True,
+    "schema": {
+        "type": "object",
+        "properties": {
+            "selected_recipe_ids": {"type": "array", "items": {"type": "string"}},
+            "synergy_notes": {
+                "type": "object",
+                "additionalProperties": {"type": "string"},
+            },
+        },
+        "required": ["selected_recipe_ids", "synergy_notes"],
+        "additionalProperties": False,
+    },
+}
+
+_SCHEMA_NORMALIZE_INGREDIENTS: dict[str, Any] = {
+    "name": "normalize_ingredients",
+    "strict": True,
+    "schema": {
+        "type": "object",
+        "properties": {
+            "mappings": {
+                "type": "object",
+                "additionalProperties": {
+                    "type": "object",
+                    "properties": {
+                        "category": {"type": "string"},
+                        "product": {"type": "string"},
+                    },
+                    "required": ["category", "product"],
+                    "additionalProperties": False,
+                },
+            },
+        },
+        "required": ["mappings"],
+        "additionalProperties": False,
+    },
+}
+
+_SCHEMA_SELECT_SKU: dict[str, Any] = {
+    "name": "select_flaschenpost_sku",
+    "strict": True,
+    "schema": {
+        "type": "object",
+        "properties": {
+            "article_id": {"anyOf": [{"type": "integer"}, {"type": "null"}]},
+            "reason": {"type": "string"},
+        },
+        "required": ["article_id", "reason"],
+        "additionalProperties": False,
+    },
+}
+
+
 class LocalLlmHelper:
     """Client for optional OpenAI-compatible Chat Completions endpoint."""
 
@@ -225,6 +350,7 @@ class LocalLlmHelper:
         *,
         timeout_seconds: float = 25.0,
         purpose: str = "unknown",
+        json_schema: dict[str, Any] | None = None,
     ) -> dict[str, Any] | None:
         """Send a JSON-mode chat completion request and return parsed JSON dict."""
         if not self.is_configured:
@@ -266,7 +392,10 @@ class LocalLlmHelper:
         body: dict[str, Any] = {
             "model": self._model,
             "temperature": 0.3,
-            "response_format": {"type": "json_object"},
+            "response_format": {
+                "type": "json_schema",
+                "json_schema": json_schema if json_schema is not None else _SCHEMA_GENERIC_OBJECT,
+            },
             "messages": [
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": request_text},
@@ -344,6 +473,7 @@ class LocalLlmHelper:
             {"ping": "cookidoo_mealplanner"},
             timeout_seconds=10.0,
             purpose="test_connection",
+            json_schema=_SCHEMA_TEST_CONNECTION,
         )
         if result and result.get("ok") is True:
             return True, None
@@ -409,11 +539,11 @@ class LocalLlmHelper:
         }
 
         res = await self._chat_json(
-            system_prompt, payload, timeout_seconds=300.0, purpose="translate"
+            system_prompt, payload, timeout_seconds=300.0, purpose="translate", json_schema=_SCHEMA_TRANSLATE_RECIPE
         )
         if not res:
             res = await self._chat_json(
-                system_prompt, payload, timeout_seconds=300.0, purpose="translate"
+                system_prompt, payload, timeout_seconds=300.0, purpose="translate", json_schema=_SCHEMA_TRANSLATE_RECIPE
             )
         if not res:
             _LOGGER.warning(
@@ -564,7 +694,7 @@ class LocalLlmHelper:
             ],
         }
         res = await self._chat_json(
-            system_prompt, payload, timeout_seconds=30.0, purpose="expand_queries"
+            system_prompt, payload, timeout_seconds=30.0, purpose="expand_queries", json_schema=_SCHEMA_EXPAND_QUERIES
         )
         if not res:
             return []
@@ -612,7 +742,7 @@ class LocalLlmHelper:
                 "disliked_ingredients": current_profile.get("disliked_ingredients", []),
             }
             res = await self._chat_json(
-                system_prompt, payload, timeout_seconds=25.0, purpose="learn_profile"
+                system_prompt, payload, timeout_seconds=25.0, purpose="learn_profile", json_schema=_SCHEMA_LEARN_PROFILE
             )
             if res:
                 ai_hint = str(res.get("ai_hint") or "").strip()
@@ -745,7 +875,7 @@ class LocalLlmHelper:
             "candidates": compact_candidates,
         }
 
-        res = await self._chat_json(system_prompt, payload, timeout_seconds=60.0, purpose="rank_week")
+        res = await self._chat_json(system_prompt, payload, timeout_seconds=60.0, purpose="rank_week", json_schema=_SCHEMA_RANK_WEEK)
         if not res:
             return None
         selected = res.get("selected_recipe_ids")
@@ -792,7 +922,7 @@ class LocalLlmHelper:
             "substitutions": clean_subs,
         }
 
-        res = await self._chat_json(system_prompt, payload, timeout_seconds=25.0, purpose="normalize_ingredients")
+        res = await self._chat_json(system_prompt, payload, timeout_seconds=25.0, purpose="normalize_ingredients", json_schema=_SCHEMA_NORMALIZE_INGREDIENTS)
         if not res:
             return {}
         mappings = res.get("mappings")
@@ -870,7 +1000,7 @@ class LocalLlmHelper:
         }
 
         res = await self._chat_json(
-            system_prompt, payload, timeout_seconds=15.0, purpose="select_sku"
+            system_prompt, payload, timeout_seconds=15.0, purpose="select_sku", json_schema=_SCHEMA_SELECT_SKU
         )
         if not res:
             return None

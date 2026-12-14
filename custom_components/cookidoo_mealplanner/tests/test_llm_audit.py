@@ -339,3 +339,131 @@ class TestTranslationCron(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class TestResponseFormatJsonSchema(unittest.TestCase):
+    """All LLM calls send OpenAI-compatible json_schema response_format (never legacy json_object)."""
+
+    def _invoke(self, body: str, coro_factory) -> dict:
+        helper = llm_helper.LocalLlmHelper(
+            object(), base_url="http://llm:8080/v1", api_key="", model="qwen3"
+        )
+        session = _FakeSession(body=body)
+        with patch.object(llm_helper, "async_get_clientsession", lambda _hass: session):
+            asyncio.run(coro_factory(helper))
+        self.assertTrue(session.posts, "expected at least one HTTP post")
+        return session.posts[0]["json"]
+
+    def _assert_schema(self, request: dict, *, expected_required: list[str]) -> None:
+        rf = request.get("response_format") or {}
+        self.assertEqual(rf.get("type"), "json_schema")
+        js = rf.get("json_schema") or {}
+        self.assertIs(js.get("strict"), True)
+        self.assertTrue(isinstance(js.get("name"), str) and js["name"].strip())
+        schema = js.get("schema")
+        self.assertIsInstance(schema, dict)
+        self.assertEqual(schema.get("type"), "object")
+        self.assertEqual(list(schema.get("required") or []), expected_required)
+
+    def test_chat_json_default_schema_is_json_schema_not_json_object(self) -> None:
+        body = _completion('{"title": "ok"}')
+
+        async def run(helper):
+            await helper._chat_json(  # noqa: SLF001
+                "sys", {"x": 1}, timeout_seconds=5, purpose="test"
+            )
+
+        req = self._invoke(body, run)
+        rf = req["response_format"]
+        self.assertEqual(rf["type"], "json_schema")
+        self.assertNotEqual(rf["type"], "json_object")
+        self.assertEqual(rf["json_schema"]["schema"]["type"], "object")
+
+    def test_async_test_connection_sends_strict_json_schema(self) -> None:
+        body = _completion('{"ok": true}')
+
+        async def run(helper):
+            await helper.async_test_connection()
+
+        self._assert_schema(self._invoke(body, run), expected_required=["ok"])
+
+    def test_async_translate_recipe_to_german_sends_strict_json_schema(self) -> None:
+        recipe = {
+            "recipe_id": "r1",
+            "title": "Chleb twarogowy z jajkami (niskowęglowodanowy)",
+            "categories": ["Desayuno"],
+            "ingredients": [{"name": "jajek", "description": "5", "preparation": ""}],
+        }
+        body = _completion(
+            '{"title": "Quarkbrot mit Eiern", "categories": ["Frühstück"], '
+            '"ingredients": [{"idx": 0, "name": "Eier", "description": "5", "preparation": ""}]}'
+        )
+
+        async def run(helper):
+            await helper.async_translate_recipe_to_german(recipe)
+
+        self._assert_schema(
+            self._invoke(body, run), expected_required=["title", "categories", "ingredients"]
+        )
+
+    def test_async_expand_search_queries_sends_strict_json_schema(self) -> None:
+        body = _completion('{"queries": ["Käsekuchen", "Gemüsesuppe"]}')
+
+        async def run(helper):
+            await helper.async_expand_search_queries(
+                {"liked_tags": ["Mediterran"], "ai_hint": "x"}, count=2
+            )
+
+        self._assert_schema(self._invoke(body, run), expected_required=["queries"])
+
+    def test_async_learn_profile_from_favorites_sends_strict_json_schema(self) -> None:
+        body = _completion('{"ai_hint": "Liebt Mediterranes", "suggested_liked_tags": ["Mediterran"]}')
+        loved = [{"recipe_id": "r1", "title": "Testgericht", "categories": ["Mediterran"]}]
+
+        async def run(helper):
+            await helper.async_learn_profile_from_favorites(
+                loved_recipes=loved, banned_recipes=[], current_profile={}
+            )
+
+        self._assert_schema(
+            self._invoke(body, run), expected_required=["ai_hint", "suggested_liked_tags"]
+        )
+
+    def test_async_rank_and_curate_week_sends_strict_json_schema(self) -> None:
+        candidates = [
+            {"recipe_id": "r1", "title": "Suppe", "ingredients": [{"name": "Karotte"}], "categories": ["Suppe"]}
+        ]
+        body = _completion('{"selected_recipe_ids": ["r1"], "synergy_notes": {"r1": "passt zusammen"}}')
+
+        async def run(helper):
+            await helper.async_rank_and_curate_week(
+                candidates=candidates, taste_profile={}, needed_count=1, locked_recipes=[]
+            )
+
+        self._assert_schema(
+            self._invoke(body, run), expected_required=["selected_recipe_ids", "synergy_notes"]
+        )
+
+    def test_async_normalize_ingredients_sends_strict_json_schema(self) -> None:
+        body = _completion(
+            '{"mappings": {"ingwer": {"category": "Obst & Gemüse", "product": "Ingwer"}}}'
+        )
+
+        async def run(helper):
+            await helper.async_normalize_ingredients(
+                ["ingwer"], ["Obst & Gemüse"], {}
+            )
+
+        self._assert_schema(self._invoke(body, run), expected_required=["mappings"])
+
+    def test_async_select_flaschenpost_sku_sends_strict_json_schema(self) -> None:
+        candidates = [{"article_id": 3002, "name": "Frischer Ingwer"}]
+        body = _completion('{"article_id": 3002, "reason": "beste passende SKU"}')
+
+        async def run(helper):
+            await helper.async_select_flaschenpost_sku(
+                ingredient_name="Ingwer", amount_display="100 g", candidates=candidates
+            )
+
+        self._assert_schema(
+            self._invoke(body, run), expected_required=["article_id", "reason"]
+        )

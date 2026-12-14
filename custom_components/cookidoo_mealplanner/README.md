@@ -34,7 +34,7 @@ Entwickelt mit Fokus auf **maximale Alltagstauglichkeit**: mehrere Wochen parall
     - Interaktiver SKU-Picker zum dauerhaften Verknüpfen oder Ausschließen von Artikeln.
   - Speichert exakt formatierte Artikel über `flaschenpost.save_shopping_list` (`name: "Mealplan"`, `replace: true`) und legt auf Wunsch `Every week` + `Mealplan` zusammen über `flaschenpost.add_shopping_lists_to_cart` in den Warenkorb.
 - **Optionales lokales LLM (`llm_client.py`, `translation.py`)**:
-  - Unterstützt OpenAI-kompatible Server wie Ollama, `llama.cpp` oder LiteLLM (`response_format: {"type": "json_object"}`) für Rezept-Übersetzung, Zutaten-Normalisierung, Menü-Kuratierung, Favoriten-Analyse und SKU-Tie-Breaking – mit vollständigem deterministischem Fallback, falls kein LLM konfiguriert oder erreichbar ist.
+  - Unterstützt OpenAI-kompatible Server wie Ollama, `llama.cpp`, LiteLLM oder LM Studio (`response_format: {"type": "json_schema", ...}`) für Rezept-Übersetzung, Zutaten-Normalisierung, Menü-Kuratierung, Favoriten-Analyse und SKU-Tie-Breaking – mit vollständigem deterministischem Fallback, falls kein LLM konfiguriert oder erreichbar ist.
 
 ---
 
