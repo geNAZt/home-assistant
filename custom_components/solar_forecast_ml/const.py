@@ -15,9 +15,9 @@ from homeassistant.const import Platform
 # Warp Core Identity @starfleet-engineering
 DOMAIN = "solar_forecast_ml"
 NAME = "Solar Forecast ML"
-VERSION = "60.1.0"
+VERSION = "62.0.0"
 SOFTWARE_VERSION = VERSION
-AI_VERSION = "12.0 TFS"
+AI_VERSION = "16.0 TFS"
 INTEGRATION_MODEL = f"Solar Forecast ML V{VERSION}"
 
 PLATFORMS = [Platform.SENSOR, Platform.SWITCH]
@@ -89,6 +89,7 @@ CONF_EVCC_FORECAST = "evcc_forecast"
 
 # Adaptive Warp Field Prediction @starfleet-engineering
 CONF_ADAPTIVE_FORECAST_MODE = "adaptive_forecast_mode"
+CONF_ARM_LSTM_TIMEOUT_PILOT = "arm_lstm_timeout_pilot"
 DEFAULT_ADAPTIVE_FORECAST_MODE = True
 ADAPTIVE_DEVIATION_THRESHOLD_PERCENT = 35
 ADAPTIVE_DEVIATION_MIN_THRESHOLD_KWH = 0.10
