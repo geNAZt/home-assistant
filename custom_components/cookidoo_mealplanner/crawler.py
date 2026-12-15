@@ -20,18 +20,122 @@ from .const import (
 from .llm_helper import recipe_needs_translation
 from .normalizer import filter_virtual_pantry_for_week
 from .planner import (
+    _ScoringContext,
     _recipe_contains_disliked,
     _recipe_matches_preferred_categories,
+    _score_with_context,
     filter_candidates,
     get_cooldown_recipe_ids,
     recipe_matches_virtual_pantry,
-    score_recipe_for_slot,
 )
 
 if TYPE_CHECKING:
     from .coordinator import CookidooMealplannerCoordinator
 
 _LOGGER = logging.getLogger(__name__)
+
+
+def _select_local_pool_matches_sync(
+    detail_cache_items: dict[str, dict[str, Any]],
+    taste_profile: dict[str, Any],
+    pantry_config: dict[str, list[str]],
+    cooking_history: list[dict[str, Any]],
+    ingredient_cache: dict[str, dict[str, Any]] | None,
+    virtual_pantry: list[dict[str, Any]],
+    fp_idx: Any,
+    out_of_stock_terms: set[str] | None,
+    exclude_ids: set[str],
+    limit: int = 24,
+    require_profile_match_if_tags: bool = False,
+    target_week_start: str | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Select diverse profile-matching recipes from a snapshot of the local cache.
+
+    Pure function (no shared mutable state beyond locally created caches) so it can run in an executor thread.
+    """
+    if not detail_cache_items:
+        return {}
+
+    allowed_local, recent_local = filter_candidates(
+        detail_cache_items,
+        taste_profile,
+        cooking_history,
+        dt_util.now().date(),
+    )
+    effective_recent = recent_local | exclude_ids
+    liked_tags = [
+        str(t).strip().lower()
+        for t in (taste_profile.get("liked_tags") or [])
+        if str(t).strip()
+    ]
+    pref_cats = [
+        str(c).strip()
+        for c in (taste_profile.get("preferred_categories") or [])
+        if str(c).strip()
+    ]
+    vp_items = filter_virtual_pantry_for_week(virtual_pantry, target_week_start)
+    has_vp = bool(vp_items)
+    raw_syn = taste_profile.get("synergy_weight")
+    synergy_w = int(raw_syn if raw_syn is not None else 50)
+
+    filtered: list[dict[str, Any]] = []
+    for rec in allowed_local:
+        rid = str(rec.get("recipe_id") or "")
+        if not rid or rid in effective_recent:
+            continue
+        if require_profile_match_if_tags and liked_tags:
+            txt = " ".join(
+                [
+                    str(rec.get("title") or ""),
+                    *(str(c) for c in (rec.get("categories") or [])),
+                    *(str(c) for c in (rec.get("collections") or [])),
+                ]
+            ).lower()
+            tag_hit = any(t in txt for t in liked_tags)
+            cat_hit = bool(pref_cats) and _recipe_matches_preferred_categories(rec, pref_cats)
+            vp_hit = bool(
+                has_vp
+                and synergy_w > 0
+                and recipe_matches_virtual_pantry(
+                    rec,
+                    taste_profile,
+                    pantry_config,
+                    vp_items,
+                    target_week_start=target_week_start,
+                )
+            )
+            if not (tag_hit or cat_hit or vp_hit):
+                continue
+        filtered.append(rec)
+
+    if not filtered:
+        return {}
+
+    synergy_cache: dict[str, set[str]] = {}
+    availability_cache: dict[str, tuple[list[str], int | None]] = {}
+    ctx = _ScoringContext(
+        taste_profile,
+        pantry_config,
+        effective_recent,
+        synergy_cache,
+        out_of_stock_terms=out_of_stock_terms,
+        flaschenpost_catalog_index=fp_idx,
+        ingredient_cache=ingredient_cache,
+        availability_cache=availability_cache,
+        virtual_pantry=vp_items,
+        target_week_start=target_week_start,
+    )
+    scored = [
+        (
+            _score_with_context(r, False, ctx, [], jitter=6.0),
+            r,
+        )
+        for r in filtered
+    ]
+    scored.sort(key=lambda pair: pair[0], reverse=True)
+    top_slice = [r for _, r in scored[: max(limit * 2, limit)]]
+    random.shuffle(top_slice)
+    return {str(r["recipe_id"]): dict(r) for r in top_slice[:limit]}
 
 
 class CatalogCrawlerMixin:
@@ -165,7 +269,7 @@ class CatalogCrawlerMixin:
                 favorites_ids=favorites_ids,
                 concurrency=5,
             )
-            await self.store.async_save_detail_cache()
+            self.store.schedule_save_detail_cache()
 
         candidate_pool: dict[str, dict[str, Any]] = {}
         for rec in hydrated_catalog:
@@ -317,7 +421,7 @@ class CatalogCrawlerMixin:
             favorites_ids=favorites_ids,
             concurrency=5,
         )
-        await self.store.async_save_detail_cache()
+        self.store.schedule_save_detail_cache()
 
         out: dict[str, dict[str, Any]] = {rec["recipe_id"]: rec for rec in hydrated}
         if translate and self.llm.is_configured and out:
@@ -484,7 +588,7 @@ class CatalogCrawlerMixin:
                         favorites_ids=set(self.store.favorites_pool.keys()),
                         concurrency=2,
                     )
-                    await self.store.async_save_detail_cache()
+                    self.store.schedule_save_detail_cache()
 
                     if self.llm.is_configured:
                         need_tr = [
@@ -542,91 +646,48 @@ class CatalogCrawlerMixin:
         target_week_start: str | None = None,
     ) -> dict[str, dict[str, Any]]:
         """Select diverse profile-matching and leftover-using recipes from the local cache."""
-        if not self.store.recipe_detail_cache:
-            return {}
-
-        allowed_local, recent_local = filter_candidates(
-            self.store.recipe_detail_cache,
+        return _select_local_pool_matches_sync(
+            dict(self.store.recipe_detail_cache),
             taste_profile,
-            self.store.cooking_history,
-            dt_util.now().date(),
+            self.store.pantry_config,
+            list(self.store.cooking_history or []),
+            dict(self.store.ingredient_cache) if self.store.ingredient_cache else None,
+            list(self.store.virtual_pantry or []),
+            self._fp_catalog_index(),
+            self._out_of_stock_terms(),
+            exclude_ids,
+            limit=limit,
+            require_profile_match_if_tags=require_profile_match_if_tags,
+            target_week_start=target_week_start,
         )
-        effective_recent = recent_local | exclude_ids
-        liked_tags = [
-            str(t).strip().lower()
-            for t in (taste_profile.get("liked_tags") or [])
-            if str(t).strip()
-        ]
-        pref_cats = [
-            str(c).strip()
-            for c in (taste_profile.get("preferred_categories") or [])
-            if str(c).strip()
-        ]
-        vp_items = filter_virtual_pantry_for_week(self.store.virtual_pantry, target_week_start)
-        has_vp = bool(vp_items)
-        raw_syn = taste_profile.get("synergy_weight")
-        synergy_w = int(raw_syn if raw_syn is not None else 50)
 
-        filtered: list[dict[str, Any]] = []
-        for rec in allowed_local:
-            rid = str(rec.get("recipe_id") or "")
-            if not rid or rid in effective_recent:
-                continue
-            if require_profile_match_if_tags and liked_tags:
-                txt = " ".join(
-                    [
-                        str(rec.get("title") or ""),
-                        *(str(c) for c in (rec.get("categories") or [])),
-                        *(str(c) for c in (rec.get("collections") or [])),
-                    ]
-                ).lower()
-                tag_hit = any(t in txt for t in liked_tags)
-                cat_hit = bool(pref_cats) and _recipe_matches_preferred_categories(rec, pref_cats)
-                vp_hit = bool(
-                    has_vp
-                    and synergy_w > 0
-                    and recipe_matches_virtual_pantry(
-                        rec,
-                        taste_profile,
-                        self.store.pantry_config,
-                        vp_items,
-                        target_week_start=target_week_start,
-                    )
-                )
-                if not (tag_hit or cat_hit or vp_hit):
-                    continue
-            filtered.append(rec)
-
-        if not filtered:
-            return {}
-
-        synergy_cache: dict[str, set[str]] = {}
-        availability_cache: dict[str, tuple[list[str], int | None]] = {}
-        fp_idx = self._fp_catalog_index()
-        oos_terms = self._out_of_stock_terms()
-        scored = [
-            (
-                score_recipe_for_slot(
-                    r,
-                    "mon",
-                    taste_profile,
-                    [],
-                    self.store.pantry_config,
-                    effective_recent,
-                    synergy_cache,
-                    out_of_stock_terms=oos_terms,
-                    flaschenpost_catalog_index=fp_idx,
-                    ingredient_cache=self.store.ingredient_cache,
-                    availability_cache=availability_cache,
-                    virtual_pantry=vp_items,
-                    target_week_start=target_week_start,
-                    jitter=6.0,
-                ),
-                r,
-            )
-            for r in filtered
-        ]
-        scored.sort(key=lambda pair: pair[0], reverse=True)
-        top_slice = [r for _, r in scored[: max(limit * 2, limit)]]
-        random.shuffle(top_slice)
-        return {str(r["recipe_id"]): dict(r) for r in top_slice[:limit]}
+    async def _async_select_local_pool_matches(
+        self: CookidooMealplannerCoordinator,
+        taste_profile: dict[str, Any],
+        *,
+        exclude_ids: set[str],
+        limit: int = 24,
+        require_profile_match_if_tags: bool = False,
+        target_week_start: str | None = None,
+    ) -> dict[str, dict[str, Any]]:
+        """Async variant of `_select_local_pool_matches`; runs filtering/scoring off the event loop."""
+        fp_idx = await self._async_fp_catalog_index()
+        detail_cache = dict(self.store.recipe_detail_cache)
+        ingredient_cache = (
+            dict(self.store.ingredient_cache) if self.store.ingredient_cache else None
+        )
+        return await self.hass.async_add_executor_job(
+            _select_local_pool_matches_sync,
+            detail_cache,
+            taste_profile,
+            self.store.pantry_config,
+            list(self.store.cooking_history or []),
+            ingredient_cache,
+            list(self.store.virtual_pantry or []),
+            fp_idx,
+            self._out_of_stock_terms(),
+            exclude_ids,
+            limit,
+            require_profile_match_if_tags,
+            target_week_start,
+        )

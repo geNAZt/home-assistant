@@ -6,6 +6,7 @@ import asyncio
 from collections.abc import Callable
 from datetime import date, datetime, timedelta
 from itertools import islice
+import functools
 import logging
 from typing import Any
 
@@ -200,7 +201,7 @@ class CookidooMealplannerCoordinator(
         self._crawl_lock = asyncio.Lock()
         self._fp_catalog_lock = asyncio.Lock()
         self._stock_lock = asyncio.Lock()
-        self._fp_index_cache: tuple[int, Any, int, int, FlaschenpostCatalogIndex] | None = None
+        self._fp_index_cache: tuple[int, str | None, int, FlaschenpostCatalogIndex] | None = None
         self._recent_search_hits: dict[str, dict[str, Any]] = {}
 
     @classmethod
@@ -352,6 +353,10 @@ class CookidooMealplannerCoordinator(
         ):
             if task and not task.done():
                 task.cancel()
+        try:
+            await self.store.async_flush_detail_cache()
+        except Exception:
+            pass
 
     @property
     def target_list_name(self) -> str:
@@ -709,6 +714,54 @@ class CookidooMealplannerCoordinator(
             vp_changed, _ = self._sync_auto_virtual_pantry_from_draft(draft)
             if vp_changed:
                 self._refresh_subsequent_drafts(ws)
+
+    async def _async_refresh_subsequent_drafts(
+        self, after_week_start: str | None = None
+    ) -> None:
+        """Refresh uncommitted drafts strictly after ``after_week_start`` off the event loop."""
+        after_ws = str(after_week_start or "").strip()[:10]
+        for ws_key, other_draft in list((self.store.week_drafts or {}).items()):
+            if not isinstance(other_draft, dict):
+                continue
+            if bool(other_draft.get("virtual_pantry_committed", False)):
+                continue
+            d_ws = str(other_draft.get("week_start") or ws_key or "").strip()[:10]
+            if after_ws and (not d_ws or d_ws <= after_ws):
+                continue
+            await self._async_refresh_draft(other_draft, _sync_auto_vp=False)
+
+    async def _async_refresh_draft(
+        self,
+        draft: dict[str, Any],
+        *,
+        recipe_pool: dict[str, dict[str, Any]] | None = None,
+        force_refresh_suggestions_day: str | None = None,
+        _sync_auto_vp: bool = True,
+    ) -> None:
+        """Async variant of ``_refresh_draft``; runs metadata refresh off the event loop."""
+        pool = recipe_pool if recipe_pool is not None else self.store.recipe_pool
+        ws = str(draft.get("week_start") or "")
+        fp_idx = await self._async_fp_catalog_index()
+        await self.hass.async_add_executor_job(
+            functools.partial(
+                refresh_draft_metadata,
+                draft,
+                recipe_pool=pool,
+                taste_profile=self.store.taste_profile,
+                pantry_config=self.store.pantry_config,
+                cooking_history=list(self.store.cooking_history),
+                ingredient_cache=dict(self.store.ingredient_cache),
+                out_of_stock_terms=set(self._out_of_stock_terms()),
+                flaschenpost_catalog_index=fp_idx,
+                extra_cooldown_ids=set(self._other_planned_recipe_ids(ws)),
+                force_refresh_suggestions_day=force_refresh_suggestions_day,
+                virtual_pantry=list(self.store.virtual_pantry),
+            )
+        )
+        if _sync_auto_vp:
+            vp_changed, _ = self._sync_auto_virtual_pantry_from_draft(draft)
+            if vp_changed:
+                await self._async_refresh_subsequent_drafts(ws)
 
     def get_full_ui_state(self) -> dict[str, Any]:
         """Return complete state payload for WebSocket API & Lovelace card."""
@@ -1127,7 +1180,7 @@ class CookidooMealplannerCoordinator(
                 if self.store.current_week_draft:
                     self._refresh_draft(self.store.current_week_draft)
                 await self.store.async_save_data()
-                await self.store.async_save_detail_cache()
+                self.store.schedule_save_detail_cache()
                 if pending_bg_translate_ids and self.llm.is_configured:
                     self._schedule_background_translation(
                         recipe_ids=pending_bg_translate_ids
@@ -1188,7 +1241,7 @@ class CookidooMealplannerCoordinator(
                     translate=False,
                     target_week_start=ws_iso,
                 )
-                local_matches = self._select_local_pool_matches(
+                local_matches = await self._async_select_local_pool_matches(
                     self.store.taste_profile,
                     exclude_ids=extra_cooldown | set(candidate_pool.keys()),
                     limit=24,
@@ -1224,7 +1277,7 @@ class CookidooMealplannerCoordinator(
                     pool_for_plan = combined_pool
 
                 out_of_stock = self._out_of_stock_terms()
-                fp_idx = self._fp_catalog_index()
+                fp_idx = await self._async_fp_catalog_index()
                 vp_items = self.store.virtual_pantry
                 llm_ids: list[str] | None = None
                 llm_notes: dict[str, str] | None = None
@@ -1295,20 +1348,23 @@ class CookidooMealplannerCoordinator(
                         if llm_res:
                             llm_ids, llm_notes = llm_res
 
-                draft = generate_week_plan(
-                    recipe_pool=pool_for_plan,
-                    taste_profile=self.store.taste_profile,
-                    pantry_config=self.store.pantry_config,
-                    cooking_history=self.store.cooking_history,
-                    existing_draft=existing,
-                    ingredient_cache=self.store.ingredient_cache,
-                    target_week_start=week_start,
-                    llm_selected_ids=llm_ids,
-                    llm_synergy_notes=llm_notes,
-                    out_of_stock_terms=out_of_stock,
-                    flaschenpost_catalog_index=fp_idx,
-                    extra_cooldown_ids=extra_cooldown,
-                    virtual_pantry=vp_items,
+                draft = await self.hass.async_add_executor_job(
+                    functools.partial(
+                        generate_week_plan,
+                        recipe_pool=pool_for_plan,
+                        taste_profile=self.store.taste_profile,
+                        pantry_config=self.store.pantry_config,
+                        cooking_history=list(self.store.cooking_history),
+                        existing_draft=existing,
+                        ingredient_cache=dict(self.store.ingredient_cache),
+                        target_week_start=week_start,
+                        llm_selected_ids=llm_ids,
+                        llm_synergy_notes=llm_notes,
+                        out_of_stock_terms=set(out_of_stock) if out_of_stock else None,
+                        flaschenpost_catalog_index=fp_idx,
+                        extra_cooldown_ids=extra_cooldown,
+                        virtual_pantry=list(vp_items or []),
+                    )
                 )
                 self.store.set_week_draft(draft, select=select)
                 await self.store.async_save_data()

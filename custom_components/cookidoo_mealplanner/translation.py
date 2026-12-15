@@ -152,7 +152,7 @@ class TranslationLlmMixin:
                 self._mark_translation_failed(failed_ids)
 
         if cache_dirty:
-            await self.store.async_save_detail_cache()
+            self.store.schedule_save_detail_cache()
         if data_dirty:
             await self.store.async_save_data()
 

@@ -76,11 +76,14 @@ class CookidooMealplannerStore:
         self._detail_cache_store: Store[dict[str, Any]] = Store(
             hass, STORAGE_VERSION, STORAGE_KEY_DETAIL_CACHE
         )
+        self._hass = hass
         self.data: dict[str, Any] = _default_data()
         self.ingredient_cache: dict[str, dict[str, Any]] = {}
         self.recipe_detail_cache: OrderedDict[str, dict[str, Any]] = OrderedDict()
         self._translated_count: int = 0
         self._cached_tags: list[str] | None = None
+        self._cached_recipe_pool: dict[str, dict[str, Any]] | None = None
+        self._detail_cache_dirty: bool = False
 
     def _recompute_detail_cache_counters(self) -> None:
         """Recompute cached translated count & invalidate derived tag cache."""
@@ -159,6 +162,7 @@ class CookidooMealplannerStore:
                     if isinstance(val, dict):
                         self.recipe_detail_cache[rid] = dict(val)
         self._recompute_detail_cache_counters()
+        self._cached_recipe_pool = None
 
     async def async_save_data(self) -> None:
         """Persist main mealplanner store."""
@@ -170,13 +174,30 @@ class CookidooMealplannerStore:
         """Persist ingredient normalization cache."""
         await self._cache_store.async_save(self.ingredient_cache)
 
-    async def async_save_detail_cache(self) -> None:
-        """Persist LRU recipe detail cache."""
-        payload = {
+    def _build_detail_cache_payload(self) -> dict[str, Any]:
+        """Return the on-disk payload for the detail cache and clear the dirty flag."""
+        self._detail_cache_dirty = False
+        return {
             "order": list(self.recipe_detail_cache.keys()),
             "items": dict(self.recipe_detail_cache),
         }
-        await self._detail_cache_store.async_save(payload)
+
+    async def async_save_detail_cache(self) -> None:
+        """Persist LRU recipe detail cache."""
+        await self._detail_cache_store.async_save(self._build_detail_cache_payload())
+
+    def schedule_save_detail_cache(self, delay: float = 15.0) -> None:
+        """Mark the detail cache dirty and schedule a delayed save."""
+        self._detail_cache_dirty = True
+        if hasattr(self._detail_cache_store, "async_delay_save"):
+            self._detail_cache_store.async_delay_save(self._build_detail_cache_payload, delay)
+        else:
+            self._hass.async_create_task(self.async_save_detail_cache())
+
+    async def async_flush_detail_cache(self) -> None:
+        """Save immediately if the detail cache is dirty."""
+        if self._detail_cache_dirty:
+            await self.async_save_detail_cache()
 
     def get_cached_detail(self, recipe_id: str) -> dict[str, Any] | None:
         """Return cached recipe details and mark as recently used."""
@@ -206,6 +227,7 @@ class CookidooMealplannerStore:
             if evicted.get("translated_to") == "de":
                 self._translated_count = max(0, self._translated_count - 1)
         self._cached_tags = None
+        self._cached_recipe_pool = None
 
     @property
     def favorites_pool(self) -> dict[str, dict[str, Any]]:
@@ -216,6 +238,7 @@ class CookidooMealplannerStore:
     def favorites_pool(self, value: dict[str, dict[str, Any]]) -> None:
         self.data["favorites_pool"] = value
         self._cached_tags = None
+        self._cached_recipe_pool = None
 
     @property
     def recipe_pool_size(self) -> int:
@@ -263,7 +286,9 @@ class CookidooMealplannerStore:
 
     @property
     def recipe_pool(self) -> dict[str, dict[str, Any]]:
-        """Return combined view of detail cache + favorites pool."""
+        """Return combined view of detail cache + favorites pool (memoized)."""
+        if self._cached_recipe_pool is not None:
+            return self._cached_recipe_pool
         combined: dict[str, dict[str, Any]] = dict(self.recipe_detail_cache)
         for rid, fav in self.favorites_pool.items():
             if rid in combined:
@@ -276,6 +301,7 @@ class CookidooMealplannerStore:
                 fav_copy = dict(fav)
                 fav_copy["is_favorite"] = True
                 combined[rid] = fav_copy
+        self._cached_recipe_pool = combined
         return combined
 
     @property

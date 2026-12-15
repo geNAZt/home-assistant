@@ -26,6 +26,88 @@ if TYPE_CHECKING:
 _LOGGER = logging.getLogger(__name__)
 
 
+def _stage1_prematch(
+    items: list[dict[str, Any]],
+    ingredient_cache: dict[str, dict[str, Any]],
+    catalog_idx: "FlaschenpostCatalogIndex",
+) -> tuple[
+    dict[int, tuple[Any, list[dict[str, Any]]]],
+    list[tuple[int, str, str, Any, Any, Any]],
+    set[int],
+    set[int],
+]:
+    """Pure synchronous Stage 1 matching pass (pinned SKU handling + indexed lookup)."""
+    resolved: dict[int, tuple[Any, list[dict[str, Any]]]] = {}
+    need_live: list[tuple[int, str, str, Any, Any, Any]] = []
+    cleared: set[int] = set()
+    errored: set[int] = set()
+
+    for idx_num, item in enumerate(items):
+        canon = str(item.get("canonical_name") or "").strip()
+        product = str(item.get("product") or canon).strip()
+        if not (canon or product):
+            continue
+        category = item.get("category")
+        amount = item.get("amount")
+        unit = item.get("unit")
+        cache_entry = ingredient_cache.get(canon.lower())
+        if not isinstance(cache_entry, dict):
+            cache_entry = {}
+
+        if bool(cache_entry.get("not_available")):
+            cleared.add(idx_num)
+            continue
+
+        raw_pinned = cache_entry.get("article_id")
+        if raw_pinned is not None and str(raw_pinned).strip() != "":
+            try:
+                pinned_aid = int(raw_pinned)
+            except (TypeError, ValueError):
+                pinned_aid = None
+            if pinned_aid is not None:
+                alts = (
+                    catalog_idx.search_products(
+                        product or canon,
+                        ingredient_name=canon,
+                        expected_category=category,
+                        amount=amount,
+                        unit=unit,
+                        only_available=True,
+                        strict_culinary=True,
+                        limit=5,
+                    )
+                    if catalog_idx.is_populated
+                    else []
+                )
+                pinned_prod = catalog_idx.get_by_article_id(pinned_aid) or {
+                    "article_id": pinned_aid
+                }
+                resolved[idx_num] = (pinned_prod, alts)
+                continue
+
+        try:
+            best: dict[str, Any] | None = None
+            ranked: list[dict[str, Any]] = []
+            if catalog_idx.is_populated:
+                best, ranked = catalog_idx.resolve_ingredient(
+                    canon or product,
+                    product_query=product,
+                    expected_category=category,
+                    amount=amount,
+                    unit=unit,
+                )
+            resolved[idx_num] = (best, ranked)
+            if best is None:
+                need_live.append((idx_num, canon, product, category, amount, unit))
+        except Exception as err:
+            _LOGGER.debug(
+                "Local stock check failed for '%s': %s", product or canon, err
+            )
+            errored.add(idx_num)
+
+    return resolved, need_live, cleared, errored
+
+
 class FlaschenpostStockMixin:
     """Mixin handling Flaschenpost catalog sync, live SKU resolution, and custom amounts."""
 
@@ -33,10 +115,26 @@ class FlaschenpostStockMixin:
         """Return in-memory FlaschenpostCatalogIndex over ha-flaschenpost's catalog."""
         cat = self._fp_catalog or {}
         prods = cat.get("products") or {}
-        cache_key = (id(cat), cat.get("synced_at"), id(prods), len(prods))
-        if self._fp_index_cache is not None and self._fp_index_cache[:4] == cache_key:
-            return self._fp_index_cache[4]
+        cache_key = (id(cat), cat.get("synced_at"), len(prods))
+        cached = self._fp_index_cache
+        if cached is not None and cached[:3] == cache_key:
+            return cached[3]
         idx = FlaschenpostCatalogIndex(cat)
+        self._fp_index_cache = (*cache_key, idx)
+        return idx
+
+    async def _async_fp_catalog_index(self: CookidooMealplannerCoordinator) -> FlaschenpostCatalogIndex:
+        """Async variant of `_fp_catalog_index`; builds the index off the event loop on miss."""
+        cat = self._fp_catalog or {}
+        prods = cat.get("products") or {}
+        cache_key = (id(cat), cat.get("synced_at"), len(prods))
+        cached = self._fp_index_cache
+        if cached is not None and cached[:3] == cache_key:
+            return cached[3]
+        if prods:
+            idx = await self.hass.async_add_executor_job(FlaschenpostCatalogIndex, cat)
+        else:
+            idx = FlaschenpostCatalogIndex()
         self._fp_index_cache = (*cache_key, idx)
         return idx
 
@@ -133,6 +231,7 @@ class FlaschenpostStockMixin:
                 if catalog_data is not None:
                     self._fp_catalog = catalog_data
                     self._fp_index_cache = None
+                    await self._async_fp_catalog_index()
 
                     if self.store.current_week_draft:
                         self._update_slot_availability_warnings(self.store.current_week_draft)
@@ -369,10 +468,10 @@ class FlaschenpostStockMixin:
             draft = self.store.current_week_draft
             if not draft:
                 return
-            catalog_idx = self._fp_catalog_index()
+            catalog_idx = await self._async_fp_catalog_index()
             if not catalog_idx.is_populated and self._fp_catalog.get("synced_at") is None:
                 await self.async_sync_flaschenpost_catalog(force=False, notify=False)
-                catalog_idx = self._fp_catalog_index()
+                catalog_idx = await self._async_fp_catalog_index()
 
             items = [
                 *(draft.get("to_buy") or []),
@@ -383,76 +482,16 @@ class FlaschenpostStockMixin:
                 return
 
             loop = asyncio.get_running_loop()
-            resolved: dict[int, tuple[dict[str, Any] | None, list[dict[str, Any]]]] = {}
-            need_live: list[tuple[int, dict[str, Any], str, str, Any, Any, Any]] = []
-
-            # Stage 1: Fast pinned SKU handling + local indexed catalog lookup
-            for idx_num, item in enumerate(items):
-                if idx_num and idx_num % 15 == 0:
-                    await asyncio.sleep(0)
-                canon = str(item.get("canonical_name") or "").strip()
-                product = str(item.get("product") or canon).strip()
-                if not (canon or product):
-                    continue
-                category = item.get("category")
-                amount = item.get("amount")
-                unit = item.get("unit")
-                cache_entry = self.store.ingredient_cache.get(canon.lower())
-                if not isinstance(cache_entry, dict):
-                    cache_entry = {}
-
-                if bool(cache_entry.get("not_available")):
-                    self._clear_sku_on_item(item, not_found=True)
-                    continue
-
-                raw_pinned = cache_entry.get("article_id")
-                if raw_pinned is not None and str(raw_pinned).strip() != "":
-                    try:
-                        pinned_aid = int(raw_pinned)
-                    except (TypeError, ValueError):
-                        pinned_aid = None
-                    if pinned_aid is not None:
-                        alts = (
-                            catalog_idx.search_products(
-                                product or canon,
-                                ingredient_name=canon,
-                                expected_category=category,
-                                amount=amount,
-                                unit=unit,
-                                only_available=True,
-                                strict_culinary=True,
-                                limit=5,
-                            )
-                            if catalog_idx.is_populated
-                            else []
-                        )
-                        pinned_prod = catalog_idx.get_by_article_id(pinned_aid) or {
-                            "article_id": pinned_aid
-                        }
-                        resolved[idx_num] = (pinned_prod, alts)
-                        continue
-
-                try:
-                    best: dict[str, Any] | None = None
-                    ranked: list[dict[str, Any]] = []
-                    if catalog_idx.is_populated:
-                        best, ranked = catalog_idx.resolve_ingredient(
-                            canon or product,
-                            product_query=product,
-                            expected_category=category,
-                            amount=amount,
-                            unit=unit,
-                        )
-                    resolved[idx_num] = (best, ranked)
-                    if best is None:
-                        need_live.append(
-                            (idx_num, item, canon, product, category, amount, unit)
-                        )
-                except Exception as err:
-                    _LOGGER.debug(
-                        "Local stock check failed for '%s': %s", product or canon, err
-                    )
-                    item["stock_status"] = "unchecked"
+            stage1_cache = dict(self.store.ingredient_cache or {})
+            resolved, need_live, cleared_indices, errored_indices = (
+                await self.hass.async_add_executor_job(
+                    _stage1_prematch, items, stage1_cache, catalog_idx
+                )
+            )
+            for idx in cleared_indices:
+                self._clear_sku_on_item(items[idx], not_found=True)
+            for idx in errored_indices:
+                items[idx]["stock_status"] = "unchecked"
 
             # Stage 2: Bounded live warehouse fallback only for unfound items
             if need_live:
@@ -461,9 +500,9 @@ class FlaschenpostStockMixin:
                 query_limit = 1 if catalog_idx.is_populated else 2
 
                 async def _live_one(
-                    entry_tuple: tuple[int, dict[str, Any], str, str, Any, Any, Any],
+                    entry_tuple: tuple[int, str, str, Any, Any, Any],
                 ) -> None:
-                    idx_num, _item, canon, product, category, amount, unit = entry_tuple
+                    idx_num, canon, product, category, amount, unit = entry_tuple
                     if loop.time() >= live_deadline:
                         return
                     async with live_sem:
