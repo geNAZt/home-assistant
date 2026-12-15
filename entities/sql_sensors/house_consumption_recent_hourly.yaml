@@ -8,23 +8,26 @@ query: >
     ) AS hourly_consumption
   FROM (
     SELECT
-      CAST(ROUND(h.start_ts) AS TEXT) AS hour_key,
+      CAST(CAST(ROUND(h.start_ts) AS BIGINT) AS TEXT) AS hour_key,
       GREATEST(
         ROUND(
-          h.house_kwh
-          - GREATEST(COALESCE(c.car_kwh, 0), 0)
-          - GREATEST(
-              COALESCE(
-                opp.opp_kwh,
-                GREATEST(COALESCE(w.water_kwh, 0) - 0.50, 0)
-                + (CASE
-                     WHEN COALESCE(ex.export_kwh, 0) > 0.05 OR COALESCE(pv.pv_kwh, 0) >= 1.0
-                     THEN GREATEST(COALESCE(ht.heat_kwh, 0), 0)
-                     ELSE 0
-                   END)
-              ),
-              0
-            ),
+          CAST(
+            h.house_kwh
+            - GREATEST(COALESCE(c.car_kwh, 0), 0)
+            - GREATEST(
+                COALESCE(
+                  opp.opp_kwh,
+                  GREATEST(COALESCE(w.water_kwh, 0) - 0.50, 0)
+                  + (CASE
+                       WHEN COALESCE(ex.export_kwh, 0) > 0.05 OR COALESCE(pv.pv_kwh, 0) >= 1.0
+                       THEN GREATEST(COALESCE(ht.heat_kwh, 0), 0)
+                       ELSE 0
+                     END)
+                ),
+                0
+              )
+            AS NUMERIC
+          ),
           4
         ),
         0

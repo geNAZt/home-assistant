@@ -5,7 +5,7 @@ query: >
     COALESCE(json_agg(ts), '[]') AS off_timestamps
   FROM (
     SELECT DISTINCT
-      ROUND(COALESCE(s.last_changed_ts, s.last_updated_ts), 0) AS ts
+      CAST(ROUND(COALESCE(s.last_changed_ts, s.last_updated_ts)) AS BIGINT) AS ts
     FROM states s
     JOIN states_meta sm ON s.metadata_id = sm.metadata_id
     WHERE sm.entity_id = 'input_boolean.cover_night_mode'

@@ -1,13 +1,13 @@
 name: Heizenergie letztes Jahr
 query: >
   SELECT
-    ROUND(SUM(
+    ROUND(CAST(SUM(
       CASE uom
         WHEN 'Wh'  THEN (max_v - min_v) / 1000.0
         WHEN 'kWh' THEN (max_v - min_v)
         ELSE (max_v - min_v) / 1000.0
       END
-    ), 1) AS value
+    ) AS NUMERIC), 1) AS value
   FROM (
     SELECT
       sm.statistic_id,

@@ -65,7 +65,7 @@
     nt_hold_worthwhile: "{{ price_nt_eur > 0 and price_ht_eur > 0 and price_nt_eur < (price_ht_eur - 0.01) }}"
 
     # Fallback consumption and planned thermal loads
-    fallback_hourly_kwh: 0.5
+    fallback_hourly_kwh: 0.85
     water_stage1_remaining_kwh: "{{ state_attr('sensor.pv_priority_next_day_budget', 'water_stage1_remaining_kwh') | float(0) }}"
     heating_need_next_day_kwh: "{{ state_attr('sensor.pv_priority_next_day_budget', 'heating_need_next_day_kwh') | float(0) }}"
 
