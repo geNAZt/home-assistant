@@ -696,6 +696,8 @@ class CatalogCrawlerMixin:
                 }
                 pages_fetched = 0
                 max_pages = max(5, min(60, (target_new // 25) + 10))
+                page_overflowed = False
+                overflow_advance_to: tuple[int, int, bool] | None = None
 
                 if priority_hits and len(uncached_hits) >= target_new:
                     last_slice_label = "Favoriten & Listen"
@@ -733,16 +735,31 @@ class CatalogCrawlerMixin:
                         uncached_hits.append(hit)
 
                     max_reachable_page = min(max(1, nb_pages), 20)
-                    if not hits or (page + 1) >= max_reachable_page:
-                        page = 0
-                        cursor_idx += 1
-                        if cursor_idx >= len(slices):
-                            cursor_idx = 0
-                            state["completed_passes"] = (
-                                int(state.get("completed_passes") or 0) + 1
-                            )
+                    exhausted_slice = not hits or (page + 1) >= max_reachable_page
+                    if exhausted_slice:
+                        next_page = 0
+                        next_cursor_idx = cursor_idx + 1
+                        wrapped = next_cursor_idx >= len(slices)
+                        if wrapped:
+                            next_cursor_idx = 0
                     else:
-                        page += 1
+                        next_page = page + 1
+                        next_cursor_idx = cursor_idx
+                        wrapped = False
+
+                    if len(uncached_hits) > target_new:
+                        # Keep cursor on this page so leftover unhydrated recipes are synced
+                        # on the next run before advancing to the next page/slice.
+                        page_overflowed = True
+                        overflow_advance_to = (next_cursor_idx, next_page, wrapped)
+                        break
+
+                    cursor_idx = next_cursor_idx
+                    page = next_page
+                    if wrapped:
+                        state["completed_passes"] = (
+                            int(state.get("completed_passes") or 0) + 1
+                        )
 
                 to_hydrate = uncached_hits[:target_new]
                 hydrated: list[dict[str, Any]] = []
@@ -792,6 +809,14 @@ class CatalogCrawlerMixin:
                         ]
                         if need_tr:
                             self._schedule_background_translation(recipe_ids=need_tr[:12])
+
+                # Guard against stalling forever if every hydration attempt on an overflowing page failed
+                if page_overflowed and not hydrated and overflow_advance_to is not None:
+                    cursor_idx, page, wrapped = overflow_advance_to
+                    if wrapped:
+                        state["completed_passes"] = (
+                            int(state.get("completed_passes") or 0) + 1
+                        )
 
                 added_count = len(hydrated)
                 state["cursor_index"] = cursor_idx

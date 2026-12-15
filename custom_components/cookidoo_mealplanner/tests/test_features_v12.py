@@ -1205,6 +1205,94 @@ class TestFeaturesV12(unittest.TestCase):
 
         asyncio.run(_run())
 
+    def test_catalog_crawler_finishes_partial_page_before_advancing_slice(self) -> None:
+        async def _run() -> None:
+            hass = _FakeHass()
+            entry = types.SimpleNamespace(entry_id="entry_partial", data={}, options={})
+            st = store_mod.CookidooMealplannerStore(hass, "entry_partial")
+            await st.async_load()
+
+            slices = catalog_search.get_catalog_crawl_slices()
+            slice0_cats = slices[0]["categories"]
+            slice1_cats = slices[1]["categories"]
+
+            # Slice 0 has 1 page with 8 recipes; Slice 1 has 1 page with 5 recipes.
+            slice0_hits = [_make_recipe(f"s0_{k}") for k in range(8)]
+            for idx, h in enumerate(slice0_hits):
+                h["recipe_id"] = f"s0_{idx}"
+            slice1_hits = [_make_recipe(f"s1_{k}") for k in range(5)]
+            for idx, h in enumerate(slice1_hits):
+                h["recipe_id"] = f"s1_{idx}"
+
+            async def fake_search_catalog(*, categories=None, page=0, **kwargs):
+                if categories == slice0_cats:
+                    return {
+                        "hits": slice0_hits,
+                        "total_hits": len(slice0_hits),
+                        "total_pages": 1,
+                        "page": page,
+                        "backend": "algolia",
+                    }
+                if categories == slice1_cats:
+                    return {
+                        "hits": slice1_hits,
+                        "total_hits": len(slice1_hits),
+                        "total_pages": 1,
+                        "page": page,
+                        "backend": "algolia",
+                    }
+                return {"hits": [], "total_hits": 0, "total_pages": 1, "page": page, "backend": "algolia"}
+
+            async def fake_fetch_details(hits, get_cached, put_cached, *, favorites_ids=None, concurrency=2):
+                out = []
+                for h in hits:
+                    rec = dict(h)
+                    put_cached(rec)
+                    out.append(rec)
+                return out
+
+            fake_client = types.SimpleNamespace(
+                cookidoo=object(),
+                session=object(),
+                async_ensure_logged_in=lambda: asyncio.sleep(0),
+                async_fetch_recipe_details_batch=fake_fetch_details,
+            )
+            llm = llm_helper.LocalLlmHelper(hass, base_url="", api_key="", model="")
+            coord = coordinator_mod.CookidooMealplannerCoordinator(
+                hass, entry, st, fake_client, llm
+            )
+            coord.catalog_search.async_search_catalog = fake_search_catalog  # type: ignore[method-assign]
+
+            # Batch 1 (size 5): hydrates s0_0..s0_4, MUST stay on slice 0 page 0
+            r1 = await coord.async_discover_catalog_batch(batch_size=5, force=True)
+            self.assertEqual(r1["added_count"], 5)
+            self.assertEqual(st.catalog_crawl_state["cursor_index"], 0)
+            self.assertEqual(st.catalog_crawl_state["page"], 0)
+            for k in range(5):
+                self.assertIn(f"s0_{k}", st.recipe_detail_cache)
+            self.assertNotIn("s0_5", st.recipe_detail_cache)
+
+            # Batch 2 (size 5): finishes s0_5..s0_7, advances to slice 1, hydrates s1_0..s1_1,
+            # and stays on slice 1 page 0 for s1_2..s1_4!
+            r2 = await coord.async_discover_catalog_batch(batch_size=5, force=True)
+            self.assertEqual(r2["added_count"], 5)
+            for k in range(8):
+                self.assertIn(f"s0_{k}", st.recipe_detail_cache)
+            self.assertIn("s1_0", st.recipe_detail_cache)
+            self.assertIn("s1_1", st.recipe_detail_cache)
+            self.assertNotIn("s1_2", st.recipe_detail_cache)
+            self.assertEqual(st.catalog_crawl_state["cursor_index"], 1)
+            self.assertEqual(st.catalog_crawl_state["page"], 0)
+
+            # Batch 3 (size 5): finishes s1_2..s1_4 and advances past slice 1
+            r3 = await coord.async_discover_catalog_batch(batch_size=5, force=True)
+            self.assertEqual(r3["added_count"], 3)
+            for k in range(5):
+                self.assertIn(f"s1_{k}", st.recipe_detail_cache)
+            self.assertGreaterEqual(st.catalog_crawl_state["cursor_index"], 2)
+
+        asyncio.run(_run())
+
 
 if __name__ == "__main__":
     unittest.main()
