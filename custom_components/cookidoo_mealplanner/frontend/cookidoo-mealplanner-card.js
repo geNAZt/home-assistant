@@ -1,7 +1,7 @@
 /**
  * Cookidoo Mealplanner - HelloFresh-style Weekly Meal Planner Card
  * Zero-build Vanilla ES Module Web Component for Home Assistant
- * Version: 1.7.0
+ * Version: 1.7.1
  */
 
 import {
@@ -13,8 +13,8 @@ import {
   findSubstitutionRule,
   formatPackQty,
   matchCustomUnitEntry,
-} from "./constants.js?v=1.7.0";
-import { CARD_STYLES } from "./styles.js?v=1.7.0";
+} from "./constants.js?v=1.7.1";
+import { CARD_STYLES } from "./styles.js?v=1.7.1";
 import {
   renderTabAudit,
   renderTabProfile,
@@ -23,13 +23,13 @@ import {
   renderTabWeek,
   renderTrainerChipsHtml,
   renderTrainerResultsHtml,
-} from "./render-tabs.js?v=1.7.0";
+} from "./render-tabs.js?v=1.7.1";
 import {
   renderModals,
   renderPickerChipsHtml,
   renderPickerResultsHtml,
   renderSkuResultsHtml,
-} from "./render-modals.js?v=1.7.0";
+} from "./render-modals.js?v=1.7.1";
 
 const VP_VISIBLE_STORAGE_KEY = "cookidoo_mealplanner.vp_visible";
 

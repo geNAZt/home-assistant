@@ -14,7 +14,7 @@ import {
   formatRating,
   formatSubstitutionRuleSummary,
   parseSubstitutionRule,
-} from "./constants.js?v=1.7.0";
+} from "./constants.js?v=1.7.1";
 
 export function renderWeekNavBar(card) {
   const state = card._state;
