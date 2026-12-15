@@ -156,10 +156,16 @@ class TestCatalogSearch(unittest.IsolatedAsyncioTestCase):
 
     def test_crawl_slices_and_profile_driven_sampling(self) -> None:
         slices = catalog_search.get_catalog_crawl_slices()
-        self.assertGreater(len(slices), 30)
+        self.assertGreater(len(slices), 400)
         labels = [s["label"] for s in slices]
         self.assertIn("Gesamtkatalog", labels)
         self.assertTrue(any(s["categories"] == [const.ALL_COOKIDOO_CATEGORIES["vegetarisch"]] for s in slices))
+        self.assertTrue(
+            any(
+                s["categories"] == [const.ALL_COOKIDOO_CATEGORIES["vegetarisch"]] and s["query"] == "a"
+                for s in slices
+            )
+        )
 
         # When preferred_categories are configured, sampling targets those categories
         cat_profile = {

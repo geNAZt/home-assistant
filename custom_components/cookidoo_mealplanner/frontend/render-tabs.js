@@ -878,13 +878,22 @@ export function renderTabProfile(card) {
   const cCfg = card._crawlerDraft || crawler.config || {};
   const cProg = crawler.progress || {};
   const cachedTotal = Number(cProg.cached_recipes ?? card._state?.pool_stats?.cache_count ?? 0);
-  const maxCache = Number(cProg.max_cache_size ?? 25000);
+  const maxCache = Number(cProg.max_cache_size ?? 200000);
   const estTotal = Number(cProg.estimated_total_hits ?? 0);
   const denom = estTotal > 0 ? Math.min(maxCache, estTotal) : maxCache;
   const pct = denom > 0 ? Math.min(100, Math.round((cachedTotal / denom) * 100)) : 0;
   const cronEnabled = Boolean(cCfg.cron_enabled ?? true);
   const cronInterval = Number(cCfg.cron_interval_minutes ?? 30);
   const cronBatch = Number(cCfg.cron_batch_size ?? 20);
+  const crawlPerDay = cronInterval > 0 ? Math.round((1440 / cronInterval) * cronBatch) : 0;
+  const crawlTarget = estTotal > 0 ? estTotal : 150000;
+  const crawlEstDays = crawlPerDay > 0 ? (crawlTarget / crawlPerDay).toFixed(1) : "—";
+  const intervalOptions = Array.from(new Set([1, 2, 5, 10, 15, 30, 60, 120, 360, cronInterval]))
+    .filter((v) => Number.isFinite(v) && v >= 1)
+    .sort((a, b) => a - b);
+  const batchOptions = Array.from(new Set([10, 20, 50, 100, 200, 350, 500, 1000, cronBatch]))
+    .filter((v) => Number.isFinite(v) && v >= 5)
+    .sort((a, b) => a - b);
 
   return `
       <div class="week-header">
@@ -1160,7 +1169,7 @@ export function renderTabProfile(card) {
           <div class="field-row">
             <span class="field-label">Cron-Intervall</span>
             <select data-action="crawler-interval">
-              ${[10, 15, 30, 60, 120, 360].map(
+              ${intervalOptions.map(
                 (m) => `<option value="${m}" ${cronInterval === m ? "selected" : ""}>Alle ${m} Min.</option>`
               ).join("")}
             </select>
@@ -1168,10 +1177,13 @@ export function renderTabProfile(card) {
           <div class="field-row">
             <span class="field-label">Rezepte pro Batch</span>
             <select data-action="crawler-batch-size">
-              ${[10, 20, 30, 50].map(
+              ${batchOptions.map(
                 (b) => `<option value="${b}" ${cronBatch === b ? "selected" : ""}>${b} Rezepte</option>`
               ).join("")}
             </select>
+          </div>
+          <div class="pool-meta">
+            Durchsatz: ca. <strong>${crawlPerDay.toLocaleString("de-DE")}</strong> Rezepte/Tag (${crawlTarget.toLocaleString("de-DE")} in ~${crawlEstDays} Tagen). Cookidoo-Favoriten &amp; Profil-Listen werden immer zuerst synchronisiert.
           </div>
           <div class="header-actions">
             <button class="btn btn-primary" data-action="run-crawl-batch" ${card._busy || crawler.is_crawling ? "disabled" : ""}>

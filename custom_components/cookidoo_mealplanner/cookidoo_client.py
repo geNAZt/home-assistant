@@ -393,7 +393,12 @@ class CookidooMealplannerClient:
                     merged["rating"] = hit["rating"]
                 if hit.get("rating_count"):
                     merged["rating_count"] = hit["rating_count"]
-                if rid in favs:
+                hit_cols = hit.get("collections") or []
+                if hit_cols:
+                    merged["collections"] = list(
+                        dict.fromkeys([*(merged.get("collections") or []), *hit_cols])
+                    )
+                if rid in favs or hit.get("is_favorite"):
                     merged["is_favorite"] = True
                     merged["source"] = "favorite"
                 return merged
@@ -405,8 +410,9 @@ class CookidooMealplannerClient:
                     )
                     entry = _details_to_pool_entry(
                         details,
+                        hit.get("collections"),
                         catalog_hint=hit,
-                        is_favorite=rid in favs,
+                        is_favorite=rid in favs or bool(hit.get("is_favorite")),
                     )
                     cache_putter(entry)
                     return entry
@@ -422,19 +428,13 @@ class CookidooMealplannerClient:
                 hydrated.append(item)
         return hydrated
 
-    async def async_sync_recipe_pool(
+    async def async_discover_favorite_recipe_stubs(
         self,
-        existing_pool: dict[str, dict[str, Any]] | None = None,
-        *,
-        force_refresh_details: bool = False,
-    ) -> dict[str, dict[str, Any]]:
-        """Sync managed collections, custom collections, and created recipes (Favorites Boost)."""
+    ) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+        """Discover recipe IDs & collection metadata from Cookidoo favorites, lists, and custom recipes."""
         await self.async_ensure_logged_in()
-        existing = existing_pool or {}
-        new_pool: dict[str, dict[str, Any]] = {}
-
-        # Track recipe_id -> list[collection_name] & fallback metadata
         discovered: dict[str, dict[str, Any]] = {}
+        custom_pool: dict[str, dict[str, Any]] = {}
 
         # 1. Managed collections (saved Cookidoo collections)
         try:
@@ -449,9 +449,13 @@ class CookidooMealplannerClient:
                             entry = discovered.setdefault(
                                 ch_recipe.id,
                                 {
+                                    "recipe_id": ch_recipe.id,
                                     "name": ch_recipe.name,
+                                    "title": ch_recipe.name,
                                     "total_time": ch_recipe.total_time,
                                     "collections": [],
+                                    "is_favorite": True,
+                                    "source": "favorite",
                                 },
                             )
                             if col.name not in entry["collections"]:
@@ -474,9 +478,13 @@ class CookidooMealplannerClient:
                             entry = discovered.setdefault(
                                 ch_recipe.id,
                                 {
+                                    "recipe_id": ch_recipe.id,
                                     "name": ch_recipe.name,
+                                    "title": ch_recipe.name,
                                     "total_time": ch_recipe.total_time,
                                     "collections": [],
+                                    "is_favorite": True,
+                                    "source": "favorite",
                                 },
                             )
                             if col.name not in entry["collections"]:
@@ -491,11 +499,24 @@ class CookidooMealplannerClient:
             try:
                 custom_recipes = await self._call(self._cookidoo.list_custom_recipes)
                 for cr in custom_recipes:
-                    new_pool[cr.id] = _custom_recipe_to_pool_entry(cr)
+                    custom_pool[cr.id] = _custom_recipe_to_pool_entry(cr)
             except CookidooMealplannerAuthError:
                 raise
             except CookidooException as err:
                 _LOGGER.debug("Could not fetch Cookidoo custom recipes: %s", err)
+
+        return discovered, custom_pool
+
+    async def async_sync_recipe_pool(
+        self,
+        existing_pool: dict[str, dict[str, Any]] | None = None,
+        *,
+        force_refresh_details: bool = False,
+    ) -> dict[str, dict[str, Any]]:
+        """Sync managed collections, custom collections, and created recipes (Favorites Boost)."""
+        existing = existing_pool or {}
+        discovered, custom_pool = await self.async_discover_favorite_recipe_stubs()
+        new_pool: dict[str, dict[str, Any]] = dict(custom_pool)
 
         # 4. Fetch full recipe details for discovered saved recipes (bounded concurrency)
         sem = asyncio.Semaphore(4)

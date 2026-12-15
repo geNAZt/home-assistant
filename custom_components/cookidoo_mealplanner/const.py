@@ -16,7 +16,7 @@ STORAGE_KEY_DATA = f"{DOMAIN}.data"
 STORAGE_KEY_INGREDIENT_CACHE = f"{DOMAIN}.ingredient_cache"
 STORAGE_KEY_DETAIL_CACHE = f"{DOMAIN}.recipe_detail_cache"
 STORAGE_KEY_LLM_AUDIT = f"{DOMAIN}.llm_audit"
-RECIPE_DETAIL_CACHE_MAX_SIZE = 25000
+RECIPE_DETAIL_CACHE_MAX_SIZE = 200000
 
 # LLM audit log (Audit tab): last N request/response pairs
 LLM_AUDIT_MAX_ENTRIES = 100
@@ -76,7 +76,14 @@ DEFAULT_LLM_CONFIG: dict[str, object] = {
 # Number of weeks after the opened/current week that are planned automatically
 AUTO_PLAN_LOOKAHEAD_WEEKS = 3
 
-# Background catalog crawler defaults
+# Background catalog crawler defaults & bounds (sized to allow full ~150k catalog sync in <=3 days)
+CRAWLER_MIN_INTERVAL_MINUTES = 1
+CRAWLER_MAX_INTERVAL_MINUTES = 1440
+CRAWLER_MIN_BATCH_SIZE = 5
+CRAWLER_MAX_BATCH_SIZE = 1000
+CRAWLER_HYDRATE_CONCURRENCY = 8
+CRAWLER_FAVORITES_REFRESH_MINUTES = 15
+
 DEFAULT_CRAWLER_CONFIG: dict[str, object] = {
     "cron_enabled": True,
     "cron_interval_minutes": 30,

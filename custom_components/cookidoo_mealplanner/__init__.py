@@ -16,6 +16,8 @@ from homeassistant.helpers import config_validation as cv
 from .const import (
     CARD_JS_NAME,
     CARD_VERSION,
+    CRAWLER_MAX_BATCH_SIZE,
+    CRAWLER_MIN_BATCH_SIZE,
     DOMAIN,
     FRONTEND_URL,
     SERVICE_COMMIT_WEEK,
@@ -215,7 +217,10 @@ def _async_register_services(hass: HomeAssistant) -> None:
         schema=vol.Schema(
             {
                 vol.Optional("config_entry_id"): cv.string,
-                vol.Optional("batch_size"): vol.All(vol.Coerce(int), vol.Range(min=5, max=100)),
+                vol.Optional("batch_size"): vol.All(
+                    vol.Coerce(int),
+                    vol.Range(min=CRAWLER_MIN_BATCH_SIZE, max=CRAWLER_MAX_BATCH_SIZE),
+                ),
                 vol.Optional("reset", default=False): cv.boolean,
             }
         ),

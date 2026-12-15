@@ -41,6 +41,10 @@ from .const import (
     CONF_TARGET_LIST_NAME,
     CONF_TOKEN,
     CONF_VERIFY_WAREHOUSE_STOCK,
+    CRAWLER_MAX_BATCH_SIZE,
+    CRAWLER_MAX_INTERVAL_MINUTES,
+    CRAWLER_MIN_BATCH_SIZE,
+    CRAWLER_MIN_INTERVAL_MINUTES,
     DEFAULT_AUTO_ADD_TO_CART,
     DEFAULT_CLEAR_CALENDAR_ON_COMMIT,
     DEFAULT_COUNTRY,
@@ -1992,9 +1996,15 @@ class CookidooMealplannerCoordinator(
             if "cron_enabled" in crawler_config:
                 cfg["cron_enabled"] = bool(crawler_config["cron_enabled"])
             if "cron_interval_minutes" in crawler_config and crawler_config["cron_interval_minutes"] is not None:
-                cfg["cron_interval_minutes"] = max(5, min(1440, int(crawler_config["cron_interval_minutes"])))
+                cfg["cron_interval_minutes"] = max(
+                    CRAWLER_MIN_INTERVAL_MINUTES,
+                    min(CRAWLER_MAX_INTERVAL_MINUTES, int(crawler_config["cron_interval_minutes"])),
+                )
             if "cron_batch_size" in crawler_config and crawler_config["cron_batch_size"] is not None:
-                cfg["cron_batch_size"] = max(5, min(100, int(crawler_config["cron_batch_size"])))
+                cfg["cron_batch_size"] = max(
+                    CRAWLER_MIN_BATCH_SIZE,
+                    min(CRAWLER_MAX_BATCH_SIZE, int(crawler_config["cron_batch_size"])),
+                )
             self.start_catalog_cron()
 
         if regenerate:

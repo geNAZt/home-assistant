@@ -60,11 +60,11 @@ discover_catalog_batch:
   fields:
     batch_size:
       name: Batch-Größe (Rezepte)
-      description: Anzahl neuer Rezepte pro Durchlauf (5–100, Standard gemäß Crawler-Konfiguration).
+      description: Anzahl neuer Rezepte pro Durchlauf (5–1000, Standard gemäß Crawler-Konfiguration). Favoriten und Profil-Listen werden immer zuerst synchronisiert.
       selector:
         number:
           min: 5
-          max: 100
+          max: 1000
           step: 5
     reset:
       name: Katalog-Cursor zurücksetzen

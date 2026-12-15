@@ -13,6 +13,12 @@ from homeassistant.util import dt as dt_util
 
 from .catalog_search import get_catalog_crawl_slices
 from .const import (
+    CRAWLER_FAVORITES_REFRESH_MINUTES,
+    CRAWLER_HYDRATE_CONCURRENCY,
+    CRAWLER_MAX_BATCH_SIZE,
+    CRAWLER_MAX_INTERVAL_MINUTES,
+    CRAWLER_MIN_BATCH_SIZE,
+    CRAWLER_MIN_INTERVAL_MINUTES,
     DEFAULT_CRAWLER_CONFIG,
     DEFAULT_DISCOVERY_RATIO,
     DEFAULT_MIN_RATING,
@@ -156,9 +162,9 @@ class CatalogCrawlerMixin:
 
         raw_interval = cfg.get("cron_interval_minutes")
         interval_min = max(
-            5,
+            CRAWLER_MIN_INTERVAL_MINUTES,
             min(
-                1440,
+                CRAWLER_MAX_INTERVAL_MINUTES,
                 int(
                     raw_interval
                     if raw_interval is not None
@@ -478,14 +484,161 @@ class CatalogCrawlerMixin:
         if cron_enabled is not None:
             cfg["cron_enabled"] = bool(cron_enabled)
         if cron_interval_minutes is not None:
-            cfg["cron_interval_minutes"] = max(5, min(1440, int(cron_interval_minutes)))
+            cfg["cron_interval_minutes"] = max(
+                CRAWLER_MIN_INTERVAL_MINUTES,
+                min(CRAWLER_MAX_INTERVAL_MINUTES, int(cron_interval_minutes)),
+            )
         if cron_batch_size is not None:
-            cfg["cron_batch_size"] = max(5, min(100, int(cron_batch_size)))
+            cfg["cron_batch_size"] = max(
+                CRAWLER_MIN_BATCH_SIZE,
+                min(CRAWLER_MAX_BATCH_SIZE, int(cron_batch_size)),
+            )
 
         await self.store.async_save_data()
         self.start_catalog_cron()
         self.async_set_updated_data(self.build_status_summary())
         return self.get_full_ui_state()
+
+    async def _async_collect_priority_recipe_hits(
+        self: CookidooMealplannerCoordinator,
+        *,
+        force_refresh: bool = False,
+    ) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
+        """Collect uncached Cookidoo favorites, user lists, and profile list recipes to sync first."""
+        discovered_stubs: dict[str, dict[str, Any]] = {}
+        custom_pool: dict[str, dict[str, Any]] = {}
+        now = dt_util.utcnow()
+
+        if hasattr(self.cookidoo_client, "async_discover_favorite_recipe_stubs"):
+            cached_at: datetime | None = getattr(self, "_crawler_fav_stubs_at", None)
+            cached_stubs: dict[str, dict[str, Any]] | None = getattr(
+                self, "_crawler_fav_stubs", None
+            )
+            is_fresh = (
+                not force_refresh
+                and cached_at is not None
+                and cached_stubs is not None
+                and (now - cached_at) < timedelta(minutes=CRAWLER_FAVORITES_REFRESH_MINUTES)
+            )
+            if is_fresh:
+                discovered_stubs = dict(cached_stubs)
+            else:
+                try:
+                    discovered_stubs, custom_pool = (
+                        await self.cookidoo_client.async_discover_favorite_recipe_stubs()
+                    )
+                    self._crawler_fav_stubs = dict(discovered_stubs)
+                    self._crawler_fav_stubs_at = now
+                except Exception as err:
+                    _LOGGER.debug(
+                        "Priority favorites discovery skipped during catalog crawl: %s",
+                        err,
+                    )
+                    if cached_stubs is not None:
+                        discovered_stubs = dict(cached_stubs)
+
+        # Persist user-created custom recipes immediately if discovered
+        if custom_pool:
+            updated_favs = dict(self.store.favorites_pool)
+            favs_changed = False
+            for cr_id, cr_entry in custom_pool.items():
+                if cr_id not in updated_favs:
+                    updated_favs[cr_id] = cr_entry
+                    favs_changed = True
+                if cr_id not in self.store.recipe_detail_cache:
+                    self.store.put_cached_detail(cr_entry)
+            if favs_changed:
+                self.store.favorites_pool = updated_favs
+
+        priority_hits: list[dict[str, Any]] = []
+        seen_ids: set[str] = set()
+        detail_cache = self.store.recipe_detail_cache
+        fav_pool = self.store.favorites_pool
+        fav_updates: dict[str, dict[str, Any]] = {}
+
+        # 1. Cookidoo managed collections + custom collections / user lists
+        for rid, stub in discovered_stubs.items():
+            rid_str = str(rid or "").strip()
+            if not rid_str or rid_str in seen_ids:
+                continue
+            cached_detail = detail_cache.get(rid_str)
+            if cached_detail and cached_detail.get("ingredients"):
+                if rid_str not in fav_pool:
+                    merged = dict(cached_detail)
+                    merged["is_favorite"] = True
+                    merged["source"] = "favorite"
+                    merged["collections"] = list(
+                        dict.fromkeys(
+                            [*(merged.get("collections") or []), *(stub.get("collections") or [])]
+                        )
+                    )
+                    fav_updates[rid_str] = merged
+                continue
+            existing_fav = fav_pool.get(rid_str)
+            if existing_fav and existing_fav.get("ingredients"):
+                self.store.put_cached_detail(dict(existing_fav))
+                continue
+            seen_ids.add(rid_str)
+            priority_hits.append(
+                {
+                    "recipe_id": rid_str,
+                    "title": stub.get("title") or stub.get("name") or rid_str,
+                    "collections": list(stub.get("collections") or []),
+                    "is_favorite": True,
+                    "source": "favorite",
+                }
+            )
+
+        if fav_updates:
+            merged_favs = dict(self.store.favorites_pool)
+            merged_favs.update(fav_updates)
+            self.store.favorites_pool = merged_favs
+
+        # 2. Existing favorites_pool entries missing full ingredients
+        for rid, entry in fav_pool.items():
+            rid_str = str(rid or "").strip()
+            if not rid_str or rid_str in seen_ids:
+                continue
+            cached_detail = detail_cache.get(rid_str)
+            if cached_detail and cached_detail.get("ingredients"):
+                continue
+            if entry and entry.get("ingredients"):
+                self.store.put_cached_detail(dict(entry))
+                continue
+            seen_ids.add(rid_str)
+            priority_hits.append(
+                {
+                    "recipe_id": rid_str,
+                    "title": (entry or {}).get("title") or rid_str,
+                    "collections": list((entry or {}).get("collections") or []),
+                    "is_favorite": True,
+                    "source": "favorite",
+                }
+            )
+
+        # 3. Profile recipe lists (loved_recipe_ids)
+        for raw_rid in self.store.taste_profile.get("loved_recipe_ids") or []:
+            rid_str = str(raw_rid or "").strip()
+            if not rid_str or rid_str in seen_ids:
+                continue
+            cached_detail = detail_cache.get(rid_str)
+            if cached_detail and cached_detail.get("ingredients"):
+                continue
+            existing_fav = fav_pool.get(rid_str)
+            if existing_fav and existing_fav.get("ingredients"):
+                self.store.put_cached_detail(dict(existing_fav))
+                continue
+            seen_ids.add(rid_str)
+            priority_hits.append(
+                {
+                    "recipe_id": rid_str,
+                    "title": rid_str,
+                    "is_favorite": True,
+                    "source": "favorite",
+                }
+            )
+
+        return priority_hits, discovered_stubs
 
     async def async_discover_catalog_batch(
         self: CookidooMealplannerCoordinator,
@@ -494,7 +647,7 @@ class CatalogCrawlerMixin:
         reset: bool = False,
         force: bool = True,
     ) -> dict[str, Any]:
-        """Incrementally sweep Cookidoo categories & alphabetical buckets to cache the full catalog."""
+        """Incrementally sweep Cookidoo favorites/lists first, then catalog slices."""
         if not force and (self.is_generating or self.is_syncing or self.is_crawling):
             return {
                 "skipped": True,
@@ -514,9 +667,9 @@ class CatalogCrawlerMixin:
                 await self.cookidoo_client.async_ensure_logged_in()
                 cfg = self.store.crawler_config
                 target_new = max(
-                    5,
+                    CRAWLER_MIN_BATCH_SIZE,
                     min(
-                        100,
+                        CRAWLER_MAX_BATCH_SIZE,
                         int(
                             batch_size
                             if batch_size is not None
@@ -531,11 +684,24 @@ class CatalogCrawlerMixin:
                 estimated_total = int(state.get("estimated_total_hits") or 0)
                 last_slice_label = str(slices[cursor_idx]["label"])
 
-                uncached_hits: list[dict[str, Any]] = []
-                seen_new_ids: set[str] = set()
+                # Phase 1: Prioritize Cookidoo favorites, user lists, and profile recipe lists
+                priority_hits, discovered_fav_stubs = (
+                    await self._async_collect_priority_recipe_hits(
+                        force_refresh=bool(force or reset)
+                    )
+                )
+                uncached_hits: list[dict[str, Any]] = list(priority_hits)
+                seen_new_ids: set[str] = {
+                    str(h.get("recipe_id") or "") for h in priority_hits if h.get("recipe_id")
+                }
                 pages_fetched = 0
+                max_pages = max(5, min(60, (target_new // 25) + 10))
 
-                while pages_fetched < 5 and len(uncached_hits) < target_new:
+                if priority_hits and len(uncached_hits) >= target_new:
+                    last_slice_label = "Favoriten & Listen"
+
+                # Phase 2: Fill remaining batch capacity from deterministic catalog slices
+                while pages_fetched < max_pages and len(uncached_hits) < target_new:
                     cur_slice = slices[cursor_idx]
                     last_slice_label = str(cur_slice["label"])
                     res = await self.catalog_search.async_search_catalog(
@@ -581,13 +747,41 @@ class CatalogCrawlerMixin:
                 to_hydrate = uncached_hits[:target_new]
                 hydrated: list[dict[str, Any]] = []
                 if to_hydrate:
+                    priority_fav_ids = (
+                        set(self.store.favorites_pool.keys())
+                        | set(discovered_fav_stubs.keys())
+                        | {
+                            str(x).strip()
+                            for x in (self.store.taste_profile.get("loved_recipe_ids") or [])
+                            if str(x).strip()
+                        }
+                    )
                     hydrated = await self.cookidoo_client.async_fetch_recipe_details_batch(
                         to_hydrate,
                         self.store.get_cached_detail,
                         self.store.put_cached_detail,
-                        favorites_ids=set(self.store.favorites_pool.keys()),
-                        concurrency=2,
+                        favorites_ids=priority_fav_ids,
+                        concurrency=CRAWLER_HYDRATE_CONCURRENCY,
                     )
+                    if discovered_fav_stubs:
+                        updated_favs = dict(self.store.favorites_pool)
+                        favs_changed = False
+                        for rec in hydrated:
+                            rid = str(rec.get("recipe_id") or "")
+                            if rid and rid in discovered_fav_stubs:
+                                fav_entry = dict(rec)
+                                fav_entry["is_favorite"] = True
+                                fav_entry["source"] = "favorite"
+                                stub_cols = discovered_fav_stubs[rid].get("collections") or []
+                                fav_entry["collections"] = list(
+                                    dict.fromkeys(
+                                        [*(fav_entry.get("collections") or []), *stub_cols]
+                                    )
+                                )
+                                updated_favs[rid] = fav_entry
+                                favs_changed = True
+                        if favs_changed:
+                            self.store.favorites_pool = updated_favs
                     self.store.schedule_save_detail_cache()
 
                     if self.llm.is_configured:

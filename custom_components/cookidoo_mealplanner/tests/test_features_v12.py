@@ -64,6 +64,8 @@ def _ensure_ha_storage_stubs() -> None:
         sys.modules["homeassistant.helpers.aiohttp_client"] = ha_aiohttp
     if not hasattr(ha_aiohttp, "async_get_clientsession"):
         ha_aiohttp.async_get_clientsession = lambda *a, **kw: None  # type: ignore[attr-defined]
+    if not hasattr(ha_aiohttp, "async_create_clientsession"):
+        ha_aiohttp.async_create_clientsession = lambda *a, **kw: None  # type: ignore[attr-defined]
 
     ha_event = sys.modules.get("homeassistant.helpers.event")
     if ha_event is None:
@@ -84,6 +86,8 @@ def _ensure_ha_storage_stubs() -> None:
             return _unsub
 
         ha_event.async_track_time_interval = _fake_track_time_interval  # type: ignore[attr-defined]
+    if not hasattr(ha_event, "async_track_point_in_time"):
+        ha_event.async_track_point_in_time = lambda *a, **kw: (lambda: None)  # type: ignore[attr-defined]
 
     ha_coord = sys.modules.get("homeassistant.helpers.update_coordinator")
     if ha_coord is None:
@@ -145,11 +149,15 @@ def _ensure_ha_storage_stubs() -> None:
     if "cookidoo_api" not in sys.modules:
         cookidoo_mod = types.ModuleType("cookidoo_api")
         cookidoo_mod.Cookidoo = type("Cookidoo", (), {})  # type: ignore[attr-defined]
+        cookidoo_mod.CookidooAuthData = type("CookidooAuthData", (), {})  # type: ignore[attr-defined]
         cookidoo_mod.CookidooAuthException = type("CookidooAuthException", (Exception,), {})  # type: ignore[attr-defined]
         cookidoo_mod.CookidooConfig = type("CookidooConfig", (), {})  # type: ignore[attr-defined]
         cookidoo_mod.CookidooException = type("CookidooException", (Exception,), {})  # type: ignore[attr-defined]
         cookidoo_mod.CookidooLocalizationConfig = type("CookidooLocalizationConfig", (), {})  # type: ignore[attr-defined]
+        cookidoo_mod.CookidooParseException = type("CookidooParseException", (Exception,), {})  # type: ignore[attr-defined]
         cookidoo_mod.CookidooRequestException = type("CookidooRequestException", (Exception,), {})  # type: ignore[attr-defined]
+        cookidoo_mod.CookidooShoppingRecipeDetails = type("CookidooShoppingRecipeDetails", (), {})  # type: ignore[attr-defined]
+        cookidoo_mod.get_localization_options = lambda *a, **kw: []  # type: ignore[attr-defined]
         sys.modules["cookidoo_api"] = cookidoo_mod
 
 
@@ -246,7 +254,7 @@ class TestFeaturesV12(unittest.TestCase):
         self.assertEqual(const.DEFAULT_TASTE_PROFILE["substitutions"], {})
         self.assertEqual(const.DEFAULT_TASTE_PROFILE["ai_hint"], "")
         self.assertEqual(const.DEFAULT_TASTE_PROFILE["preferred_categories"], [])
-        self.assertEqual(const.RECIPE_DETAIL_CACHE_MAX_SIZE, 25000)
+        self.assertEqual(const.RECIPE_DETAIL_CACHE_MAX_SIZE, 200000)
 
         for weight_key in (
             "synergy_weight",
@@ -582,6 +590,15 @@ class TestFeaturesV12(unittest.TestCase):
             await coord.async_update_crawler_config(cron_enabled=False)
             self.assertEqual(len(hass._cron_unsubs), 1)
             self.assertFalse(coord.build_status_summary()["cron_enabled"])
+
+            # 4b. High-throughput config allows 1-min intervals and up to 1000 batch size
+            await coord.async_update_crawler_config(
+                cron_enabled=True, cron_interval_minutes=2, cron_batch_size=500
+            )
+            self.assertEqual(st.crawler_config["cron_interval_minutes"], 2)
+            self.assertEqual(st.crawler_config["cron_batch_size"], 500)
+            self.assertEqual(hass._cron_registrations[-1]["interval"], timedelta(minutes=2))
+            await coord.async_update_crawler_config(cron_enabled=False)
 
             # 5. Local crawled recipes feed into async_generate_week alongside live search
             async def fake_empty_sample(*a, **kw):
@@ -1054,6 +1071,137 @@ class TestFeaturesV12(unittest.TestCase):
                         await t
                     except BaseException:
                         pass
+
+        asyncio.run(_run())
+
+    def test_catalog_crawler_high_throughput_and_favorites_lists_first(self) -> None:
+        async def _run() -> None:
+            hass = _FakeHass()
+            entry = types.SimpleNamespace(entry_id="entry_prio", data={}, options={})
+            st = store_mod.CookidooMealplannerStore(hass, "entry_prio")
+            await st.async_load()
+            st.taste_profile["loved_recipe_ids"] = ["loved_1", "loved_2"]
+
+            hydrated_order: list[str] = []
+            recorded_concurrency: list[int] = []
+            search_calls = 0
+
+            async def fake_discover_stubs():
+                return (
+                    {
+                        "fav_col_1": {
+                            "recipe_id": "fav_col_1",
+                            "title": "Cookidoo Fav 1",
+                            "collections": ["Meine Favoriten"],
+                            "is_favorite": True,
+                            "source": "favorite",
+                        },
+                        "fav_col_2": {
+                            "recipe_id": "fav_col_2",
+                            "title": "Cookidoo Liste 2",
+                            "collections": ["Wochenend-Liste"],
+                            "is_favorite": True,
+                            "source": "favorite",
+                        },
+                        "fav_col_3": {
+                            "recipe_id": "fav_col_3",
+                            "title": "Cookidoo Fav 3",
+                            "collections": ["Meine Favoriten"],
+                            "is_favorite": True,
+                            "source": "favorite",
+                        },
+                        "fav_col_4": {
+                            "recipe_id": "fav_col_4",
+                            "title": "Cookidoo Fav 4",
+                            "collections": ["Meine Favoriten"],
+                            "is_favorite": True,
+                            "source": "favorite",
+                        },
+                    },
+                    {},
+                )
+
+            async def fake_search_catalog(
+                *,
+                query="",
+                categories=None,
+                page=0,
+                hits_per_page=50,
+                **kwargs,
+            ):
+                nonlocal search_calls
+                search_calls += 1
+                base = search_calls * 100
+                return {
+                    "hits": [
+                        _make_recipe(f"cat_{base + k}", title_prefix=f"Cat {base + k}")
+                        for k in range(50)
+                    ],
+                    "total_hits": 150000,
+                    "total_pages": 20,
+                    "page": page,
+                    "backend": "algolia",
+                }
+
+            async def fake_fetch_details(
+                hits,
+                get_cached,
+                put_cached,
+                *,
+                favorites_ids=None,
+                concurrency=2,
+            ):
+                recorded_concurrency.append(concurrency)
+                out = []
+                for h in hits:
+                    rid = str(h["recipe_id"])
+                    hydrated_order.append(rid)
+                    rec = _make_recipe(rid, is_fav=rid in (favorites_ids or set()))
+                    rec["recipe_id"] = rid
+                    if h.get("collections"):
+                        rec["collections"] = list(h["collections"])
+                    put_cached(rec)
+                    out.append(rec)
+                return out
+
+            fake_client = types.SimpleNamespace(
+                cookidoo=object(),
+                session=object(),
+                async_ensure_logged_in=lambda: asyncio.sleep(0),
+                async_discover_favorite_recipe_stubs=fake_discover_stubs,
+                async_fetch_recipe_details_batch=fake_fetch_details,
+            )
+            llm = llm_helper.LocalLlmHelper(hass, base_url="", api_key="", model="")
+            coord = coordinator_mod.CookidooMealplannerCoordinator(
+                hass, entry, st, fake_client, llm
+            )
+            coord.catalog_search.async_search_catalog = fake_search_catalog  # type: ignore[method-assign]
+
+            # 1. Batch of 5 when 6 priority recipes exist (4 Cookidoo favs/lists + 2 loved):
+            #    must sync ONLY priority recipes first and skip general catalog search.
+            res1 = await coord.async_discover_catalog_batch(batch_size=5, force=True)
+            self.assertEqual(res1["added_count"], 5)
+            self.assertEqual(search_calls, 0)
+            self.assertEqual(st.catalog_crawl_state["last_slice_label"], "Favoriten & Listen")
+            self.assertEqual(
+                hydrated_order,
+                ["fav_col_1", "fav_col_2", "fav_col_3", "fav_col_4", "loved_1"],
+            )
+            self.assertEqual(recorded_concurrency[-1], const.CRAWLER_HYDRATE_CONCURRENCY)
+            # Cookidoo favorites are also promoted into favorites_pool with collections
+            self.assertIn("fav_col_1", st.favorites_pool)
+            self.assertIn("Meine Favoriten", st.favorites_pool["fav_col_1"]["collections"])
+            self.assertIn("fav_col_2", st.favorites_pool)
+            self.assertIn("Wochenend-Liste", st.favorites_pool["fav_col_2"]["collections"])
+
+            # 2. Next high-throughput batch (350 items): syncs remaining loved_2 FIRST,
+            #    then dynamically fetches >5 catalog pages to fill all 350 items.
+            hydrated_order.clear()
+            res2 = await coord.async_discover_catalog_batch(batch_size=350, force=True)
+            self.assertEqual(res2["added_count"], 350)
+            self.assertEqual(hydrated_order[0], "loved_2")
+            self.assertGreater(search_calls, 5)
+            self.assertEqual(len(st.recipe_detail_cache), 355)
 
         asyncio.run(_run())
 

@@ -108,6 +108,16 @@ def get_catalog_crawl_slices() -> list[dict[str, Any]]:
                 "categories": None,
             }
         )
+    # 4. Category x letter slices to reach the full ~150k catalog beyond Algolia's 1000-hit window
+    for cat_key, cat_id in ALL_COOKIDOO_CATEGORIES.items():
+        for ch in "abcdefghijklmnopqrstuvwxyzäöü":
+            slices.append(
+                {
+                    "label": f"Kategorie: {cat_key} ({ch.upper()})",
+                    "query": ch,
+                    "categories": [cat_id],
+                }
+            )
     return slices
 
 
