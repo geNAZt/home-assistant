@@ -734,21 +734,27 @@ class CookidooMealplannerCoordinator(
                 continue
             await self._async_refresh_draft(other_draft, _sync_auto_vp=False)
 
+    async def _async_run_in_executor(self, func: Any, *args: Any) -> Any:
+        executor = getattr(self.hass, "async_add_executor_job", None)
+        if callable(executor):
+            return await executor(func, *args)
+        return func(*args)
+
     async def _async_refresh_draft(
         self,
         draft: dict[str, Any],
         *,
         recipe_pool: dict[str, dict[str, Any]] | None = None,
         force_refresh_suggestions_day: str | None = None,
+        force_refresh_all_queues: bool = False,
         _sync_auto_vp: bool = True,
     ) -> None:
         """Async variant of ``_refresh_draft``; runs metadata refresh off the event loop."""
         pool = recipe_pool if recipe_pool is not None else self.store.recipe_pool
         ws = str(draft.get("week_start") or "")
-        fp_idx = await self._async_fp_catalog_index()
-        await self.hass.async_add_executor_job(
-            functools.partial(
-                refresh_draft_metadata,
+
+        def _job() -> dict[str, Any]:
+            return refresh_draft_metadata(
                 draft,
                 recipe_pool=pool,
                 taste_profile=self.store.taste_profile,
@@ -756,16 +762,61 @@ class CookidooMealplannerCoordinator(
                 cooking_history=list(self.store.cooking_history),
                 ingredient_cache=dict(self.store.ingredient_cache),
                 out_of_stock_terms=set(self._out_of_stock_terms()),
-                flaschenpost_catalog_index=fp_idx,
+                flaschenpost_catalog_index=self._fp_catalog_index(),
                 extra_cooldown_ids=set(self._other_planned_recipe_ids(ws)),
                 force_refresh_suggestions_day=force_refresh_suggestions_day,
                 virtual_pantry=list(self.store.virtual_pantry),
+                force_refresh_all_queues=force_refresh_all_queues,
             )
-        )
+
+        await self._async_run_in_executor(_job)
         if _sync_auto_vp:
             vp_changed, _ = self._sync_auto_virtual_pantry_from_draft(draft)
             if vp_changed:
                 await self._async_refresh_subsequent_drafts(ws)
+
+    async def _async_swap_slot_recipe(
+        self,
+        draft: dict[str, Any],
+        day_key: str,
+        *,
+        recipe_pool: dict[str, dict[str, Any]] | None = None,
+        taste_profile: dict[str, Any] | None = None,
+        mode: str = "smart",
+        recipe_id: str | None = None,
+        keep_suggestions: bool = True,
+        out_of_stock_terms: set[str] | None = None,
+        extra_cooldown_ids: set[str] | None = None,
+        boost_recipe_ids: set[str] | None = None,
+        virtual_pantry: list[dict[str, Any]] | None = None,
+        cooking_history: list[dict[str, Any]] | None = None,
+        ingredient_cache: dict[str, dict[str, Any]] | None = None,
+        pantry_config: dict[str, list[str]] | None = None,
+    ) -> None:
+        """Run ``swap_slot_recipe`` off the event loop with thread-safe snapshots."""
+        pool = recipe_pool if recipe_pool is not None else self.store.recipe_pool
+        profile = taste_profile if taste_profile is not None else self.store.taste_profile
+
+        def _job() -> dict[str, Any]:
+            return swap_slot_recipe(
+                draft,
+                day_key,
+                recipe_pool=pool,
+                taste_profile=profile,
+                pantry_config=self.store.pantry_config if pantry_config is None else pantry_config,
+                cooking_history=list(cooking_history) if cooking_history is not None else list(self.store.cooking_history),
+                ingredient_cache=dict(ingredient_cache) if ingredient_cache is not None else dict(self.store.ingredient_cache),
+                mode=mode,
+                recipe_id=recipe_id,
+                keep_suggestions=keep_suggestions,
+                out_of_stock_terms=set(out_of_stock_terms) if out_of_stock_terms is not None else set(self._out_of_stock_terms()),
+                flaschenpost_catalog_index=self._fp_catalog_index(),
+                extra_cooldown_ids=set(extra_cooldown_ids) if extra_cooldown_ids is not None else set(self._other_planned_recipe_ids(str(draft.get("week_start") or ""))),
+                boost_recipe_ids=boost_recipe_ids,
+                virtual_pantry=list(virtual_pantry) if virtual_pantry is not None else list(self.store.virtual_pantry),
+            )
+
+        await self._async_run_in_executor(_job)
 
     def get_full_ui_state(self) -> dict[str, Any]:
         """Return complete state payload for WebSocket API & Lovelace card."""
@@ -805,7 +856,7 @@ class CookidooMealplannerCoordinator(
             if rid not in banned_ids
         ]
         unrated_recipes: list[dict[str, Any]] = []
-        for rid in reversed(list(self.store.recipe_detail_cache.keys())):
+        for rid in reversed(self.store.recipe_detail_cache):
             if rid in loved_ids or rid in banned_ids or rid in favorites_ids:
                 continue
             rec = self.store.recipe_detail_cache[rid]
@@ -950,7 +1001,7 @@ class CookidooMealplannerCoordinator(
         if self.store.current_week_draft is not None:
             slots = self.store.current_week_draft.get("slots") or []
             if any(s.get("recipe") and not s.get("suggestions") for s in slots):
-                self._refresh_draft(self.store.current_week_draft)
+                await self._async_refresh_draft(self.store.current_week_draft)
                 await self.store.async_save_data()
 
         if self.store.current_week_draft is None and not self.store.week_drafts:
@@ -1182,7 +1233,7 @@ class CookidooMealplannerCoordinator(
 
                 self.store.last_synced = dt_util.utcnow().isoformat()
                 if self.store.current_week_draft:
-                    self._refresh_draft(self.store.current_week_draft)
+                    await self._async_refresh_draft(self.store.current_week_draft)
                 await self.store.async_save_data()
                 self.store.schedule_save_detail_cache()
                 if pending_bg_translate_ids and self.llm.is_configured:
@@ -1406,7 +1457,7 @@ class CookidooMealplannerCoordinator(
                     recipe_id, catalog_hint=hint, is_favorite=is_fav
                 )
                 self.store.put_cached_detail(cached)
-                await self.store.async_save_detail_cache()
+                self.store.schedule_save_detail_cache()
 
         ws = str(draft.get("week_start") or self.store.selected_week_start)
         other_week_ids = self._other_planned_recipe_ids(ws)
@@ -1445,24 +1496,14 @@ class CookidooMealplannerCoordinator(
                 except Exception as err:
                     _LOGGER.debug("Fresh Cookidoo reroll fetch skipped: %s", err)
 
-        pool = self.store.recipe_pool
-        fp_idx = self._fp_catalog_index()
-        swap_slot_recipe(
+        await self._async_swap_slot_recipe(
             draft,
             day_key,
-            recipe_pool=pool,
-            taste_profile=self.store.taste_profile,
-            pantry_config=self.store.pantry_config,
-            cooking_history=self.store.cooking_history,
-            ingredient_cache=self.store.ingredient_cache,
             mode=effective_mode,
             recipe_id=recipe_id,
             keep_suggestions=keep_suggestions,
-            out_of_stock_terms=self._out_of_stock_terms(),
-            flaschenpost_catalog_index=fp_idx,
             extra_cooldown_ids=other_week_ids,
             boost_recipe_ids=boost_ids,
-            virtual_pantry=self.store.virtual_pantry,
         )
         if self.llm.is_configured:
             # Never wait for the LLM here: the swapped-in recipe (and its new
@@ -1657,7 +1698,7 @@ class CookidooMealplannerCoordinator(
             if slot.get("day_key") == day_key:
                 slot["portions_override"] = portions
                 break
-        self._refresh_draft(draft)
+        await self._async_refresh_draft(draft)
         await self.store.async_save_data()
         self._schedule_stock_check()
         self.async_set_updated_data(self.build_status_summary())
@@ -1707,20 +1748,7 @@ class CookidooMealplannerCoordinator(
             order = {dk: idx for idx, (dk, _, _, _) in enumerate(WEEKDAYS)}
             slots.sort(key=lambda s: order.get(str(s["day_key"]), 99))
             draft["slots"] = slots
-            swap_slot_recipe(
-                draft,
-                day_key,
-                recipe_pool=self.store.recipe_pool,
-                taste_profile=self.store.taste_profile,
-                pantry_config=self.store.pantry_config,
-                cooking_history=self.store.cooking_history,
-                ingredient_cache=self.store.ingredient_cache,
-                mode="smart",
-                out_of_stock_terms=self._out_of_stock_terms(),
-                flaschenpost_catalog_index=self._fp_catalog_index(),
-                extra_cooldown_ids=self._other_planned_recipe_ids(ws),
-                virtual_pantry=self.store.virtual_pantry,
-            )
+            await self._async_swap_slot_recipe(draft, day_key, mode="smart")
             if self.llm.is_configured:
                 self._schedule_background_translation(week_start=ws)
             await self.store.async_save_data()
@@ -1732,7 +1760,7 @@ class CookidooMealplannerCoordinator(
         draft["week_label"] = format_week_label(
             date.fromisoformat(draft["week_start"]), slots
         )
-        self._refresh_draft(draft)
+        await self._async_refresh_draft(draft)
         await self.store.async_save_data()
         self.async_set_updated_data(self.build_status_summary())
         return draft
@@ -1774,13 +1802,13 @@ class CookidooMealplannerCoordinator(
                         is_favorite=recipe_id in self.store.favorites_pool,
                     )
                     self.store.put_cached_detail(fetched)
-                    await self.store.async_save_detail_cache()
+                    self.store.schedule_save_detail_cache()
                     if self.llm.is_configured and recipe_needs_translation(fetched):
                         self._schedule_background_translation(recipe_ids=[recipe_id])
                 except Exception as err:
                     _LOGGER.debug("Optional hydration on rate skipped for %s: %s", recipe_id, err)
                     self.store.put_cached_detail(dict(hint))
-                    await self.store.async_save_detail_cache()
+                    self.store.schedule_save_detail_cache()
 
         draft = self.store.current_week_draft
         if rating == "ban" and draft:
@@ -1797,25 +1825,18 @@ class CookidooMealplannerCoordinator(
                     if pool_cache is None:
                         pool_cache = self.store.recipe_pool
                     slot["locked"] = False
-                    swap_slot_recipe(
+                    await self._async_swap_slot_recipe(
                         draft,
                         slot["day_key"],
                         recipe_pool=pool_cache,
                         taste_profile=profile,
-                        pantry_config=self.store.pantry_config,
-                        cooking_history=self.store.cooking_history,
-                        ingredient_cache=self.store.ingredient_cache,
-                        mode="smart",
-                        out_of_stock_terms=self._out_of_stock_terms(),
-                        flaschenpost_catalog_index=self._fp_catalog_index(),
                         extra_cooldown_ids=self._other_planned_recipe_ids(ws),
-                        virtual_pantry=self.store.virtual_pantry,
                     )
                     swapped_any = True
                 elif in_suggestions:
                     if pool_cache is None:
                         pool_cache = self.store.recipe_pool
-                    self._refresh_draft(
+                    await self._async_refresh_draft(
                         draft,
                         recipe_pool=pool_cache,
                         force_refresh_suggestions_day=slot["day_key"],
@@ -2029,7 +2050,6 @@ class CookidooMealplannerCoordinator(
             ]
 
             pool_for_update = self.store.recipe_pool
-            fp_idx = self._fp_catalog_index()
             out_of_stock = self._out_of_stock_terms()
             vp_items = self.store.virtual_pantry
             for slot in list(draft.get("slots") or []):
@@ -2062,18 +2082,12 @@ class CookidooMealplannerCoordinator(
                     or violates_rc
                     or violates_cat
                 ):
-                    swap_slot_recipe(
+                    await self._async_swap_slot_recipe(
                         draft,
                         slot["day_key"],
                         recipe_pool=pool_for_update,
-                        taste_profile=self.store.taste_profile,
-                        pantry_config=self.store.pantry_config,
-                        cooking_history=self.store.cooking_history,
-                        ingredient_cache=self.store.ingredient_cache,
-                        mode="smart",
                         keep_suggestions=False,
                         out_of_stock_terms=out_of_stock,
-                        flaschenpost_catalog_index=fp_idx,
                         extra_cooldown_ids=other_ids,
                         virtual_pantry=vp_items,
                     )
@@ -2087,13 +2101,16 @@ class CookidooMealplannerCoordinator(
                         for sg in (slot.get("suggestions") or [])
                     )
                     if sug_invalid:
-                        self._refresh_draft(
+                        await self._async_refresh_draft(
                             draft,
                             recipe_pool=pool_for_update,
                             force_refresh_suggestions_day=slot["day_key"],
+                            force_refresh_all_queues=True,
                         )
 
-            self._refresh_draft(draft, recipe_pool=pool_for_update)
+            await self._async_refresh_draft(
+                draft, recipe_pool=pool_for_update, force_refresh_all_queues=True
+            )
             self._schedule_stock_check()
             if self.llm.is_configured:
                 self._schedule_background_translation(week_start=ws)
@@ -2176,7 +2193,7 @@ class CookidooMealplannerCoordinator(
         self.store.taste_profile["substitutions"] = subs
         draft = self.store.current_week_draft
         if draft:
-            self._refresh_draft(draft)
+            await self._async_refresh_draft(draft)
             self._schedule_stock_check()
         await self.store.async_save_data()
         self.async_set_updated_data(self.build_status_summary())
@@ -2370,10 +2387,10 @@ class CookidooMealplannerCoordinator(
         self.store.virtual_pantry = vp_list
         for d in list((self.store.week_drafts or {}).values()):
             if isinstance(d, dict) and not bool(d.get("virtual_pantry_committed", False)):
-                self._refresh_draft(d, _sync_auto_vp=True)
+                await self._async_refresh_draft(d, _sync_auto_vp=True)
         if cur_draft and cur_draft not in (self.store.week_drafts or {}).values():
             if not bool(cur_draft.get("virtual_pantry_committed", False)):
-                self._refresh_draft(cur_draft, _sync_auto_vp=True)
+                await self._async_refresh_draft(cur_draft, _sync_auto_vp=True)
         if cur_draft and not bool(cur_draft.get("virtual_pantry_committed", False)):
             self._schedule_stock_check()
         await self.store.async_save_data()
@@ -2420,10 +2437,10 @@ class CookidooMealplannerCoordinator(
 
         for d in list((self.store.week_drafts or {}).values()):
             if isinstance(d, dict) and not bool(d.get("virtual_pantry_committed", False)):
-                self._refresh_draft(d, _sync_auto_vp=True)
+                await self._async_refresh_draft(d, _sync_auto_vp=True)
         if cur_draft and cur_draft not in (self.store.week_drafts or {}).values():
             if not bool(cur_draft.get("virtual_pantry_committed", False)):
-                self._refresh_draft(cur_draft, _sync_auto_vp=True)
+                await self._async_refresh_draft(cur_draft, _sync_auto_vp=True)
         if cur_draft and not bool(cur_draft.get("virtual_pantry_committed", False)):
             self._schedule_stock_check()
         await self.store.async_save_data()
@@ -2686,7 +2703,7 @@ class CookidooMealplannerCoordinator(
                         recheck_needed = True
                 self.store.pantry_config["always_ignore"] = always_ignore
                 self.store.pantry_config["check_at_home"] = check_at_home
-                self._refresh_draft(draft)
+                await self._async_refresh_draft(draft)
                 bucket_refreshed = True
 
         if not bucket_refreshed:

@@ -900,10 +900,25 @@ def _rank_top_k_with_ctx(
         )
         upper_items.append((ub, idx_i, r))
 
-    upper_items.sort(key=lambda t: (t[0], -t[1]), reverse=True)
+    shortlist_cap = max(limit * 25, 300)
+    if len(upper_items) > shortlist_cap:
+        top_items = heapq.nlargest(shortlist_cap, upper_items, key=lambda t: (t[0], -t[1]))
+        chosen_by_idx: dict[int, tuple[float, int, dict[str, Any]]] = {}
+        if boost:
+            for t in upper_items:
+                rid = str(t[2].get("recipe_id") or "")
+                if rid in boost and t[1] not in chosen_by_idx:
+                    chosen_by_idx[t[1]] = t
+        for t in top_items:
+            chosen_by_idx.setdefault(t[1], t)
+        ranked_items = list(chosen_by_idx.values())
+        ranked_items.sort(key=lambda t: (t[0], -t[1]), reverse=True)
+    else:
+        upper_items.sort(key=lambda t: (t[0], -t[1]), reverse=True)
+        ranked_items = upper_items
 
     min_heap: list[tuple[float, int, dict[str, Any]]] = []
-    for ub, idx_i, r in upper_items:
+    for ub, idx_i, r in ranked_items:
         threshold = min_heap[0][0] if len(min_heap) >= limit else None
         if threshold is not None and ub < threshold:
             break
@@ -1280,6 +1295,7 @@ def refresh_draft_metadata(
     _pre_ctx: _ScoringContext | None = None,
     _pre_allowed: list[dict[str, Any]] | None = None,
     _pre_recent: set[str] | None = None,
+    force_refresh_all_queues: bool = False,
 ) -> dict[str, Any]:
     """Recompute aggregated shopping lists, synergy/pantry badges, substitutions, and alternatives."""
     ws = str(draft.get("week_start") or "").strip()[:10] or None
@@ -1320,26 +1336,12 @@ def refresh_draft_metadata(
         week_start=ws,
     )
 
-    searchable_cache = _pre_ctx.searchable_cache if _pre_ctx is not None else {}
-    if _pre_allowed is not None and _pre_recent is not None:
-        allowed = _pre_allowed
-        effective_recent = _pre_recent
-    else:
-        allowed, recent_ids = filter_candidates(
-            recipe_pool,
-            taste_profile,
-            cooking_history,
-            searchable_cache=searchable_cache,
-        )
-        effective_recent = recent_ids | (extra_cooldown_ids or set())
-
     banned_ids = {str(x) for x in (taste_profile.get("banned_recipe_ids") or [])}
     used_ids = {
         str(s["recipe"]["recipe_id"])
         for s in slots
         if s.get("recipe") and s["recipe"].get("recipe_id")
     }
-    availability_cache = _pre_ctx.availability_cache if _pre_ctx is not None else {}
     effective_oos = set(out_of_stock_terms or set())
     confirmed_in_stock: set[str] = set()
     for bucket_name in ("to_buy", "pantry_check"):
@@ -1354,32 +1356,56 @@ def refresh_draft_metadata(
                     confirmed_in_stock.add(str(it["canonical_name"]).lower())
 
     avail_checker = flaschenpost_catalog_index or FlaschenpostCatalogIndex()
-    if (
-        _pre_ctx is not None
-        and effective_oos == (_pre_ctx.out_of_stock_terms or set())
-        and _pre_ctx.target_week_start == ws
-    ):
-        scoring_ctx = _pre_ctx
-    else:
-        scoring_ctx = _ScoringContext(
-            taste_profile,
-            pantry_config,
-            effective_recent,
-            synergy_cache,
-            out_of_stock_terms=effective_oos,
-            flaschenpost_catalog_index=flaschenpost_catalog_index,
-            ingredient_cache=ingredient_cache,
-            availability_cache=availability_cache,
-            searchable_cache=searchable_cache,
-            virtual_pantry=virtual_pantry,
-            target_week_start=ws,
-        )
-        if _pre_ctx is not None:
-            scoring_ctx.type_cache = _pre_ctx.type_cache
-            scoring_ctx.soup_cache = _pre_ctx.soup_cache
-            scoring_ctx.base_no_oos_cache = _pre_ctx.base_no_oos_cache
-            scoring_ctx.vp_matches_cache = _pre_ctx.vp_matches_cache
-            scoring_ctx.vp_base_cache = _pre_ctx.vp_base_cache
+
+    allowed: list[dict[str, Any]] | None = None
+    effective_recent: set[str] | None = None
+    availability_cache: dict[str, tuple[list[str], int | None]] | None = None
+    searchable_cache: dict[str, Any] | None = None
+    scoring_ctx: _ScoringContext | None = None
+
+    def _ensure_lazy() -> None:
+        nonlocal allowed, effective_recent, availability_cache, searchable_cache, scoring_ctx
+        if scoring_ctx is not None:
+            return
+        searchable_cache = _pre_ctx.searchable_cache if _pre_ctx is not None else {}
+        availability_cache = _pre_ctx.availability_cache if _pre_ctx is not None else {}
+        if _pre_allowed is not None and _pre_recent is not None:
+            allowed = _pre_allowed
+            effective_recent = _pre_recent
+        else:
+            allowed, recent_ids = filter_candidates(
+                recipe_pool,
+                taste_profile,
+                cooking_history,
+                searchable_cache=searchable_cache,
+            )
+            effective_recent = recent_ids | (extra_cooldown_ids or set())
+        if (
+            _pre_ctx is not None
+            and effective_oos == (_pre_ctx.out_of_stock_terms or set())
+            and _pre_ctx.target_week_start == ws
+        ):
+            scoring_ctx = _pre_ctx
+        else:
+            scoring_ctx = _ScoringContext(
+                taste_profile,
+                pantry_config,
+                effective_recent,
+                synergy_cache,
+                out_of_stock_terms=effective_oos,
+                flaschenpost_catalog_index=flaschenpost_catalog_index,
+                ingredient_cache=ingredient_cache,
+                availability_cache=availability_cache,
+                searchable_cache=searchable_cache,
+                virtual_pantry=virtual_pantry,
+                target_week_start=ws,
+            )
+            if _pre_ctx is not None:
+                scoring_ctx.type_cache = _pre_ctx.type_cache
+                scoring_ctx.soup_cache = _pre_ctx.soup_cache
+                scoring_ctx.base_no_oos_cache = _pre_ctx.base_no_oos_cache
+                scoring_ctx.vp_matches_cache = _pre_ctx.vp_matches_cache
+                scoring_ctx.vp_base_cache = _pre_ctx.vp_base_cache
 
     for slot in slots:
         dk = str(slot["day_key"])
@@ -1409,25 +1435,35 @@ def refresh_draft_metadata(
             str(r.get("recipe_id") or "") for r in other_recipes if r.get("recipe_id")
         }
         is_force_day = force_refresh_suggestions_day == dk
-        slot["alternatives_queue"] = build_alternatives_queue(
-            dk,
-            used_ids,
-            other_recipes,
-            allowed,
-            effective_recent,
-            taste_profile,
-            pantry_config,
-            synergy_cache,
-            out_of_stock_terms=effective_oos,
-            flaschenpost_catalog_index=flaschenpost_catalog_index,
-            ingredient_cache=ingredient_cache,
-            availability_cache=availability_cache,
-            virtual_pantry=virtual_pantry,
-            target_week_start=ws,
-            exclude_ids=exclude_suggestion_ids if is_force_day else None,
-            boost_ids=boost_recipe_ids if is_force_day else None,
-            _scoring_ctx=scoring_ctx,
-        )
+        valid_existing: list[str] = []
+        seen_existing: set[str] = set()
+        for rid in (slot.get("alternatives_queue") or []):
+            if isinstance(rid, str) and rid not in seen_existing and rid in recipe_pool and rid not in used_ids and rid not in banned_ids:
+                valid_existing.append(rid)
+                seen_existing.add(rid)
+        if not is_force_day and not force_refresh_all_queues and len(valid_existing) >= 5:
+            slot["alternatives_queue"] = valid_existing
+        else:
+            _ensure_lazy()
+            slot["alternatives_queue"] = build_alternatives_queue(
+                dk,
+                used_ids,
+                other_recipes,
+                allowed,
+                effective_recent,
+                taste_profile,
+                pantry_config,
+                synergy_cache,
+                out_of_stock_terms=effective_oos,
+                flaschenpost_catalog_index=flaschenpost_catalog_index,
+                ingredient_cache=ingredient_cache,
+                availability_cache=availability_cache,
+                virtual_pantry=virtual_pantry,
+                target_week_start=ws,
+                exclude_ids=exclude_suggestion_ids if is_force_day else None,
+                boost_ids=boost_recipe_ids if is_force_day else None,
+                _scoring_ctx=scoring_ctx,
+            )
         slot["suggestions"] = _build_slot_suggestions(
             slot,
             recipe_pool=recipe_pool,
@@ -1706,6 +1742,9 @@ def swap_slot_recipe(
 
     chosen: dict[str, Any] | None = None
     force_refresh_day: str | None = None
+    pre_allowed: list[dict[str, Any]] | None = None
+    pre_recent: set[str] | None = None
+    pre_ctx: _ScoringContext | None = None
 
     if recipe_id and recipe_id in recipe_pool:
         chosen = recipe_pool[recipe_id]
@@ -1774,7 +1813,9 @@ def swap_slot_recipe(
             allowed, recent_ids = filter_candidates(
                 recipe_pool, taste_profile, cooking_history
             )
-            effective_recent = recent_ids | (extra_cooldown_ids or set())
+            pre_allowed = allowed
+            pre_recent = recent_ids | (extra_cooldown_ids or set())
+            effective_recent = pre_recent
             pool = [
                 r
                 for r in allowed
@@ -1808,6 +1849,7 @@ def swap_slot_recipe(
                     virtual_pantry=virtual_pantry,
                     target_week_start=ws,
                 )
+                pre_ctx = ctx_fb
                 top_fb = _rank_top_k_with_ctx(
                     pool,
                     day_key in ("sat", "sun"),
@@ -1836,4 +1878,7 @@ def swap_slot_recipe(
         exclude_suggestion_ids=existing_suggestion_ids if force_refresh_day else None,
         boost_recipe_ids=boost_recipe_ids if force_refresh_day else None,
         virtual_pantry=virtual_pantry,
+        _pre_allowed=pre_allowed,
+        _pre_recent=pre_recent,
+        _pre_ctx=pre_ctx,
     )

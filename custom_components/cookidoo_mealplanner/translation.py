@@ -211,7 +211,7 @@ class TranslationLlmMixin:
 
         changed = self._apply_translations_to_draft(draft, translated_map)
         if changed and refresh_and_save:
-            self._refresh_draft(draft)
+            await self._async_refresh_draft(draft)
             await self._async_enrich_uncached_ingredients_with_llm(draft)
             await self.store.async_save_data()
         return changed
@@ -469,7 +469,7 @@ class TranslationLlmMixin:
             if translated:
                 for draft in drafts:
                     if self._apply_translations_to_draft(draft, translated):
-                        self._refresh_draft(draft)
+                        await self._async_refresh_draft(draft)
                         drafts_changed = True
                 if drafts_changed:
                     await self.store.async_save_data()
@@ -552,4 +552,4 @@ class TranslationLlmMixin:
             return
         self.store.ingredient_cache.update(resolved)
         await self.store.async_save_ingredient_cache()
-        self._refresh_draft(draft)
+        await self._async_refresh_draft(draft)

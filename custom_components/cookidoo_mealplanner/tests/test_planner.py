@@ -5,6 +5,7 @@ from __future__ import annotations
 from copy import deepcopy
 from datetime import date, timedelta
 import unittest
+from unittest import mock
 
 from tests import load_component_modules
 
@@ -464,6 +465,119 @@ class TestPlanner(unittest.TestCase):
         )
         self.assertIn("mon", badges_next)
         self.assertIn("Feta", badges_next["mon"])
+
+
+    def test_refresh_draft_metadata_reuses_valid_alternatives_queue(self) -> None:
+        pool = {}
+        for i in range(6):
+            rid = f"alt_{i}"
+            pool[rid] = _make_recipe(
+                rid,
+                f"Gericht {i} mit Hähnchen",
+                20,
+                ["Hähnchen"],
+                [{"name": "Kokosmilch", "description": "200 ml"}],
+            )
+        active = _make_recipe(
+            "active_mon",
+            "Aktuelles Gericht Mon",
+            25,
+            ["Vegetarisch"],
+            [{"name": "Süßkartoffeln", "description": "400 g"}],
+        )
+        full_pool = dict(pool)
+        full_pool["active_mon"] = active
+        original_queue = [f"alt_{i}" for i in reversed(range(6))]
+
+        def make_draft() -> dict:
+            return {
+                "week_start": "2026-12-14",
+                "slots": [
+                    {
+                        "day_key": "mon",
+                        "day_label": "Montag",
+                        "recipe": planner._slot_recipe_summary(active),
+                        "portions_override": 2,
+                        "suggestions": [],
+                        "alternatives_queue": list(original_queue),
+                    }
+                ],
+            }
+
+        # Non-force refresh keeps a valid queue untouched and skips rebuild entirely
+        draft = make_draft()
+        with mock.patch.object(planner, "build_alternatives_queue", side_effect=AssertionError("should not rebuild")):
+            planner.refresh_draft_metadata(draft, full_pool, self.profile, self.pantry, [])
+        self.assertEqual(draft["slots"][0]["alternatives_queue"], original_queue)
+
+        # Force refresh for this day triggers rebuild even though the queue is valid
+        draft = make_draft()
+        with mock.patch.object(planner, "build_alternatives_queue", return_value=["forced_alt"]) as m:
+            planner.refresh_draft_metadata(
+                draft,
+                full_pool,
+                self.profile,
+                self.pantry,
+                [],
+                force_refresh_suggestions_day="mon",
+            )
+        self.assertTrue(m.called)
+        self.assertEqual(draft["slots"][0]["alternatives_queue"], ["forced_alt"])
+
+        # force_refresh_all_queues also rebuilds untouched slots
+        draft = make_draft()
+        with mock.patch.object(planner, "build_alternatives_queue", return_value=["all_forced_alt"]) as m2:
+            planner.refresh_draft_metadata(
+                draft,
+                full_pool,
+                self.profile,
+                self.pantry,
+                [],
+                force_refresh_all_queues=True,
+            )
+        self.assertTrue(m2.called)
+        self.assertEqual(draft["slots"][0]["alternatives_queue"], ["all_forced_alt"])
+
+
+    def test_rank_top_k_shortlist_preserves_boost_ids(self) -> None:
+        pool = {}
+        for i in range(360):
+            rid = f"rk_{i}"
+            pool[rid] = _make_recipe(
+                rid,
+                f"Gericht {i} mit Hähnchen",
+                20 + (i % 5),
+                ["Hähnchen"],
+                [{"name": "Kokosmilch", "description": "200 ml"}],
+            )
+        boosted_rid = "rk_7"
+        ctx = planner._ScoringContext(self.profile, self.pantry, set(), {})
+        ranked = planner._rank_top_k_with_ctx(
+            list(pool.values()),
+            False,
+            ctx,
+            [],
+            limit=12,
+            jitter=0.0,
+            boost_ids={boosted_rid},
+        )
+
+        expected = sorted(
+            (
+                (
+                    planner.score_recipe_for_slot(r, "mon", self.profile, [], self.pantry, set(), {})
+                    + (40.0 if r["recipe_id"] == boosted_rid else 0.0),
+                    r["recipe_id"],
+                )
+                for r in pool.values()
+            ),
+            key=lambda t: t[0],
+            reverse=True,
+        )
+        ranked_ids = [r["recipe_id"] for _, r in ranked]
+        # The >300 candidates exceed the shortlist cap; boost retention keeps rk_7 in results and ranking matches brute force
+        self.assertIn(boosted_rid, ranked_ids)
+        self.assertEqual(ranked_ids, [rid for _, rid in expected[:12]])
 
 
 if __name__ == "__main__":

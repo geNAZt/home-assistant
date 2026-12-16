@@ -330,7 +330,7 @@ class CatalogCrawlerMixin:
             if not draft or not extra_pool:
                 return
             combined_pool = {**self.store.recipe_pool, **extra_pool}
-            self._refresh_draft(draft, recipe_pool=combined_pool)
+            await self._async_refresh_draft(draft, recipe_pool=combined_pool)
             await self.store.async_save_data()
             self.async_set_updated_data(self.build_status_summary())
         except Exception as err:
