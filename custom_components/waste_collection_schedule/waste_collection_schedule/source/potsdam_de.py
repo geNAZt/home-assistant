@@ -1,8 +1,12 @@
 import json
+import logging
 from datetime import datetime, timedelta
 
 import requests
 from waste_collection_schedule import Collection  # type: ignore[attr-defined]
+from waste_collection_schedule.exceptions import SourceArgumentNotFoundWithSuggestions
+
+_LOGGER = logging.getLogger(__name__)
 
 TITLE = "Potsdam"
 DESCRIPTION = "Source for Potsdam."
@@ -15,15 +19,15 @@ TEST_CASES = {
         "papier_rhythm": 2,
         "bio_rhythm": 3,
     },
-    "Teltower Vorstadt  Albert-Einstein-Str. 2": {
+    "Teltower Vorstadt Kurze Str.": {
         "ortsteil": "Teltower Vorstadt",
-        "strasse": "Albert-Einstein-Str.",
+        "strasse": "Kurze Str.",
         "rest_rhythm": 1,
         "papier_rhythm": 3,
         "bio_rhythm": 5,
     },
-    "Uetz  Kanalweg ": {
-        "ortsteil": "Uetz",
+    "Uetz-Paaren Kanalweg": {
+        "ortsteil": "Uetz-Paaren",
         "strasse": "Kanalweg",
         "rest_rhythm": 4,
         "papier_rhythm": 4,
@@ -83,6 +87,31 @@ PARAM_TRANSLATIONS = {
 }
 
 
+def _parse_exceptions(raw: str | None) -> dict[datetime, datetime]:
+    try:
+        entries = json.loads(raw)
+    except (json.JSONDecodeError, TypeError):
+        return {}
+
+    if not isinstance(entries, dict):
+        return {}
+
+    exceptions: dict[datetime, datetime] = {}
+    for original, moved_to in entries.items():
+        try:
+            original_date = datetime.strptime(original, "%d.%m.%Y")
+            moved_date = datetime.strptime(moved_to, "%d.%m.%Y")
+        except (ValueError, TypeError):
+            _LOGGER.warning(
+                "Ignoring invalid Potsdam collection rescheduling entry %r -> %r",
+                original,
+                moved_to,
+            )
+            continue
+        exceptions[original_date] = moved_date
+    return exceptions
+
+
 class Source:
     def __init__(
         self,
@@ -119,13 +148,28 @@ class Source:
         except Exception as e:
             raise Exception("Could not decode server response") from e
 
-        for ortsteil in data["allRegionen"][0]["regionen"][0]["ortsteile"]:
+        ortsteile = data["allRegionen"][0]["regionen"][0]["ortsteile"]
+        for ortsteil in ortsteile:
             if ortsteil["name"].lower().strip() != self._ortsteil.lower().strip():
                 continue
             for strasse in ortsteil["strassen"]:
                 if strasse["name"].lower().strip() != self._strasse.lower().strip():
                     continue
                 return strasse["eintraege"]
+            # districts and streets are reorganised between years, so only
+            # report unknown values for the current year
+            if year == today.year:
+                raise SourceArgumentNotFoundWithSuggestions(
+                    "strasse",
+                    self._strasse,
+                    sorted(s["name"] for s in ortsteil["strassen"]),
+                )
+            return None
+
+        if year == today.year:
+            raise SourceArgumentNotFoundWithSuggestions(
+                "ortsteil", self._ortsteil, sorted(o["name"] for o in ortsteile)
+            )
         return None
 
     # generate dates, typematch and date_is_collection* are nearly 1:1 implementation of teir original crappy js code
@@ -304,16 +348,7 @@ class Source:
                 continue
 
             for entry in entries:
-                try:
-                    ausnahmen_raw = json.loads(entry["ausnahmen"])
-                except (json.JSONDecodeError, TypeError):
-                    ausnahmen_raw = {}
-                exceptions = {
-                    datetime.strptime(d_from, "%d.%m.%Y"): datetime.strptime(
-                        d_to, "%d.%m.%Y"
-                    )
-                    for d_from, d_to in ausnahmen_raw.items()
-                }
+                exceptions = _parse_exceptions(entry["ausnahmen"])
                 icon = ICON_MAP.get(entry["typ"])
                 type = TYPE_MAP.get(entry["typ"])
                 rhythm_type = self._rhythms.get(entry["typ"])

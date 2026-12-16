@@ -521,7 +521,7 @@ class AppAbfallplusDe:
         else:
             headers["User-Agent"] = USER_AGENT.format(
                 MAP_APP_USERAGENTS.get(self._app_id, "%")
-            )
+            ).encode("utf-8")
             headers["x-abfallplus-client"] = self._client
             headers["x-abfallplus-appid"] = self._app_id
 
@@ -577,6 +577,16 @@ class AppAbfallplusDe:
         self._request("config.xml", base=API_BASE, data=data).raise_for_status()
         r = self._request("login/", base=API_BASE, data=data)
         r.raise_for_status()
+        # Some apps (e.g. de.k4systems.muellalarm) now show a privacy-consent page
+        # before the location setup. Accept it and reload the login page.
+        if 'name="f_datenschutz"' in r.text and 'name="f_id_landkreis"' not in r.text:
+            ds = re.search(r'awk-data-value="\|([0-9]+)"', r.text)
+            if ds:
+                self._request(
+                    "login/", base=API_BASE, data={"f_datenschutz": ds.group(1)}
+                ).raise_for_status()
+                r = self._request("login/", base=API_BASE, data=data)
+                r.raise_for_status()
         soup = BeautifulSoup(r.text, features="html.parser")
         if not (inputs := soup.find_all("input")):
             return None
@@ -888,12 +898,20 @@ class AppAbfallplusDe:
         raise SourceArgumentNotFoundWithSuggestions("hnr", self._hnr_search, all_names)
 
     def _find_hnr(self, hnrs: list[dict], name: str) -> bool:
-        for hnr in hnrs:
-            if compare(hnr["name"], name, remove_space=True):
-                self._hnr = hnr["id"]
-                if hnr["f_id_strasse"] is not None:
-                    self._f_id_strasse = hnr["f_id_strasse"]
-                return True
+        names = [name]
+        decoded = unquote_plus(name)
+        if "|" in decoded:
+            # Before #6662 the config flow offered the raw ID ("3%7C%7C174955001")
+            # as house number, so saved configs may still hold it: match its
+            # house-number part ("3") too.
+            names.append(decoded.split("|")[0])
+        for candidate in names:
+            for hnr in hnrs:
+                if compare(hnr["name"], candidate, remove_space=True):
+                    self._hnr = hnr["id"]
+                    if hnr["f_id_strasse"] is not None:
+                        self._f_id_strasse = hnr["f_id_strasse"]
+                    return True
         return False
 
     def select_all_waste_types(self):

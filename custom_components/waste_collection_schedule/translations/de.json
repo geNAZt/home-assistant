@@ -10571,12 +10571,17 @@
         "description": "Konfiguriere deinen Service Provider. {howto}Mehr details: {docs_url}",
         "data": {
           "calendar_title": "Kalender Titel",
-          "city": "Stadt",
-          "hnr": "Hnr",
+          "api_key": "API-Key",
+          "city": "Ort",
+          "hnr": "Hausnummer",
           "street": "Straße"
         },
         "data_description": {
-          "calendar_title": "Ein lesbarerer oder benutzerfreundlicherer Name für den Müllkalender. Wenn nichts angegeben wird, wird der Name der Quelle verwendet."
+          "calendar_title": "Ein lesbarerer oder benutzerfreundlicherer Name für den Müllkalender. Wenn nichts angegeben wird, wird der Name der Quelle verwendet.",
+          "api_key": "Ihr persönlicher API-Key (Bearer-Token) vom AWV Ostthüringen",
+          "city": "Ort bzw. Ortsteil (1–100 Zeichen, z. B. Gera oder Kraftsdorf OT Oberndorf)",
+          "hnr": "Hausnummer (1–20 Zeichen, z. B. 10, 10/1 oder 15A)",
+          "street": "Straßenname (1–100 Zeichen, z. B. Ebelingstraße)"
         }
       },
       "reconfigure_awv_ot_de": {
@@ -10584,11 +10589,17 @@
         "description": "Konfiguriere deinen Service Provider. {howto}Mehr details: {docs_url}",
         "data": {
           "calendar_title": "Kalender Titel",
-          "city": "Stadt",
-          "hnr": "Hnr",
+          "api_key": "API-Key",
+          "city": "Ort",
+          "hnr": "Hausnummer",
           "street": "Straße"
         },
-        "data_description": {}
+        "data_description": {
+          "api_key": "Ihr persönlicher API-Key (Bearer-Token) vom AWV Ostthüringen",
+          "city": "Ort bzw. Ortsteil (1–100 Zeichen, z. B. Gera oder Kraftsdorf OT Oberndorf)",
+          "hnr": "Hausnummer (1–20 Zeichen, z. B. 10, 10/1 oder 15A)",
+          "street": "Straßenname (1–100 Zeichen, z. B. Ebelingstraße)"
+        }
       },
       "args_ics_azv_hof_de": {
         "title": "Quelle konfigurieren",
@@ -13207,7 +13218,7 @@
         "data": {
           "calendar_title": "Kalender Titel",
           "city": "Ort",
-          "street": "Straße"
+          "street": "Straße / Ortsteil"
         },
         "data_description": {
           "calendar_title": "Ein lesbarerer oder benutzerfreundlicherer Name für den Müllkalender. Wenn nichts angegeben wird, wird der Name der Quelle verwendet."
@@ -13219,7 +13230,7 @@
         "data": {
           "calendar_title": "Kalender Titel",
           "city": "Ort",
-          "street": "Straße"
+          "street": "Straße / Ortsteil"
         },
         "data_description": {}
       },
@@ -19599,6 +19610,34 @@
         },
         "data_description": {}
       },
+      "args_kiedyodpady_pl": {
+        "title": "Quelle konfigurieren",
+        "description": "Konfiguriere deinen Service Provider. {howto}Mehr details: {docs_url}",
+        "data": {
+          "calendar_title": "Kalender Titel",
+          "city": "Stadt",
+          "lookahead_days": "Lookahead Days",
+          "municipality": "Gemeinde",
+          "number": "Nummer",
+          "street": "Straße"
+        },
+        "data_description": {
+          "calendar_title": "Ein lesbarerer oder benutzerfreundlicherer Name für den Müllkalender. Wenn nichts angegeben wird, wird der Name der Quelle verwendet."
+        }
+      },
+      "reconfigure_kiedyodpady_pl": {
+        "title": "Quelle Neu Konfigurieren",
+        "description": "Konfiguriere deinen Service Provider. {howto}Mehr details: {docs_url}",
+        "data": {
+          "calendar_title": "Kalender Titel",
+          "city": "Stadt",
+          "lookahead_days": "Lookahead Days",
+          "municipality": "Gemeinde",
+          "number": "Nummer",
+          "street": "Straße"
+        },
+        "data_description": {}
+      },
       "args_gmina_miekinia_pl": {
         "title": "Quelle konfigurieren",
         "description": "Konfiguriere deinen Service Provider. {howto}Mehr details: {docs_url}",
@@ -19738,34 +19777,6 @@
           "calendar_title": "Kalender Titel",
           "city": "Stadt",
           "house_number": "Hausnummer",
-          "street": "Straße"
-        },
-        "data_description": {}
-      },
-      "args_kiedyodpady_pl": {
-        "title": "Quelle konfigurieren",
-        "description": "Konfiguriere deinen Service Provider. {howto}Mehr details: {docs_url}",
-        "data": {
-          "calendar_title": "Kalender Titel",
-          "city": "Stadt",
-          "lookahead_days": "Lookahead Days",
-          "municipality": "Gemeinde",
-          "number": "Nummer",
-          "street": "Straße"
-        },
-        "data_description": {
-          "calendar_title": "Ein lesbarerer oder benutzerfreundlicherer Name für den Müllkalender. Wenn nichts angegeben wird, wird der Name der Quelle verwendet."
-        }
-      },
-      "reconfigure_kiedyodpady_pl": {
-        "title": "Quelle Neu Konfigurieren",
-        "description": "Konfiguriere deinen Service Provider. {howto}Mehr details: {docs_url}",
-        "data": {
-          "calendar_title": "Kalender Titel",
-          "city": "Stadt",
-          "lookahead_days": "Lookahead Days",
-          "municipality": "Gemeinde",
-          "number": "Nummer",
           "street": "Straße"
         },
         "data_description": {}
@@ -26557,11 +26568,11 @@
         "description": "Konfiguriere deinen Service Provider. {howto}Mehr details: {docs_url}",
         "data": {
           "calendar_title": "Kalender Titel",
+          "garden_waste": "Garden Waste",
           "uprn": "UPRN"
         },
         "data_description": {
-          "calendar_title": "Ein lesbarerer oder benutzerfreundlicherer Name für den Müllkalender. Wenn nichts angegeben wird, wird der Name der Quelle verwendet.",
-          "uprn": "Eine einfache Möglichkeit, Ihre Unique Property Reference Number (UPRN) zu finden, besteht darin, auf {url_www_findmyaddress_co_uk} zu gehen und Ihre Adressdaten einzugeben."
+          "calendar_title": "Ein lesbarerer oder benutzerfreundlicherer Name für den Müllkalender. Wenn nichts angegeben wird, wird der Name der Quelle verwendet."
         }
       },
       "reconfigure_mid_devon_gov_uk": {
@@ -26569,11 +26580,10 @@
         "description": "Konfiguriere deinen Service Provider. {howto}Mehr details: {docs_url}",
         "data": {
           "calendar_title": "Kalender Titel",
+          "garden_waste": "Garden Waste",
           "uprn": "UPRN"
         },
-        "data_description": {
-          "uprn": "Eine einfache Möglichkeit, Ihre Unique Property Reference Number (UPRN) zu finden, besteht darin, auf {url_www_findmyaddress_co_uk} zu gehen und Ihre Adressdaten einzugeben."
-        }
+        "data_description": {}
       },
       "args_midsussex_gov_uk": {
         "title": "Quelle konfigurieren",
@@ -28041,6 +28051,8 @@
         "description": "Konfiguriere deinen Service Provider. {howto}Mehr details: {docs_url}",
         "data": {
           "calendar_title": "Kalender Titel",
+          "address": "Adresse",
+          "postcode": "PLZ",
           "uprn": "UPRN"
         },
         "data_description": {
@@ -28053,6 +28065,8 @@
         "description": "Konfiguriere deinen Service Provider. {howto}Mehr details: {docs_url}",
         "data": {
           "calendar_title": "Kalender Titel",
+          "address": "Adresse",
+          "postcode": "PLZ",
           "uprn": "UPRN"
         },
         "data_description": {

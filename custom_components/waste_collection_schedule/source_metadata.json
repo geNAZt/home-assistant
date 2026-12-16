@@ -1469,8 +1469,8 @@
   "pointe_claire_qc_ca": {
     "docs_url": "https://github.com/mampfes/hacs_waste_collection_schedule/blob/master/doc/source/pointe_claire_qc_ca.md",
     "howto": {
-      "en": "Find your collection sector on the City of Pointe-Claire website at https://www.pointe-claire.ca/en/residents/public-works/waste-management/",
-      "fr": "Trouvez votre secteur de collecte sur le site de la Ville de Pointe-Claire à https://www.pointe-claire.ca/residents/travaux-publics/gestion-des-dechets/"
+      "en": "Find your collection sector (A or B) with the City of Pointe-Claire address search tool at https://www.pointe-claire.ca/en/community-life/citizen-services/search-by-address",
+      "fr": "Trouvez votre secteur de collecte (A ou B) avec l'outil de recherche par adresse de la Ville de Pointe-Claire à https://www.pointe-claire.ca/vie-communautaire/services-aux-citoyens/recherche-par-adresse"
     },
     "urls": {}
   },
@@ -2416,7 +2416,10 @@
   },
   "awv_ot_de": {
     "docs_url": "https://github.com/mampfes/hacs_waste_collection_schedule/blob/master/doc/source/awv_ot_de.md",
-    "howto": {},
+    "howto": {
+      "de": "Beantragen Sie Ihren persönlichen API-Key (Bearer-Token) unter https://awv-ot.de/api-zugang. Geben Sie Ort, Straße und Hausnummer wie in der AWV-Abfuhrterminauskunft an.",
+      "en": "Request your personal API key (Bearer token) at https://awv-ot.de/api-zugang. Enter city, street and house number as shown in the AWV collection calendar."
+    },
     "urls": {}
   },
   "ics_azv_hof_de": {
@@ -3021,7 +3024,8 @@
   "ics_bodenseekreis_de": {
     "docs_url": "https://github.com/mampfes/hacs_waste_collection_schedule/blob/master/doc/ics/bodenseekreis_de.md",
     "howto": {
-      "en": "- Go to <https://www.bodenseekreis.de/umwelt-landnutzung/abfallentsorgung-privat/termine/abfuhrkalender/> and select your municipality.  \n- Click on `iCal-Kalender` and copy link address.\n- Remove the last part \"&cHash=...\" from URL\n- Use this URL as the `url` argument.\n"
+      "de": "- Öffne die Seite <https://www.bodenseekreis.de/umwelt-landnutzung/abfallentsorgung-privat/termine/abfuhrkalender/> und klicke auf `Los geht's!`.\n- Fülle das Formular aus, um den Ort für den Kalender zu bestimmen und die Abfallarten auszuwählen.\n- Wähle `iCal-Kalender` für das aktuelle Jahr aus und kopiere die Link-Adresse.\n- Verwende diese URL unverändert (inklusive des Parameters `cHash`) als `url`.\n- Die URL ändert sich jedes Jahr (`year` / `cHash`) und muss zum Jahresbeginn neu erzeugt und eingetragen werden.\n",
+      "en": "- Go to <https://www.bodenseekreis.de/umwelt-landnutzung/abfallentsorgung-privat/termine/abfuhrkalender/> and click `Los geht's!`.\n- Fill in the form to select your municipality and the waste types.\n- Select `iCal-Kalender` for the current year and copy the link address.\n- Use this URL unchanged (including the `cHash` parameter) as the `url` argument.\n- The URL changes every year (`year` / `cHash`), so it has to be regenerated and updated at the start of each year.\n"
     },
     "urls": {}
   },
@@ -4315,6 +4319,13 @@
     },
     "urls": {}
   },
+  "kiedyodpady_pl": {
+    "docs_url": "https://github.com/mampfes/hacs_waste_collection_schedule/blob/master/doc/source/kiedyodpady_pl.md",
+    "howto": {
+      "en": "Open https://{municipality}.kiedyodpady.pl (e.g. https://pabianice.kiedyodpady.pl) and step through the address selection. The municipality value is the subdomain prefix (everything before '.kiedyodpady.pl'). Copy the city, street, and house-number values exactly as displayed in the dropdown lists."
+    },
+    "urls": {}
+  },
   "gmina_miekinia_pl": {
     "docs_url": "https://github.com/mampfes/hacs_waste_collection_schedule/blob/master/doc/source/gmina_miekinia_pl.md",
     "howto": {},
@@ -4348,13 +4359,6 @@
     "docs_url": "https://github.com/mampfes/hacs_waste_collection_schedule/blob/master/doc/source/ichisystem_eu.md",
     "howto": {
       "en": "Open https://harmonogram.ichisystem.eu/hemar/ and pick your city, street, and house number from the dropdowns. Use those exact values for the city, street, and house_number arguments (matching is case-insensitive)."
-    },
-    "urls": {}
-  },
-  "kiedyodpady_pl": {
-    "docs_url": "https://github.com/mampfes/hacs_waste_collection_schedule/blob/master/doc/source/kiedyodpady_pl.md",
-    "howto": {
-      "en": "Open https://{municipality}.kiedyodpady.pl (e.g. https://pabianice.kiedyodpady.pl) and step through the address selection. The municipality value is the subdomain prefix (everything before '.kiedyodpady.pl'). Copy the city, street, and house-number values exactly as displayed in the dropdown lists."
     },
     "urls": {}
   },
@@ -4822,10 +4826,10 @@
   "kvatg_ch": {
     "docs_url": "https://github.com/mampfes/hacs_waste_collection_schedule/blob/master/doc/source/kvatg_ch.md",
     "howto": {
-      "de": "Suchen Sie Ihre Gemeinde auf https://www.kvatg.ch/fuer-private/entsorgungsplaene-1/ und geben Sie deren Namen ein. Falls der Entsorgungsplan Ihrer Gemeinde eine Sammlung nach Zonen unterteilt (z. B. die Grüngut-Gebiete in Kreuzlingen oder die Abfuhrgebiete in Frauenfeld), können Sie optional den Zonennamen wie im Plan gedruckt angeben.",
-      "en": "Find your community on https://www.kvatg.ch/fuer-private/entsorgungsplaene-1/ and enter its name. If your community's disposal plan splits a collection by zone (e.g. the green waste districts in Kreuzlingen or the collection areas in Frauenfeld), you can optionally enter the zone name as printed in the plan.",
-      "fr": "Recherchez votre commune sur https://www.kvatg.ch/fuer-private/entsorgungsplaene-1/ et saisissez son nom. Si le plan d'élimination de votre commune répartit une collecte par zones (p. ex. les secteurs de déchets verts à Kreuzlingen ou les zones de collecte à Frauenfeld), vous pouvez éventuellement indiquer le nom de la zone tel qu'imprimé dans le plan.",
-      "it": "Cerca il tuo comune su https://www.kvatg.ch/fuer-private/entsorgungsplaene-1/ e inserisci il suo nome. Se il piano di smaltimento del tuo comune suddivide una raccolta per zone (ad es. le aree del verde a Kreuzlingen o le zone di raccolta a Frauenfeld), puoi facoltativamente indicare il nome della zona come stampato nel piano."
+      "de": "Suchen Sie Ihre Gemeinde auf https://www.kvatg.ch/fuer-private/entsorgungsplaene/ und geben Sie deren Namen ein. Falls der Entsorgungsplan Ihrer Gemeinde eine Sammlung nach Zonen unterteilt (z. B. die Grüngut-Gebiete in Kreuzlingen oder die Abfuhrgebiete in Frauenfeld), können Sie optional den Zonennamen wie im Plan gedruckt angeben.",
+      "en": "Find your community on https://www.kvatg.ch/fuer-private/entsorgungsplaene/ and enter its name. If your community's disposal plan splits a collection by zone (e.g. the green waste districts in Kreuzlingen or the collection areas in Frauenfeld), you can optionally enter the zone name as printed in the plan.",
+      "fr": "Recherchez votre commune sur https://www.kvatg.ch/fuer-private/entsorgungsplaene/ et saisissez son nom. Si le plan d'élimination de votre commune répartit une collecte par zones (p. ex. les secteurs de déchets verts à Kreuzlingen ou les zones de collecte à Frauenfeld), vous pouvez éventuellement indiquer le nom de la zone tel qu'imprimé dans le plan.",
+      "it": "Cerca il tuo comune su https://www.kvatg.ch/fuer-private/entsorgungsplaene/ e inserisci il suo nome. Se il piano di smaltimento del tuo comune suddivide una raccolta per zone (ad es. le aree del verde a Kreuzlingen o le zone di raccolta a Frauenfeld), puoi facoltativamente indicare il nome della zona come stampato nel piano."
     },
     "urls": {}
   },
@@ -6218,9 +6222,7 @@
   "mid_devon_gov_uk": {
     "docs_url": "https://github.com/mampfes/hacs_waste_collection_schedule/blob/master/doc/source/mid_devon_gov_uk.md",
     "howto": {},
-    "urls": {
-      "url_www_findmyaddress_co_uk": "https://www.findmyaddress.co.uk/"
-    }
+    "urls": {}
   },
   "midsussex_gov_uk": {
     "docs_url": "https://github.com/mampfes/hacs_waste_collection_schedule/blob/master/doc/source/midsussex_gov_uk.md",
@@ -6397,14 +6399,18 @@
   },
   "northyorks_hambleton_gov_uk": {
     "docs_url": "https://github.com/mampfes/hacs_waste_collection_schedule/blob/master/doc/source/northyorks_hambleton_gov_uk.md",
-    "howto": {},
+    "howto": {
+      "en": "You can find your Unique Property Reference Number (UPRN) by visiting the [North Yorkshire Council - Hambleton](https://www.northyorks.gov.uk/bin-calendar/lookup) website and entering your address details. You should now see your collection dates. Your UPRN will be in the URL of the page. For example, if the URL is `https://www.northyorks.gov.uk/bin-calendar/Hambleton/results/100050360667`, then your UPRN is `100050360667`."
+    },
     "urls": {
       "url_www_findmyaddress_co_uk": "https://www.findmyaddress.co.uk/"
     }
   },
   "northyorks_harrogate_gov_uk": {
     "docs_url": "https://github.com/mampfes/hacs_waste_collection_schedule/blob/master/doc/source/northyorks_harrogate_gov_uk.md",
-    "howto": {},
+    "howto": {
+      "en": "You can find your Unique Property Reference Number (UPRN) by visiting the [North Yorkshire Council - Harrogate](https://www.northyorks.gov.uk/bin-calendar/lookup) website and entering your address details. You should now see your collection dates. Your UPRN will be in the URL of the page. For example, if the URL is `https://www.northyorks.gov.uk/bin-calendar/Harrogate/results/100050389710`, then your UPRN is `100050389710`."
+    },
     "urls": {
       "url_www_findmyaddress_co_uk": "https://www.findmyaddress.co.uk/"
     }

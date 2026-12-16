@@ -149,12 +149,27 @@ class EcowittLocalDataUpdateCoordinator(DataUpdateCoordinator[Dict[str, Any]]):
             return processed_data
 
         except AuthenticationError as err:
-            raise ConfigEntryAuthFailed(f"Authentication failed: {err}") from err
+            raise ConfigEntryAuthFailed(
+                f"Authentication failed: {err}",
+                translation_domain=DOMAIN,
+                translation_key="authentication_failed",
+                translation_placeholders={"error": str(err)},
+            ) from err
         except APIConnectionError as err:
-            raise UpdateFailed(f"Error communicating with gateway: {err}") from err
+            raise UpdateFailed(
+                f"Error communicating with gateway: {err}",
+                translation_domain=DOMAIN,
+                translation_key="communication_failed",
+                translation_placeholders={"error": str(err)},
+            ) from err
         except Exception as err:
             _LOGGER.exception("Unexpected error fetching data")
-            raise UpdateFailed(f"Unexpected error: {err}") from err
+            raise UpdateFailed(
+                f"Unexpected error: {err}",
+                translation_domain=DOMAIN,
+                translation_key="unexpected_error",
+                translation_placeholders={"error": str(err)},
+            ) from err
 
     async def _update_sensor_mapping_if_needed(self) -> None:
         """Update sensor mapping if enough time has passed."""
@@ -303,7 +318,7 @@ class EcowittLocalDataUpdateCoordinator(DataUpdateCoordinator[Dict[str, Any]]):
                 or not device_belongs_to_entry(device, self.config_entry.entry_id)
             ):
                 continue
-            new_name = device_name(unique_id, sensor_info)
+            new_name = device_name(unique_id, sensor_info, self.hass)
             if device.name != new_name:
                 _LOGGER.debug(
                     "Device %s renamed from %s to %s (gateway title)",
@@ -357,12 +372,14 @@ class EcowittLocalDataUpdateCoordinator(DataUpdateCoordinator[Dict[str, Any]]):
             # candidate reports the strongest signal instead of assuming a fixed
             # device always wins — a static WN20-always-wins rule incorrectly starved
             # a genuinely active WH69 of its rain and battery entities when a WN20
-            # was also registered but not the true source (issue #239). Ties (equal
-            # signal, or no usable signal for either) fall back to the
-            # WN20 > WH69 > WH40 priority order used previously.
+            # was also registered but not the true source (issue #239). Equal
+            # 0-4 signal bars are broken on raw RSSI (dBm), because a barely
+            # received neighbor's WH69 can show the same bars as a strong local
+            # WH40 (issue #302). Remaining ties (no usable signal or RSSI) fall
+            # back to the WN20 > WH69 > WH40 priority order used previously.
             _rain_hw_id: Optional[str] = None
             battery_key = "wh40batt"
-            _best_rank = (-1, -1)
+            _best_rank = (-1, -1000, -1)
             for _batt_key, _priority in (
                 ("wn20batt", 2),
                 ("wh69batt", 1),
@@ -376,7 +393,11 @@ class EcowittLocalDataUpdateCoordinator(DataUpdateCoordinator[Dict[str, Any]]):
                     _signal_int = int(str(_info.get("signal", "")).strip())
                 except (TypeError, ValueError):
                     _signal_int = -1
-                _rank = (_signal_int, _priority)
+                try:
+                    _rssi_int = int(str(_info.get("rssi", "")).strip())
+                except (TypeError, ValueError):
+                    _rssi_int = -1000
+                _rank = (_signal_int, _rssi_int, _priority)
                 if _rank > _best_rank:
                     _best_rank = _rank
                     _rain_hw_id = _hw
@@ -1915,12 +1936,27 @@ class EcowittLocalDataUpdateCoordinator(DataUpdateCoordinator[Dict[str, Any]]):
             _LOGGER.info("Ecowitt Local coordinator setup complete")
 
         except AuthenticationError as err:
-            raise ConfigEntryAuthFailed(f"Authentication failed: {err}") from err
+            raise ConfigEntryAuthFailed(
+                f"Authentication failed: {err}",
+                translation_domain=DOMAIN,
+                translation_key="authentication_failed",
+                translation_placeholders={"error": str(err)},
+            ) from err
         except APIConnectionError as err:
-            raise ConfigEntryNotReady(f"Cannot connect to gateway: {err}") from err
+            raise ConfigEntryNotReady(
+                f"Cannot connect to gateway: {err}",
+                translation_domain=DOMAIN,
+                translation_key="cannot_connect",
+                translation_placeholders={"error": str(err)},
+            ) from err
         except Exception as err:
             _LOGGER.exception("Unexpected error during setup")
-            raise ConfigEntryNotReady(f"Setup failed: {err}") from err
+            raise ConfigEntryNotReady(
+                f"Setup failed: {err}",
+                translation_domain=DOMAIN,
+                translation_key="setup_failed",
+                translation_placeholders={"error": str(err)},
+            ) from err
 
     async def async_shutdown(self) -> None:
         """Shutdown the coordinator."""

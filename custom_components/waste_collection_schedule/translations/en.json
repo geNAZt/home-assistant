@@ -10956,12 +10956,17 @@
         "description": "Configure your service provider. {howto}More details: {docs_url}.",
         "data": {
           "calendar_title": "Calendar Title",
+          "api_key": "API Key",
           "city": "City",
-          "hnr": "House Number",
+          "hnr": "House number",
           "street": "Street"
         },
         "data_description": {
-          "calendar_title": "A more readable, or user-friendly, name for the waste calendar. If nothing is provided, the name returned by the source will be used."
+          "calendar_title": "A more readable, or user-friendly, name for the waste calendar. If nothing is provided, the name returned by the source will be used.",
+          "api_key": "Your personal API key (Bearer token) issued by AWV Ostthüringen",
+          "city": "Town / city (1–100 characters)",
+          "hnr": "House number (1–20 characters)",
+          "street": "Street name (1–100 characters)"
         }
       },
       "reconfigure_awv_ot_de": {
@@ -10969,11 +10974,17 @@
         "description": "Configure your service provider. {howto}More details: {docs_url}.",
         "data": {
           "calendar_title": "Calendar Title",
+          "api_key": "API Key",
           "city": "City",
-          "hnr": "House Number",
+          "hnr": "House number",
           "street": "Street"
         },
-        "data_description": {}
+        "data_description": {
+          "api_key": "Your personal API key (Bearer token) issued by AWV Ostthüringen",
+          "city": "Town / city (1–100 characters)",
+          "hnr": "House number (1–20 characters)",
+          "street": "Street name (1–100 characters)"
+        }
       },
       "args_ics_azv_hof_de": {
         "title": "Configure Source",
@@ -20215,6 +20226,45 @@
           "street": "Street name in uppercase as shown on SmiecioPlan."
         }
       },
+      "args_kiedyodpady_pl": {
+        "title": "Configure Source",
+        "description": "Configure your service provider. {howto}More details: {docs_url}.",
+        "data": {
+          "calendar_title": "Calendar Title",
+          "city": "City Name",
+          "lookahead_days": "Lookahead Days",
+          "municipality": "Municipality",
+          "number": "House Number",
+          "street": "Street Name"
+        },
+        "data_description": {
+          "calendar_title": "A more readable, or user-friendly, name for the waste calendar. If nothing is provided, the name returned by the source will be used.",
+          "city": "City/locality name as shown in the kiedyodpady.pl UI.",
+          "lookahead_days": "Number of days ahead to fetch the schedule. Defaults to 365, matching the official Android app.",
+          "municipality": "Subdomain slug for your municipality on kiedyodpady.pl, e.g. 'pabianice' for pabianice.kiedyodpady.pl.",
+          "number": "House number / address entry as shown in the kiedyodpady.pl UI (optional).",
+          "street": "Street name as shown in the kiedyodpady.pl UI (optional for some localities)."
+        }
+      },
+      "reconfigure_kiedyodpady_pl": {
+        "title": "Reconfigure Source",
+        "description": "Configure your service provider. {howto}More details: {docs_url}.",
+        "data": {
+          "calendar_title": "Calendar Title",
+          "city": "City Name",
+          "lookahead_days": "Lookahead Days",
+          "municipality": "Municipality",
+          "number": "House Number",
+          "street": "Street Name"
+        },
+        "data_description": {
+          "city": "City/locality name as shown in the kiedyodpady.pl UI.",
+          "lookahead_days": "Number of days ahead to fetch the schedule. Defaults to 365, matching the official Android app.",
+          "municipality": "Subdomain slug for your municipality on kiedyodpady.pl, e.g. 'pabianice' for pabianice.kiedyodpady.pl.",
+          "number": "House number / address entry as shown in the kiedyodpady.pl UI (optional).",
+          "street": "Street name as shown in the kiedyodpady.pl UI (optional for some localities)."
+        }
+      },
       "args_gmina_miekinia_pl": {
         "title": "Configure Source",
         "description": "Configure your service provider. {howto}More details: {docs_url}.",
@@ -20377,45 +20427,6 @@
           "city": "City / town name as listed on the Hemar portal.",
           "house_number": "House number as listed on the Hemar portal.",
           "street": "Street name as listed on the Hemar portal."
-        }
-      },
-      "args_kiedyodpady_pl": {
-        "title": "Configure Source",
-        "description": "Configure your service provider. {howto}More details: {docs_url}.",
-        "data": {
-          "calendar_title": "Calendar Title",
-          "city": "City Name",
-          "lookahead_days": "Lookahead Days",
-          "municipality": "Municipality",
-          "number": "House Number",
-          "street": "Street Name"
-        },
-        "data_description": {
-          "calendar_title": "A more readable, or user-friendly, name for the waste calendar. If nothing is provided, the name returned by the source will be used.",
-          "city": "City/locality name as shown in the kiedyodpady.pl UI.",
-          "lookahead_days": "Number of days ahead to fetch the schedule. Defaults to 365, matching the official Android app.",
-          "municipality": "Subdomain slug for your municipality on kiedyodpady.pl, e.g. 'pabianice' for pabianice.kiedyodpady.pl.",
-          "number": "House number / address entry as shown in the kiedyodpady.pl UI (optional).",
-          "street": "Street name as shown in the kiedyodpady.pl UI (optional for some localities)."
-        }
-      },
-      "reconfigure_kiedyodpady_pl": {
-        "title": "Reconfigure Source",
-        "description": "Configure your service provider. {howto}More details: {docs_url}.",
-        "data": {
-          "calendar_title": "Calendar Title",
-          "city": "City Name",
-          "lookahead_days": "Lookahead Days",
-          "municipality": "Municipality",
-          "number": "House Number",
-          "street": "Street Name"
-        },
-        "data_description": {
-          "city": "City/locality name as shown in the kiedyodpady.pl UI.",
-          "lookahead_days": "Number of days ahead to fetch the schedule. Defaults to 365, matching the official Android app.",
-          "municipality": "Subdomain slug for your municipality on kiedyodpady.pl, e.g. 'pabianice' for pabianice.kiedyodpady.pl.",
-          "number": "House number / address entry as shown in the kiedyodpady.pl UI (optional).",
-          "street": "Street name as shown in the kiedyodpady.pl UI (optional for some localities)."
         }
       },
       "args_kiedysmieci_info": {
@@ -27511,11 +27522,13 @@
         "description": "Configure your service provider. {howto}More details: {docs_url}.",
         "data": {
           "calendar_title": "Calendar Title",
+          "garden_waste": "Show garden waste",
           "uprn": "UPRN"
         },
         "data_description": {
           "calendar_title": "A more readable, or user-friendly, name for the waste calendar. If nothing is provided, the name returned by the source will be used.",
-          "uprn": "An easy way to discover your Unique Property Reference Number (UPRN) is by going to {url_www_findmyaddress_co_uk} and entering in your address details."
+          "garden_waste": "Show chargeable garden waste collections. Untick if you don't subscribe to the garden waste service.",
+          "uprn": "Unique Property Reference Number (required)"
         }
       },
       "reconfigure_mid_devon_gov_uk": {
@@ -27523,10 +27536,12 @@
         "description": "Configure your service provider. {howto}More details: {docs_url}.",
         "data": {
           "calendar_title": "Calendar Title",
+          "garden_waste": "Show garden waste",
           "uprn": "UPRN"
         },
         "data_description": {
-          "uprn": "An easy way to discover your Unique Property Reference Number (UPRN) is by going to {url_www_findmyaddress_co_uk} and entering in your address details."
+          "garden_waste": "Show chargeable garden waste collections. Untick if you don't subscribe to the garden waste service.",
+          "uprn": "Unique Property Reference Number (required)"
         }
       },
       "args_midsussex_gov_uk": {
@@ -29093,6 +29108,8 @@
         "description": "Configure your service provider. {howto}More details: {docs_url}.",
         "data": {
           "calendar_title": "Calendar Title",
+          "address": "Address",
+          "postcode": "Postcode",
           "uprn": "UPRN"
         },
         "data_description": {
@@ -29105,6 +29122,8 @@
         "description": "Configure your service provider. {howto}More details: {docs_url}.",
         "data": {
           "calendar_title": "Calendar Title",
+          "address": "Address",
+          "postcode": "Postcode",
           "uprn": "UPRN"
         },
         "data_description": {

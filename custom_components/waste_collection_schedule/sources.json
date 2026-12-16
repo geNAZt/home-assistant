@@ -2558,6 +2558,12 @@
       "id": "citiesapps_com"
     },
     {
+      "title": "Hallein",
+      "module": "citiesapps_com",
+      "default_params": {},
+      "id": "citiesapps_com"
+    },
+    {
       "title": "Hannersdorf",
       "module": "citiesapps_com",
       "default_params": {},
@@ -8026,6 +8032,14 @@
       "id": "abfall_io"
     },
     {
+      "title": "Abfallwirtschaft Landkreis Neuwied",
+      "module": "abfall_io_graphql",
+      "default_params": {
+        "key": "de4957b006c53e47f8b9c21bc2c768f0"
+      },
+      "id": "abfall_io_graphql"
+    },
+    {
       "title": "Abfallwirtschaft Landkreis Nordhausen",
       "module": "ics",
       "default_params": {},
@@ -8671,11 +8685,11 @@
     },
     {
       "title": "AVR Kommunal, Rhein-Neckar-Kreis",
-      "module": "abfall_io",
+      "module": "abfall_io_graphql",
       "default_params": {
-        "key": "914fb9d000a9a05af4fd54cfba478860"
+        "key": "d844c959fa3b5e77aaefe2fd14686546"
       },
-      "id": "abfall_io"
+      "id": "abfall_io_graphql"
     },
     {
       "title": "AWA Entsorgungs GmbH",
@@ -8830,7 +8844,7 @@
       "id": "awm_muenchen_de"
     },
     {
-      "title": "AWV: Abfall Wirtschaftszweckverband Ostth\u00fcringen",
+      "title": "AWV: Abfallwirtschaftszweckverband Ostth\u00fcringen",
       "module": "awv_ot_de",
       "default_params": {},
       "id": "awv_ot_de"
@@ -10386,22 +10400,6 @@
       "id": "ics_gelsendienste_de"
     },
     {
-      "title": "Gemeinde Blankenheim",
-      "module": "cmcitymedia_de",
-      "default_params": {
-        "hpid": 415
-      },
-      "id": "cmcitymedia_de"
-    },
-    {
-      "title": "Gemeinde Deggenhausertal",
-      "module": "cmcitymedia_de",
-      "default_params": {
-        "hpid": 225
-      },
-      "id": "cmcitymedia_de"
-    },
-    {
       "title": "Gemeinde Gro\u00df Pankow (Landkreis Prignitz)",
       "module": "abfall_io",
       "default_params": {
@@ -10448,14 +10446,6 @@
       "module": "ismaning_de",
       "default_params": {},
       "id": "ismaning_de"
-    },
-    {
-      "title": "Gemeinde Kalletal",
-      "module": "cmcitymedia_de",
-      "default_params": {
-        "hpid": 426
-      },
-      "id": "cmcitymedia_de"
     },
     {
       "title": "Gemeinde Karst\u00e4dt (Landkreis Prignitz)",
@@ -10512,14 +10502,6 @@
       "module": "ics",
       "default_params": {},
       "id": "ics_abfall_export_vcal"
-    },
-    {
-      "title": "Gemeinde Schutterwald",
-      "module": "cmcitymedia_de",
-      "default_params": {
-        "hpid": 331
-      },
-      "id": "cmcitymedia_de"
     },
     {
       "title": "Gemeinde Unterhaching",
@@ -11328,10 +11310,18 @@
       "id": "nerdbridge_de"
     },
     {
-      "title": "KAW Mainz und Mainz-Bingen A\u00f6R",
+      "title": "KAW Mainz und Mainz-Bingen A\u00f6R (Deprecated)",
       "module": "kaw_mainz_bingen_de",
       "default_params": {},
       "id": "kaw_mainz_bingen_de"
+    },
+    {
+      "title": "KAW Mainz und Mainz-Bingen A\u00f6R (Landkreis Mainz-Bingen)",
+      "module": "muellmax_de",
+      "default_params": {
+        "service": "Mzb"
+      },
+      "id": "muellmax_de"
     },
     {
       "title": "KECL Kommunalentsorgung Chemnitzer Land",
@@ -13991,14 +13981,6 @@
       "id": "app_abfallplus_de"
     },
     {
-      "title": "Rhein-Neckar-Kreis",
-      "module": "abfall_io",
-      "default_params": {
-        "key": "914fb9d000a9a05af4fd54cfba478860"
-      },
-      "id": "abfall_io"
-    },
-    {
       "title": "Rhein-Pfalz-Kreis",
       "module": "ics",
       "default_params": {},
@@ -14501,14 +14483,6 @@
       "id": "abfallnavi_de"
     },
     {
-      "title": "Stadt Emmendingen",
-      "module": "cmcitymedia_de",
-      "default_params": {
-        "hpid": 424
-      },
-      "id": "cmcitymedia_de"
-    },
-    {
       "title": "Stadt Enger",
       "module": "ics",
       "default_params": {
@@ -14651,14 +14625,6 @@
         "customer": "memmingen"
       },
       "id": "awido_de"
-    },
-    {
-      "title": "Stadt Messstetten",
-      "module": "cmcitymedia_de",
-      "default_params": {
-        "hpid": 441
-      },
-      "id": "cmcitymedia_de"
     },
     {
       "title": "Stadt Norderstedt",
@@ -20644,6 +20610,14 @@
         "owner": "Gmina Krzanowice"
       },
       "id": "sims_pl"
+    },
+    {
+      "title": "Gmina K\u00f3rnik",
+      "module": "kiedyodpady_pl",
+      "default_params": {
+        "municipality": "kornik"
+      },
+      "id": "kiedyodpady_pl"
     },
     {
       "title": "Gmina Legnickie Pole",
