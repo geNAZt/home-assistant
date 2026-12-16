@@ -582,3 +582,144 @@ class TestPlanner(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestCatalogSnapshotAndFilterCache(unittest.TestCase):
+    """Tests for filter cache invalidation and snapshot immutability."""
+
+    def setUp(self) -> None:
+        planner._FILTER_CACHE.clear()
+        planner._FILTER_CACHE_VERSION = None
+
+    @staticmethod
+    def _mk_recipe(rid: str, rating: float = 4.8) -> dict:
+        return _make_recipe(
+            rid,
+            f"Hähnchengericht {rid}",
+            20,
+            ["Hähnchen"],
+            [{"name": "Kokosmilch", "description": "200 ml"}],
+            rating=rating,
+            is_favorite=False,
+        )
+
+    def test_filter_candidates_catalog_version_cache_invalidates_on_bump(self) -> None:
+        profile = {
+            "banned_recipe_ids": [],
+            "loved_recipe_ids": [],
+            "disliked_ingredients": [],
+            "preferred_categories": [],
+            "main_courses_only": False,
+            "min_rating": 0,
+        }
+        pool = {f"fc_{i}": self._mk_recipe(f"fc_{i}") for i in range(3)}
+
+        first, _ = planner.filter_candidates(
+            pool, profile, [], reference_date=date(2026, 12, 9), catalog_version=101
+        )
+        second, _ = planner.filter_candidates(
+            pool, profile, [], reference_date=date(2026, 12, 9), catalog_version=101
+        )
+        self.assertEqual([r["recipe_id"] for r in first], [r["recipe_id"] for r in second])
+        self.assertEqual({r["recipe_id"] for r in first}, {"fc_0", "fc_1", "fc_2"})
+
+        new_rid = "fc_new"
+        pool[new_rid] = self._mk_recipe(new_rid)
+
+        third, _ = planner.filter_candidates(
+            pool, profile, [], reference_date=date(2026, 12, 9), catalog_version=102
+        )
+        third_ids = {r["recipe_id"] for r in third}
+        self.assertIn(new_rid, third_ids)
+        self.assertEqual(third_ids, {"fc_0", "fc_1", "fc_2", new_rid})
+
+    def test_store_catalog_snapshot_isolation_and_delta_publish(self) -> None:
+        import sys as _sys
+        import types as _types
+
+        from tests import _load_mod
+
+        # Minimal HA stubs (idempotent; skip anything already present)
+        if "homeassistant" not in _sys.modules:
+            _sys.modules["homeassistant"] = _types.ModuleType("homeassistant")
+        core = _sys.modules.get("homeassistant.core")
+        if core is None:
+            core = _types.ModuleType("homeassistant.core")
+            _sys.modules["homeassistant.core"] = core
+        if not hasattr(core, "HomeAssistant"):
+            core.HomeAssistant = type("HomeAssistant", (), {})
+        helpers = _sys.modules.get("homeassistant.helpers")
+        if helpers is None:
+            helpers = _types.ModuleType("homeassistant.helpers")
+            _sys.modules["homeassistant.helpers"] = helpers
+        storage = _sys.modules.get("homeassistant.helpers.storage")
+        if storage is None:
+            storage = _types.ModuleType("homeassistant.helpers.storage")
+            _sys.modules["homeassistant.helpers.storage"] = storage
+        if not hasattr(storage, "Store"):
+            class _FakeStore:
+                def __init__(self, hass, version, key) -> None:
+                    self.hass = hass
+                    self.version = version
+                    self.key = key
+                    self._data = None
+
+                async def async_load(self):
+                    return deepcopy(self._data)
+
+                async def async_save(self, data) -> None:
+                    self._data = deepcopy(data)
+
+            storage.Store = _FakeStore
+
+        store_mod = _load_mod("store")
+
+        s = store_mod.CookidooMealplannerStore(object(), "entry_snap")
+        for i in range(5):
+            rid = f"snap_{i}"
+            s.put_cached_detail(
+                {
+                    "recipe_id": rid,
+                    "title": f"Snapshot Gericht {i} mit Hähnchen",
+                    "rating": 4.7,
+                    "rating_count": 100,
+                    "active_time_min": 20,
+                    "total_time_min": 35,
+                    "categories": ["Hähnchen"],
+                    "ingredients": [{"name": "Kokosmilch", "description": "200 ml"}],
+                }
+            )
+
+        snap1 = s.get_catalog_snapshot()
+        self.assertEqual(len(snap1.pool), 5)
+
+        with self.assertRaises(TypeError):
+            snap1.pool["rogue"] = {}
+
+        for i in range(2):
+            rid = f"snap_extra_{i}"
+            s.put_cached_detail(
+                {
+                    "recipe_id": rid,
+                    "title": f"Snapshot Extra Gericht {i} mit Hähnchen",
+                    "rating": 4.7,
+                    "rating_count": 100,
+                    "active_time_min": 20,
+                    "total_time_min": 35,
+                    "categories": ["Hähnchen"],
+                    "ingredients": [{"name": "Kokosmilch", "description": "200 ml"}],
+                }
+            )
+
+        # Snapshot isolation: snap1 keeps its original pool and version
+        self.assertEqual(len(snap1.pool), 5)
+        self.assertNotIn("snap_extra_0", snap1.pool)
+        self.assertNotIn("snap_extra_1", snap1.pool)
+
+        snap2 = s.get_catalog_snapshot()
+        self.assertGreater(snap2.version, snap1.version)
+        self.assertEqual(len(snap2.pool), 7)
+        for i in range(5):
+            self.assertIn(f"snap_{i}", snap2.pool)
+        self.assertIn("snap_extra_0", snap2.pool)
+        self.assertIn("snap_extra_1", snap2.pool)

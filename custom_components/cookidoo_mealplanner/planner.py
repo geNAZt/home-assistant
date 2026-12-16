@@ -7,6 +7,8 @@ from functools import lru_cache
 import heapq
 import random
 import re
+import threading
+from collections.abc import Mapping
 from typing import Any
 
 from .const import (
@@ -331,6 +333,23 @@ def get_cooldown_recipe_ids(
     return recent
 
 
+_FILTER_CACHE_LOCK = threading.Lock()
+_FILTER_CACHE_VERSION: tuple[Any, ...] | None = None
+_FILTER_CACHE: dict[tuple[Any, ...], tuple[tuple[dict[str, Any], ...], dict[str, str]]] = {}
+
+
+def _filter_profile_key(taste_profile: dict[str, Any]) -> tuple[Any, ...]:
+    return (
+        frozenset(str(x) for x in (taste_profile.get("banned_recipe_ids") or [])),
+        frozenset(str(x) for x in (taste_profile.get("loved_recipe_ids") or [])),
+        tuple(sorted(str(x).strip().lower() for x in (taste_profile.get("disliked_ingredients") or []) if str(x).strip())),
+        float(taste_profile.get("min_rating", DEFAULT_MIN_RATING)),
+        int(taste_profile.get("min_rating_count", 0) or 0),
+        tuple(sorted(str(x).strip().lower() for x in (taste_profile.get("preferred_categories") or []) if str(x).strip())),
+        bool(taste_profile.get("main_courses_only", True)),
+    )
+
+
 def filter_candidates(
     recipe_pool: dict[str, dict[str, Any]],
     taste_profile: dict[str, Any],
@@ -338,17 +357,33 @@ def filter_candidates(
     reference_date: date | None = None,
     *,
     searchable_cache: dict[str, str] | None = None,
+    catalog_version: int | None = None,
 ) -> tuple[list[dict[str, Any]], set[str]]:
     """Return (allowed_recipes, cooldown_recipe_ids).
 
     Hard-filters banned recipes, disliked ingredients, configurable rating/count floors,
     and user-configured category constraints.
     """
+    global _FILTER_CACHE_VERSION
+    raw_cooldown = taste_profile.get("cooldown_weeks")
+    cooldown_weeks = int(raw_cooldown if raw_cooldown is not None else 6)
+    recent_ids = get_cooldown_recipe_ids(cooking_history, cooldown_weeks, reference_date)
+
+    pkey: tuple[Any, ...] | None = None
+    version_key: tuple[Any, ...] | None = None
+    if catalog_version is not None:
+        pkey = _filter_profile_key(taste_profile)
+        version_key = (catalog_version, id(recipe_pool), len(recipe_pool))
+        with _FILTER_CACHE_LOCK:
+            if _FILTER_CACHE_VERSION == version_key and pkey in _FILTER_CACHE:
+                cached_allowed, cached_searchable = _FILTER_CACHE[pkey]
+                if searchable_cache is not None:
+                    searchable_cache.update(cached_searchable)
+                return list(cached_allowed), recent_ids
+
     banned_ids = {str(x) for x in (taste_profile.get("banned_recipe_ids") or [])}
     loved_ids = {str(x) for x in (taste_profile.get("loved_recipe_ids") or [])}
     disliked = list(taste_profile.get("disliked_ingredients") or [])
-    raw_cooldown = taste_profile.get("cooldown_weeks")
-    cooldown_weeks = int(raw_cooldown if raw_cooldown is not None else 6)
     raw_min_rating = taste_profile.get("min_rating")
     min_rating = float(raw_min_rating if raw_min_rating is not None else DEFAULT_MIN_RATING)
     raw_rc = taste_profile.get("min_rating_count")
@@ -362,21 +397,17 @@ def filter_candidates(
         pref_categories
     )
 
-    recent_ids = get_cooldown_recipe_ids(cooking_history, cooldown_weeks, reference_date)
-
+    s_cache: dict[str, str] = searchable_cache if searchable_cache is not None else {}
     allowed: list[dict[str, Any]] = []
     for recipe in recipe_pool.values():
         rid = str(recipe.get("recipe_id") or "")
         if not rid or rid in banned_ids:
             continue
         if disliked:
-            if searchable_cache is not None:
-                s_txt = searchable_cache.get(rid)
-                if s_txt is None:
-                    s_txt = _recipe_searchable_text(recipe)
-                    searchable_cache[rid] = s_txt
-            else:
+            s_txt = s_cache.get(rid)
+            if s_txt is None:
                 s_txt = _recipe_searchable_text(recipe)
+                s_cache[rid] = s_txt
             if _recipe_contains_disliked(recipe, disliked, searchable=s_txt):
                 continue
         is_fav = bool(recipe.get("is_favorite") or recipe.get("collections") or rid in loved_ids)
@@ -409,6 +440,16 @@ def filter_candidates(
                 continue
 
         allowed.append(recipe)
+
+    if version_key is not None and pkey is not None:
+        allowed_searchable = {rid: s_cache[rid] for r in allowed if (rid := r.get("recipe_id")) in s_cache}
+        with _FILTER_CACHE_LOCK:
+            if _FILTER_CACHE_VERSION != version_key:
+                _FILTER_CACHE.clear()
+                _FILTER_CACHE_VERSION = version_key
+            if len(_FILTER_CACHE) >= 8:
+                _FILTER_CACHE.clear()
+            _FILTER_CACHE[pkey] = (tuple(allowed), allowed_searchable)
     return allowed, recent_ids
 
 
@@ -1296,6 +1337,7 @@ def refresh_draft_metadata(
     _pre_allowed: list[dict[str, Any]] | None = None,
     _pre_recent: set[str] | None = None,
     force_refresh_all_queues: bool = False,
+    catalog_version: int | None = None,
 ) -> dict[str, Any]:
     """Recompute aggregated shopping lists, synergy/pantry badges, substitutions, and alternatives."""
     ws = str(draft.get("week_start") or "").strip()[:10] or None
@@ -1378,6 +1420,7 @@ def refresh_draft_metadata(
                 taste_profile,
                 cooking_history,
                 searchable_cache=searchable_cache,
+                catalog_version=catalog_version,
             )
             effective_recent = recent_ids | (extra_cooldown_ids or set())
         if (
@@ -1499,6 +1542,7 @@ def generate_week_plan(
     extra_cooldown_ids: set[str] | None = None,
     boost_recipe_ids: set[str] | None = None,
     virtual_pantry: list[dict[str, Any]] | None = None,
+    catalog_version: int | None = None,
 ) -> dict[str, Any]:
     """Generate a new weekly draft preserving locked slots."""
     week_start = target_week_start or (
@@ -1516,7 +1560,11 @@ def generate_week_plan(
     default_portions = int(taste_profile.get("default_portions") or 2)
     searchable_cache: dict[str, str] = {}
     allowed, recent_ids = filter_candidates(
-        recipe_pool, taste_profile, cooking_history, searchable_cache=searchable_cache
+        recipe_pool,
+        taste_profile,
+        cooking_history,
+        searchable_cache=searchable_cache,
+        catalog_version=catalog_version,
     )
     effective_recent = recent_ids | (extra_cooldown_ids or set())
 
@@ -1700,6 +1748,7 @@ def generate_week_plan(
         _pre_ctx=scoring_ctx,
         _pre_allowed=allowed,
         _pre_recent=effective_recent,
+        catalog_version=catalog_version,
     )
 
 
@@ -1720,6 +1769,7 @@ def swap_slot_recipe(
     extra_cooldown_ids: set[str] | None = None,
     boost_recipe_ids: set[str] | None = None,
     virtual_pantry: list[dict[str, Any]] | None = None,
+    catalog_version: int | None = None,
 ) -> dict[str, Any]:
     """Swap a single day slot either with next smart alternative or explicit recipe_id."""
     ws = str(draft.get("week_start") or "").strip()[:10] or None
@@ -1811,7 +1861,10 @@ def swap_slot_recipe(
 
         if chosen is None:
             allowed, recent_ids = filter_candidates(
-                recipe_pool, taste_profile, cooking_history
+                recipe_pool,
+                taste_profile,
+                cooking_history,
+                catalog_version=catalog_version,
             )
             pre_allowed = allowed
             pre_recent = recent_ids | (extra_cooldown_ids or set())
@@ -1881,4 +1934,5 @@ def swap_slot_recipe(
         _pre_allowed=pre_allowed,
         _pre_recent=pre_recent,
         _pre_ctx=pre_ctx,
+        catalog_version=catalog_version,
     )

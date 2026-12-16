@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 from collections import OrderedDict
+from collections.abc import Mapping
 from copy import deepcopy
+from dataclasses import dataclass
 from datetime import date, timedelta
+from types import MappingProxyType
 from typing import Any
 
 from homeassistant.core import HomeAssistant
@@ -21,6 +24,15 @@ from .const import (
     STORAGE_KEY_INGREDIENT_CACHE,
     STORAGE_VERSION,
 )
+
+
+@dataclass(frozen=True, slots=True)
+class RecipeCatalogSnapshot:
+    version: int
+    pool: Mapping[str, dict[str, Any]]
+    tags: tuple[str, ...]
+    pool_size: int
+    translated_count: int
 
 
 def _default_week_start_iso(reference_date: date | None = None) -> str:
@@ -84,6 +96,13 @@ class CookidooMealplannerStore:
         self._cached_tags: list[str] | None = None
         self._cached_recipe_pool: dict[str, dict[str, Any]] | None = None
         self._detail_cache_dirty: bool = False
+        self._catalog_version: int = 0
+        self._snapshot: RecipeCatalogSnapshot | None = None
+        self._snapshot_backing_pool: dict[str, dict[str, Any]] = {}
+        self._pending_dirty_ids: set[str] = set()
+        self._snapshot_full_rebuild: bool = True
+        self._tag_set: set[str] = set()
+        self._tags_dirty: bool = True
 
     def _recompute_detail_cache_counters(self) -> None:
         """Recompute cached translated count & invalidate derived tag cache."""
@@ -163,6 +182,10 @@ class CookidooMealplannerStore:
                         self.recipe_detail_cache[rid] = dict(val)
         self._recompute_detail_cache_counters()
         self._cached_recipe_pool = None
+        self._catalog_version += 1
+        self._snapshot_full_rebuild = True
+        self._tags_dirty = True
+        self._pending_dirty_ids.clear()
 
     async def async_save_data(self) -> None:
         """Persist main mealplanner store."""
@@ -215,6 +238,7 @@ class CookidooMealplannerStore:
         rid = str(recipe.get("recipe_id") or "")
         if not rid:
             return
+        had_prev = rid in self.recipe_detail_cache
         prev = self.recipe_detail_cache.get(rid)
         if prev is not None and prev.get("translated_to") == "de":
             self._translated_count = max(0, self._translated_count - 1)
@@ -222,12 +246,25 @@ class CookidooMealplannerStore:
         if recipe.get("translated_to") == "de":
             self._translated_count += 1
         self.recipe_detail_cache.move_to_end(rid)
+        evicted_rids: list[str] = []
         while len(self.recipe_detail_cache) > RECIPE_DETAIL_CACHE_MAX_SIZE:
             _, evicted = self.recipe_detail_cache.popitem(last=False)
+            evicted_rids.append(_)
             if evicted.get("translated_to") == "de":
                 self._translated_count = max(0, self._translated_count - 1)
         self._cached_tags = None
         self._cached_recipe_pool = None
+        for dirty_id in ({rid} | set(evicted_rids)):
+            self._pending_dirty_ids.add(dirty_id)
+        self._catalog_version += 1
+        if had_prev or evicted_rids:
+            self._tags_dirty = True
+        elif not self._tags_dirty:
+            tags = recipe.get("tags")
+            if isinstance(tags, list):
+                for t in tags:
+                    if t:
+                        self._tag_set.add(str(t))
 
     @property
     def favorites_pool(self) -> dict[str, dict[str, Any]]:
@@ -239,10 +276,17 @@ class CookidooMealplannerStore:
         self.data["favorites_pool"] = value
         self._cached_tags = None
         self._cached_recipe_pool = None
+        self._catalog_version += 1
+        self._snapshot_full_rebuild = True
+        self._tags_dirty = True
+        self._pending_dirty_ids.clear()
 
     @property
     def recipe_pool_size(self) -> int:
         """Return total unique recipes across detail cache + favorites without copying the pool."""
+        snap = self._snapshot
+        if snap is not None and snap.version == self._catalog_version:
+            return snap.pool_size
         extra_favs = sum(
             1 for rid in self.favorites_pool if rid not in self.recipe_detail_cache
         )
@@ -271,38 +315,112 @@ class CookidooMealplannerStore:
             return fav_copy
         return None
 
-    def get_available_tags(self, limit: int = 40) -> list[str]:
-        """Return cached sorted unique category/collection tags across cache and favorites."""
-        if self._cached_tags is None:
-            all_tags: set[str] = set()
-            for rec in self.recipe_detail_cache.values():
-                all_tags.update(str(c) for c in (rec.get("categories") or []) if c)
-                all_tags.update(str(c) for c in (rec.get("collections") or []) if c)
-            for rec in self.favorites_pool.values():
-                all_tags.update(str(c) for c in (rec.get("categories") or []) if c)
-                all_tags.update(str(c) for c in (rec.get("collections") or []) if c)
-            self._cached_tags = sorted(all_tags)
-        return self._cached_tags[:limit]
+    def _merged_pool_entry(self, rid: str) -> dict[str, Any] | None:
+        """Build the single merged pool entry for ``rid`` (or None if absent everywhere)."""
+        cached = self.recipe_detail_cache.get(rid)
+        fav = self.favorites_pool.get(rid)
+        if cached is not None and fav is not None:
+            merged = dict(cached)
+            merged["is_favorite"] = True
+            if fav.get("collections"):
+                merged["collections"] = list(fav["collections"])
+            return merged
+        if cached is not None:
+            return cached
+        if fav is not None:
+            fav_copy = dict(fav)
+            fav_copy["is_favorite"] = True
+            return fav_copy
+        return None
 
     @property
-    def recipe_pool(self) -> dict[str, dict[str, Any]]:
-        """Return combined view of detail cache + favorites pool (memoized)."""
-        if self._cached_recipe_pool is not None:
-            return self._cached_recipe_pool
-        combined: dict[str, dict[str, Any]] = dict(self.recipe_detail_cache)
-        for rid, fav in self.favorites_pool.items():
-            if rid in combined:
-                merged = dict(combined[rid])
-                merged["is_favorite"] = True
-                if fav.get("collections"):
-                    merged["collections"] = list(fav["collections"])
-                combined[rid] = merged
-            else:
-                fav_copy = dict(fav)
-                fav_copy["is_favorite"] = True
-                combined[rid] = fav_copy
-        self._cached_recipe_pool = combined
-        return combined
+    def catalog_version(self) -> int:
+        """Return monotonic catalog version counter."""
+        return self._catalog_version
+
+    def get_catalog_snapshot(self) -> RecipeCatalogSnapshot:
+        """Publish/return an immutable read-only view of the recipe pool."""
+        snap = self._snapshot
+        if snap is not None and snap.version == self._catalog_version:
+            return snap
+        if self._snapshot_full_rebuild or self._snapshot is None:
+            combined: dict[str, dict[str, Any]] = dict(self.recipe_detail_cache)
+            for rid, fav in self.favorites_pool.items():
+                if rid in combined:
+                    merged = dict(combined[rid])
+                    merged["is_favorite"] = True
+                    if fav.get("collections"):
+                        merged["collections"] = list(fav["collections"])
+                    combined[rid] = merged
+                else:
+                    fav_copy = dict(fav)
+                    fav_copy["is_favorite"] = True
+                    combined[rid] = fav_copy
+            new_backing = combined
+            tag_set: set[str] = set()
+            for rec in self.recipe_detail_cache.values():
+                tag_set.update(str(c) for c in (rec.get("categories") or []) if c)
+                tag_set.update(str(c) for c in (rec.get("collections") or []) if c)
+                tags = rec.get("tags")
+                if isinstance(tags, list):
+                    tag_set.update(str(t) for t in tags if t)
+            for rec in self.favorites_pool.values():
+                tag_set.update(str(c) for c in (rec.get("categories") or []) if c)
+                tag_set.update(str(c) for c in (rec.get("collections") or []) if c)
+                tags = rec.get("tags")
+                if isinstance(tags, list):
+                    tag_set.update(str(t) for t in tags if t)
+            self._tag_set = tag_set
+        else:
+            new_backing = dict(self._snapshot_backing_pool)
+            for rid in self._pending_dirty_ids:
+                entry = self._merged_pool_entry(rid)
+                if entry is None:
+                    new_backing.pop(rid, None)
+                else:
+                    new_backing[rid] = entry
+            if self._tags_dirty:
+                tag_set2: set[str] = set()
+                for rec in self.recipe_detail_cache.values():
+                    tag_set2.update(str(c) for c in (rec.get("categories") or []) if c)
+                    tag_set2.update(str(c) for c in (rec.get("collections") or []) if c)
+                    tags = rec.get("tags")
+                    if isinstance(tags, list):
+                        tag_set2.update(str(t) for t in tags if t)
+                for rec in self.favorites_pool.values():
+                    tag_set2.update(str(c) for c in (rec.get("categories") or []) if c)
+                    tag_set2.update(str(c) for c in (rec.get("collections") or []) if c)
+                    tags = rec.get("tags")
+                    if isinstance(tags, list):
+                        tag_set2.update(str(t) for t in tags if t)
+                self._tag_set = tag_set2
+        snap_prev = self._snapshot
+        if not self._tags_dirty and snap_prev is not None and len(self._tag_set) == len(snap_prev.tags):
+            sorted_tags = snap_prev.tags
+        else:
+            sorted_tags = tuple(sorted(self._tag_set))
+        new_snap = RecipeCatalogSnapshot(
+            version=self._catalog_version,
+            pool=MappingProxyType(new_backing),
+            tags=sorted_tags,
+            pool_size=len(new_backing),
+            translated_count=self._translated_count,
+        )
+        self._snapshot_backing_pool = new_backing
+        self._snapshot = new_snap
+        self._pending_dirty_ids.clear()
+        self._snapshot_full_rebuild = False
+        self._tags_dirty = False
+        return new_snap
+
+    def get_available_tags(self, limit: int = 40) -> list[str]:
+        """Return cached sorted unique category/collection tags across cache and favorites."""
+        return list(self.get_catalog_snapshot().tags[:limit])
+
+    @property
+    def recipe_pool(self) -> Mapping[str, dict[str, Any]]:
+        """Return combined view of detail cache + favorites pool (read-only snapshot)."""
+        return self.get_catalog_snapshot().pool
 
     @property
     def taste_profile(self) -> dict[str, Any]:

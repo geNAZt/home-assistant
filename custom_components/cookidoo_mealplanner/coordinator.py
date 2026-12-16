@@ -701,9 +701,16 @@ class CookidooMealplannerCoordinator(
     ) -> None:
         """Recalculate draft shopping list, synergy badges, and slot metadata with shared context."""
         ws = str(draft.get("week_start") or "")
+        if recipe_pool is not None:
+            pool = recipe_pool
+            catalog_version: int | None = None
+        else:
+            snap = self.store.get_catalog_snapshot()
+            pool = snap.pool
+            catalog_version = snap.version
         refresh_draft_metadata(
             draft,
-            recipe_pool if recipe_pool is not None else self.store.recipe_pool,
+            pool,
             self.store.taste_profile,
             self.store.pantry_config,
             self.store.cooking_history,
@@ -713,6 +720,7 @@ class CookidooMealplannerCoordinator(
             extra_cooldown_ids=self._other_planned_recipe_ids(ws),
             force_refresh_suggestions_day=force_refresh_suggestions_day,
             virtual_pantry=self.store.virtual_pantry,
+            catalog_version=catalog_version,
         )
         if _sync_auto_vp:
             vp_changed, _ = self._sync_auto_virtual_pantry_from_draft(draft)
@@ -750,13 +758,20 @@ class CookidooMealplannerCoordinator(
         _sync_auto_vp: bool = True,
     ) -> None:
         """Async variant of ``_refresh_draft``; runs metadata refresh off the event loop."""
-        pool = recipe_pool if recipe_pool is not None else self.store.recipe_pool
+        if recipe_pool is not None:
+            pool = recipe_pool
+            catalog_version: int | None = None
+        else:
+            snap = self.store.get_catalog_snapshot()
+            pool = snap.pool
+            catalog_version = snap.version
         ws = str(draft.get("week_start") or "")
 
         def _job() -> dict[str, Any]:
             return refresh_draft_metadata(
                 draft,
                 recipe_pool=pool,
+                catalog_version=catalog_version,
                 taste_profile=self.store.taste_profile,
                 pantry_config=self.store.pantry_config,
                 cooking_history=list(self.store.cooking_history),
@@ -794,7 +809,13 @@ class CookidooMealplannerCoordinator(
         pantry_config: dict[str, list[str]] | None = None,
     ) -> None:
         """Run ``swap_slot_recipe`` off the event loop with thread-safe snapshots."""
-        pool = recipe_pool if recipe_pool is not None else self.store.recipe_pool
+        if recipe_pool is not None:
+            pool = recipe_pool
+            catalog_version: int | None = None
+        else:
+            snap = self.store.get_catalog_snapshot()
+            pool = snap.pool
+            catalog_version = snap.version
         profile = taste_profile if taste_profile is not None else self.store.taste_profile
 
         def _job() -> dict[str, Any]:
@@ -802,6 +823,7 @@ class CookidooMealplannerCoordinator(
                 draft,
                 day_key,
                 recipe_pool=pool,
+                catalog_version=catalog_version,
                 taste_profile=profile,
                 pantry_config=self.store.pantry_config if pantry_config is None else pantry_config,
                 cooking_history=list(cooking_history) if cooking_history is not None else list(self.store.cooking_history),
@@ -1303,7 +1325,9 @@ class CookidooMealplannerCoordinator(
                     require_profile_match_if_tags=len(candidate_pool) >= 15,
                     target_week_start=ws_iso,
                 )
-                combined_pool = {**self.store.recipe_pool, **local_matches, **candidate_pool}
+                snap = self.store.get_catalog_snapshot()
+                catalog_version: int | None = None
+                combined_pool = {**snap.pool, **local_matches, **candidate_pool}
                 if not combined_pool:
                     raise HomeAssistantError(
                         "Keine passenden Cookidoo-Rezepte gefunden. Bitte Suchfilter oder Profil prüfen."
@@ -1337,12 +1361,16 @@ class CookidooMealplannerCoordinator(
                 llm_ids: list[str] | None = None
                 llm_notes: dict[str, str] | None = None
                 if self.llm.is_configured:
-                    allowed, recent_ids = filter_candidates(
-                        pool_for_plan,
-                        self.store.taste_profile,
-                        self.store.cooking_history,
-                        dt_util.now().date(),
-                    )
+                    def _filter_job() -> tuple[list[dict[str, Any]], set[str]]:
+                        return filter_candidates(
+                            pool_for_plan,
+                            self.store.taste_profile,
+                            list(self.store.cooking_history),
+                            dt_util.now().date(),
+                            catalog_version=catalog_version,
+                        )
+
+                    allowed, recent_ids = await self._async_run_in_executor(_filter_job)
                     effective_recent = recent_ids | extra_cooldown
                     locked_recipes = [
                         s["recipe"]
@@ -1419,6 +1447,7 @@ class CookidooMealplannerCoordinator(
                         flaschenpost_catalog_index=fp_idx,
                         extra_cooldown_ids=extra_cooldown,
                         virtual_pantry=list(vp_items or []),
+                        catalog_version=catalog_version,
                     )
                 )
                 self.store.set_week_draft(draft, select=select)
@@ -1814,7 +1843,6 @@ class CookidooMealplannerCoordinator(
         if rating == "ban" and draft:
             ws = str(draft.get("week_start") or "")
             swapped_any = False
-            pool_cache: dict[str, dict[str, Any]] | None = None
             for slot in list(draft.get("slots") or []):
                 rec = slot.get("recipe")
                 in_suggestions = any(
@@ -1822,23 +1850,17 @@ class CookidooMealplannerCoordinator(
                     for s in (slot.get("suggestions") or [])
                 )
                 if rec and rec.get("recipe_id") == recipe_id:
-                    if pool_cache is None:
-                        pool_cache = self.store.recipe_pool
                     slot["locked"] = False
                     await self._async_swap_slot_recipe(
                         draft,
                         slot["day_key"],
-                        recipe_pool=pool_cache,
                         taste_profile=profile,
                         extra_cooldown_ids=self._other_planned_recipe_ids(ws),
                     )
                     swapped_any = True
                 elif in_suggestions:
-                    if pool_cache is None:
-                        pool_cache = self.store.recipe_pool
                     await self._async_refresh_draft(
                         draft,
-                        recipe_pool=pool_cache,
                         force_refresh_suggestions_day=slot["day_key"],
                     )
             if swapped_any:

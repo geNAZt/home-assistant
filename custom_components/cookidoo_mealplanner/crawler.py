@@ -329,8 +329,11 @@ class CatalogCrawlerMixin:
             )
             if not draft or not extra_pool:
                 return
-            combined_pool = {**self.store.recipe_pool, **extra_pool}
-            await self._async_refresh_draft(draft, recipe_pool=combined_pool)
+            for rec in extra_pool.values():
+                rid = str(rec.get("recipe_id") or "")
+                if rid and rid not in self.store.recipe_detail_cache:
+                    self.store.put_cached_detail(rec)
+            await self._async_refresh_draft(draft)
             await self.store.async_save_data()
             self.async_set_updated_data(self.build_status_summary())
         except Exception as err:
@@ -866,7 +869,7 @@ class CatalogCrawlerMixin:
     ) -> dict[str, dict[str, Any]]:
         """Select diverse profile-matching and leftover-using recipes from the local cache."""
         return _select_local_pool_matches_sync(
-            dict(self.store.recipe_detail_cache),
+            self.store.get_catalog_snapshot().pool,
             taste_profile,
             self.store.pantry_config,
             list(self.store.cooking_history or []),
@@ -891,7 +894,7 @@ class CatalogCrawlerMixin:
     ) -> dict[str, dict[str, Any]]:
         """Async variant of `_select_local_pool_matches`; runs filtering/scoring off the event loop."""
         fp_idx = await self._async_fp_catalog_index()
-        detail_cache = dict(self.store.recipe_detail_cache)
+        detail_cache = self.store.get_catalog_snapshot().pool
         ingredient_cache = (
             dict(self.store.ingredient_cache) if self.store.ingredient_cache else None
         )
