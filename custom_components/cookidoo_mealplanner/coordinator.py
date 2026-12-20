@@ -99,6 +99,7 @@ from .planner import (
     swap_slot_recipe,
 )
 from .cron import validate_cron
+from .recipe_detail_storage import OverlayRecipePool
 from .stock_sync import FlaschenpostStockMixin
 from .store import CookidooMealplannerStore
 from .search_terms_cron import SearchTermsCronMixin
@@ -359,6 +360,10 @@ class CookidooMealplannerCoordinator(
                 task.cancel()
         try:
             await self.store.async_flush_detail_cache()
+        except Exception:
+            pass
+        try:
+            await self.store.async_close()
         except Exception:
             pass
 
@@ -1327,7 +1332,9 @@ class CookidooMealplannerCoordinator(
                 )
                 snap = self.store.get_catalog_snapshot()
                 catalog_version: int | None = None
-                combined_pool = {**snap.pool, **local_matches, **candidate_pool}
+                combined_pool = OverlayRecipePool(
+                    snap.pool, {**local_matches, **candidate_pool}
+                )
                 if not combined_pool:
                     raise HomeAssistantError(
                         "Keine passenden Cookidoo-Rezepte gefunden. Bitte Suchfilter oder Profil prüfen."

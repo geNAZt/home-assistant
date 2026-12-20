@@ -17,6 +17,7 @@ STORAGE_KEY_INGREDIENT_CACHE = f"{DOMAIN}.ingredient_cache"
 STORAGE_KEY_DETAIL_CACHE = f"{DOMAIN}.recipe_detail_cache"
 STORAGE_KEY_LLM_AUDIT = f"{DOMAIN}.llm_audit"
 RECIPE_DETAIL_CACHE_MAX_SIZE = 200000
+RECIPE_DETAIL_DB_FILENAME = "cookidoo_mealplanner_recipes.db"
 
 # LLM audit log (Audit tab): last N request/response pairs
 LLM_AUDIT_MAX_ENTRIES = 100
