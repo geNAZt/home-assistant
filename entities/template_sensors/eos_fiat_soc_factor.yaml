@@ -1,0 +1,9 @@
+sensor:
+- name: "EOS Fiat SOC Factor"
+  unique_id: eos_fiat_soc_factor
+  state_class: measurement
+  icon: mdi:car-electric
+  availability: >-
+    {{ states('sensor.fiat_hexe_hvbattery_charge') | is_number }}
+  state: >-
+    {{ ((states('sensor.fiat_hexe_hvbattery_charge') | float(0)) / 100) | round(4) }}

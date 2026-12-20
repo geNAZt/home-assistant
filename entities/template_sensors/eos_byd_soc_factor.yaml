@@ -1,0 +1,9 @@
+sensor:
+- name: "EOS BYD SOC Factor"
+  unique_id: eos_byd_soc_factor
+  state_class: measurement
+  icon: mdi:battery
+  availability: >-
+    {{ states('sensor.pv_battery1_state_of_charge') | is_number }}
+  state: >-
+    {{ ((states('sensor.pv_battery1_state_of_charge') | float(0)) / 100) | round(4) }}

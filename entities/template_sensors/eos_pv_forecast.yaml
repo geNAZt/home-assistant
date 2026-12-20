@@ -1,0 +1,24 @@
+sensor:
+- name: "EOS PV Forecast"
+  unique_id: eos_pv_forecast
+  unit_of_measurement: "kWh"
+  device_class: energy
+  state_class: measurement
+  icon: mdi:solar-power
+  state: >-
+    {% set raw = state_attr('sensor.solar_prediction_kwh', 'predictions') %}
+    {% set preds = raw | from_json(default={}) if raw is string else (raw if raw is mapping else {}) %}
+    {{ (preds.values() | map('float', 0) | sum) | round(2) }}
+  attributes:
+    forecast: >-
+      {% set raw = state_attr('sensor.solar_prediction_kwh', 'predictions') %}
+      {% set preds = raw | from_json(default={}) if raw is string else (raw if raw is mapping else {}) %}
+      {% set ns = namespace(items=[]) %}
+      {% for k, v in preds | dictsort %}
+        {% set ns.items = ns.items + [{'datetime': k, 'watts': ((v | float(0)) * 1000) | round(1)}] %}
+      {% endfor %}
+      {{ ns.items | tojson }}
+    points: >-
+      {% set raw = state_attr('sensor.solar_prediction_kwh', 'predictions') %}
+      {% set preds = raw | from_json(default={}) if raw is string else (raw if raw is mapping else {}) %}
+      {{ preds | count }}
