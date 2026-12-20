@@ -50,6 +50,7 @@ from simple_dwd_weatherforecast.dwdmap import MarkerShape
 #     AirQuality,
 # )
 from .map_loop import FutureImageLoop
+from .request_queue import QUEUE_MAPS, QUEUE_OPENDATA, async_run_queued
 
 from .const import (
     ATTR_FORECAST_APPARENT_TEMP,
@@ -183,6 +184,9 @@ class DWDWeatherData:
         self._radar_next_precipitation = None
         self._initial_forecast_only = False
         self._initial_details_pending = False
+        # True once the MOSMIX_S file (hourly mode) is loaded. Until then the
+        # forecast is MOSMIX_L, which has no one-hour label shift.
+        self._hourly_data_loaded = False
         self._sunshine_store = Store(
             hass,
             SUNSHINE_STORAGE_VERSION,
@@ -371,6 +375,9 @@ class DWDWeatherData:
 
     async def async_update(self):
         """Async wrapper for update method."""
+        # Take the time before waiting in the request queue, so a wait across a
+        # minute boundary does not skip the full update of this ten minute slot
+        timestamp = datetime.now(timezone.utc)
         day_changed = False
         if self._reset_sunshine_accumulator_if_new_day():
             await self._async_save_sunshine_state()
@@ -399,23 +406,28 @@ class DWDWeatherData:
         #     except Exception as error:
         #         _LOGGER.warning("Failed to initialize air quality data: %s", error)
         try:
-            updated = await self._hass.async_add_executor_job(self._update)
+            updated = await async_run_queued(
+                self._hass, QUEUE_OPENDATA, self._update, timestamp
+            )
         except dwdforecast.ForecastDownloadError as error:
             # Downloads from opendata.dwd.de fail now and then; the next update retries
             raise UpdateFailed(
                 f"Failed to download the DWD forecast: {error}"
             ) from error
         if updated:
-            await self._async_process_sunshine_accumulator()
+            # Skip the provisional MOSMIX_L values, or they stay in the daily total
+            if self._hourly_data_loaded or not self._config[CONF_HOURLY_UPDATE]:
+                await self._async_process_sunshine_accumulator()
             for entity in self.entities:
                 await entity.async_update_listeners(("daily", "hourly"))
         elif day_changed:
             for entity in self.entities:
                 await entity.async_update_listeners(("daily", "hourly"))
 
-    def _update(self):
+    def _update(self, timestamp: datetime | None = None):
         """Get the latest data from DWD."""
-        timestamp = datetime.now(timezone.utc)
+        if timestamp is None:
+            timestamp = datetime.now(timezone.utc)
         forecast_only = self._initial_forecast_only
         details_pending = self._initial_details_pending
         # Update precipitation more often
@@ -445,9 +457,12 @@ class DWDWeatherData:
             CONF_DATA_TYPE_REPORT,
             CONF_DATA_TYPE_MIXED,
         )
+        # The hourly data comes from a file with all stations (about 35 MB). Setup
+        # uses the small single station file and the deferred refresh gets the hourly one.
+        hourly = self._config[CONF_HOURLY_UPDATE]
         self.dwd_weather.update(
-            force_hourly=self._config[CONF_HOURLY_UPDATE] and not details_pending,
-            with_forecast=not details_pending,
+            force_hourly=hourly and not forecast_only,
+            with_forecast=hourly or not details_pending,
             with_measurements=should_request_measurements and not forecast_only,
             with_report=not forecast_only,
             with_uv=not forecast_only,
@@ -531,6 +546,7 @@ class DWDWeatherData:
 
         self._initial_forecast_only = False
         self._initial_details_pending = forecast_only
+        self._hourly_data_loaded = hourly and not forecast_only
         _LOGGER.debug("Forecast data {}".format(self.dwd_weather.forecast_data))
         return True
 
@@ -685,7 +701,7 @@ class DWDWeatherData:
                     # MOSMIX-S RR1c and ww describe the hour ending at the label.
                     period_timestep = (
                         timestep + timedelta(hours=1)
-                        if self._config[CONF_HOURLY_UPDATE]
+                        if self._hourly_data_loaded
                         else timestep
                     )
                     condition = self.dwd_weather.get_timeframe_condition(
@@ -906,7 +922,7 @@ class DWDWeatherData:
             precipitation_time = datetime.strptime(
                 forecast_item[ATTR_FORECAST_TIME], "%Y-%m-%dT%H:%M:%SZ"
             ).replace(tzinfo=timezone.utc)
-            if self._config[CONF_HOURLY_UPDATE]:
+            if self._hourly_data_loaded:
                 precipitation_time += timedelta(hours=1)
             for weather_type, attribute in (
                 (WeatherDataType.PRECIPITATION_MIN, ATTR_FORECAST_PRECIPITATION_MIN),
@@ -1832,6 +1848,19 @@ class DWDWeatherData:
         return abs_hum
 
 
+# Maps with one model run a day. Once the run of the day is published, their image
+# only changes when the shown day changes.
+_DAILY_RUN_MAPS = (CONF_MAP_FOREGROUND_MAXTEMP, CONF_MAP_FOREGROUND_UVINDEX)
+
+# Without a time the DWD shows the day nearest to now, so from noon (UTC) on the
+# next day.
+_DAILY_MAP_DAY_SHIFT = timedelta(hours=12)
+
+# Fetch a finished daily map again after this time anyway, in case the DWD
+# changes it in another way.
+_DAILY_MAP_MAX_AGE = timedelta(hours=1)
+
+
 class DWDMapData:
     def __init__(self, hass, config_entry: ConfigEntry):
         """Initialize the data object."""
@@ -1848,11 +1877,17 @@ class DWDMapData:
         self._cachedwidth = 0
         self._image_nr = 0
         self.last_update_time = None
+        # State of the daily map, see _daily_map_unchanged
+        self._daily_key = None
+        self._daily_image_run: datetime | None = None
+        self._daily_fetched_at: datetime | None = None
+        self._daily_published_run: datetime | None = None
+        self._daily_pending = None
 
     async def async_update(self):
         """Async wrapper for update method."""
         _LOGGER.debug("map async_update")
-        return await self._hass.async_add_executor_job(self._update)
+        return await async_run_queued(self._hass, QUEUE_MAPS, self._update)
 
     def _update(self):
         if (
@@ -1874,9 +1909,10 @@ class DWDMapData:
                 self._cachedheight,
             )
         )
+        # The loop only depends on the height, its width is derived from it. A
+        # different width alone must not load all frames again.
         if (
             self._maploop
-            and self._width == self._cachedwidth
             and self._height == self._cachedheight
             and self.last_config_change == self._configentry.modified_at
         ):
@@ -2038,9 +2074,76 @@ class DWDMapData:
                 all_times[-1].strftime("%H:%M") if all_times else "?",
             )
 
+    def _daily_run_published(self, day: datetime, run: datetime) -> bool:
+        """Ask the DWD whether the run of the day is published for the shown day.
+
+        A request of a single pixel is enough: without the run the DWD answers with
+        an error instead of drawing a map.
+        """
+        layer = self.map_maptype(self._configdata[CONF_MAP_FOREGROUND_TYPE])
+        url = (
+            f"{dwdmap.WMS_URL}?service=WMS&version=1.3.0&request=GetMap"
+            f"&layers={layer.value}&styles=&format=image/png&srs=EPSG:4326"  # type: ignore
+            f"&bbox={dwdmap.germany_boundaries.miny},{dwdmap.germany_boundaries.minx},"
+            f"{dwdmap.germany_boundaries.maxy},{dwdmap.germany_boundaries.maxx}"
+            f"&width=1&height=1&TIME={day.strftime('%Y-%m-%dT00:00:00.000Z')}"
+            f"&DIM_REFERENCE_TIME={run.strftime('%Y-%m-%dT00:00:00.000Z')}"
+        )
+        try:
+            dwdmap.fetch_wms_image(url)
+        except (OSError, TypeError, RuntimeError) as e:
+            # Errors of fetch_wms_image and requests. Without the run the DWD answers
+            # with InvalidDimensionValue; after any other error the map is fetched.
+            if not (
+                isinstance(e, dwdmap.WMSServiceException)
+                and e.code == dwdmap.WMSServiceException.INVALID_DIMENSION_VALUE
+            ):
+                _LOGGER.debug("Could not check the run of the daily map: %s", e)
+            return False
+        return True
+
+    def _daily_map_unchanged(self) -> bool:
+        """Return True if the daily map shown now is still the one the DWD has.
+
+        The DWD publishes the UV index and the felt temperature once a day. Without a
+        time it shows the day nearest to now. So the image changes when that day
+        changes and when the run of the day is published, and not in between.
+        """
+        self._daily_pending = None
+        if self._configdata[CONF_MAP_FOREGROUND_TYPE] not in _DAILY_RUN_MAPS:
+            return False
+        now = datetime.now(timezone.utc)
+        day = (now + _DAILY_MAP_DAY_SHIFT).replace(
+            hour=0, minute=0, second=0, microsecond=0
+        )
+        run = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        # What the image shows: size, options and day
+        key = (self._width, self._height, self._configentry.modified_at, day)
+        published = self._daily_published_run == run
+        if not published:
+            published = self._daily_run_published(day, run)
+            if published:
+                self._daily_published_run = run
+        fresh = (
+            self._image is not None
+            and self._daily_key == key
+            and self._daily_fetched_at is not None
+            and now - self._daily_fetched_at < _DAILY_MAP_MAX_AGE
+        )
+        # Before the run of the day is published, the image shows the newest run
+        # there is. Once it is published, the image has to show it.
+        if fresh and (not published or self._daily_image_run == run):
+            return True
+        # Taken over once the map is fetched, see _update_single
+        self._daily_pending = (key, run if published else None, now)
+        return False
+
     def _update_single(self):
         # prevent distortion of map
         if self._height and self._width:
+            if self._daily_map_unchanged():
+                _LOGGER.debug("Daily map is unchanged, nothing to fetch")
+                return
             width = round(self._height / 1.115)
             markers = []
             if self._configdata[CONF_MAP_HOMEMARKER]:
@@ -2108,6 +2211,13 @@ class DWDMapData:
                     basemap_cache_dir=self.basemap_cache_dir,
                     basemap_blend=self._configdata.get(CONF_MAP_BASEMAP_BLEND, False),
                 )
+            if self._daily_pending is not None:
+                (
+                    self._daily_key,
+                    self._daily_image_run,
+                    self._daily_fetched_at,
+                ) = self._daily_pending
+                self._daily_pending = None
 
     def get_image(self):
         buf = BytesIO()
