@@ -2,6 +2,6 @@ platform: group
 type: max
 name: Security Temperature kueche Max
 entities:
-- sensor.temperature_kueche_floor_1
-- sensor.temperature_kueche_floor_2
-- sensor.temperature_kueche_floor_3
+- sensor.temperature_kueche_floor_1_filtered
+- sensor.temperature_kueche_floor_2_filtered
+- sensor.temperature_kueche_floor_3_filtered

@@ -8,16 +8,16 @@ sensor:
       {# Gewichtung der Räume in Prozent (Summe = 100) #}
       {# HWR-Anteil wurde zu Flur 1 addiert #}
       {% set room_data = [
-        {'sensor': 'sensor.temperature_wohnzimmer', 'weight': 11.9},
-        {'sensor': 'sensor.temperature_kueche', 'weight': 19.5},
-        {'sensor': 'sensor.temperature_flur_1', 'weight': 16.2},
-        {'sensor': 'sensor.temperature_flur_2', 'weight': 6.4},
-        {'sensor': 'sensor.temperature_flur_3', 'weight': 6.4},
-        {'sensor': 'sensor.temperature_schlafzimmer', 'weight': 9.1},
-        {'sensor': 'sensor.temperature_buero_fabian', 'weight': 6.6},
-        {'sensor': 'sensor.temperature_buero_merja', 'weight': 13.9},
-        {'sensor': 'sensor.temperature_bad', 'weight': 4.9},
-        {'sensor': 'sensor.temperature_speisekammer', 'weight': 5.1}
+        {'sensor': 'sensor.temperature_wohnzimmer_filtered', 'weight': 11.9},
+        {'sensor': 'sensor.temperature_kueche_filtered', 'weight': 19.5},
+        {'sensor': 'sensor.temperature_flur_1_filtered', 'weight': 16.2},
+        {'sensor': 'sensor.temperature_flur_2_filtered', 'weight': 6.4},
+        {'sensor': 'sensor.temperature_flur_3_filtered', 'weight': 6.4},
+        {'sensor': 'sensor.temperature_schlafzimmer_filtered', 'weight': 9.1},
+        {'sensor': 'sensor.temperature_buero_fabian_filtered', 'weight': 6.6},
+        {'sensor': 'sensor.temperature_buero_merja_filtered', 'weight': 13.9},
+        {'sensor': 'sensor.temperature_bad_filtered', 'weight': 4.9},
+        {'sensor': 'sensor.temperature_speisekammer_filtered', 'weight': 5.1}
       ] %}
 
       {% set ns = namespace(weighted_sum=0, total_weight=0) %}

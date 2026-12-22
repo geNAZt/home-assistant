@@ -2,4 +2,4 @@ platform: group
 type: mean
 name: Floor Temperature bad Mean
 entities:
-- sensor.temperature_bad
+- sensor.temperature_bad_filtered

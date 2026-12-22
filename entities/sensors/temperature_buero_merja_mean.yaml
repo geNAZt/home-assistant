@@ -2,4 +2,4 @@ platform: group
 name: Temperature buero_merja Mean
 type: mean
 entities:
-- sensor.temperature_buero_merja
+- sensor.temperature_buero_merja_filtered

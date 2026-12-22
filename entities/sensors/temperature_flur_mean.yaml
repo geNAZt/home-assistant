@@ -2,6 +2,6 @@ platform: group
 name: Temperature flur Mean
 type: mean
 entities:
-- sensor.temperature_flur_1
-- sensor.temperature_flur_2
-- sensor.temperature_flur_3
+- sensor.temperature_flur_1_filtered
+- sensor.temperature_flur_2_filtered
+- sensor.temperature_flur_3_filtered

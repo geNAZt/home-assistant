@@ -1,31 +1,35 @@
 - id: boiler_trinkwasser_night_schedule
-  alias: "Trinkwasser-Boiler: Nachtabschaltung (23:00–04:45 NT-Aufheizung)"
+  alias: "Trinkwasser-Boiler: Tagessperre (HT) + NT-Fenster 03:00–04:55"
   description: >-
-    Schaltet den Kochendwasser-Boiler nachts um 23:00 Uhr aus (~40 W Dauerverlust gespart)
-    und um 04:45 Uhr (noch im günstigen Octopus-Go-NT-Fenster vor 05:00 Uhr) wieder ein,
-    damit er bis 06:00 Uhr günstig aufgeheizt bereitsteht (sofern kein Urlaubsmodus aktiv ist).
+    Sperrt den Trinkwasser-Boiler über den gesamten Tag (HT) aus (~40 W Dauerverlust gespart)
+    und schaltet ihn nur im gestaffelten NT-Fenster 03:00–04:55 Uhr wieder ein
+    (nach dem Batterie-NT-Fenster), damit er vor 05:00 Uhr günstig aufgeheizt bereitsteht.
+    Im Urlaubsmodus bleibt er dauerhaft AUS.
   mode: single
   triggers:
     - trigger: time
-      id: night_off
-      at: "23:00:00"
+      id: nt_on
+      at: "03:00:00"
     - trigger: time
-      id: morning_nt_reheat
-      at: "04:45:00"
-    - trigger: time
-      id: morning_ensure_on
-      at: "06:00:00"
+      id: day_block_off
+      at: "04:55:00"
     - trigger: homeassistant
       id: ha_start
       event: start
+    - trigger: state
+      id: vacation_water_heater_changed
+      entity_id: binary_sensor.vacation_mode_water_heater
+    - trigger: state
+      id: vacation_mode_changed
+      entity_id: binary_sensor.vacation_mode
   actions:
     - variables:
         in_vacation: >-
           {{ is_state('binary_sensor.vacation_mode_water_heater', 'on')
              or is_state('binary_sensor.vacation_mode', 'on') }}
         now_hm: "{{ now().hour * 60 + now().minute }}"
-        # Nachtfenster: 23:00 (1380) bis 04:45 (285)
-        should_be_off: "{{ in_vacation or now_hm >= 1380 or now_hm < 285 }}"
+        # NT-Fenster: 03:00 (180) bis 04:55 (295) — außerhalb (HT) bzw. im Urlaub: Tagessperre
+        should_be_off: "{{ in_vacation or not (180 <= now_hm < 295) }}"
     - choose:
         - conditions:
             - condition: template

@@ -16,8 +16,6 @@ cards:
         name: Heating Energy 24h
       - entity: input_number.building_heat_capacity
         name: Ceff
-      - entity: binary_sensor.preheat_erlaubt_demand_weighted
-        name: Preheat Erlaubt
       - entity: sensor.heating_savings_today
         name: Heating Savings Today
 

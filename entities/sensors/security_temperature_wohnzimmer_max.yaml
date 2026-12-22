@@ -2,5 +2,5 @@ platform: group
 type: max
 name: Security Temperature wohnzimmer Max
 entities:
-- sensor.temperature_wohnzimmer_floor_1
-- sensor.temperature_wohnzimmer_floor_2
+- sensor.temperature_wohnzimmer_floor_1_filtered
+- sensor.temperature_wohnzimmer_floor_2_filtered

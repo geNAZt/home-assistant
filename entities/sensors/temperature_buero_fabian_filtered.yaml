@@ -1,0 +1,7 @@
+platform: filter
+name: "Temperature Buero Fabian Filtered"
+entity_id: sensor.temperature_buero_fabian
+filters:
+  - filter: outlier
+    window_size: 4
+    radius: 2.0

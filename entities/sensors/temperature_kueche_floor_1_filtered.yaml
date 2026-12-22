@@ -1,0 +1,7 @@
+platform: filter
+name: "Temperature Kueche Floor 1 Filtered"
+entity_id: sensor.temperature_kueche_floor_1
+filters:
+  - filter: outlier
+    window_size: 4
+    radius: 2.0

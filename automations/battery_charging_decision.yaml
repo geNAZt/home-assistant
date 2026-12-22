@@ -1,8 +1,9 @@
 - id: battery_charging_decision
   alias: Battery Charging Decision
   description: >-
-    Decides when and how much to charge the battery in the 00:00-04:54:50 charge window
-    for full charge-window-to-charge-window coverage (05:00 until 00:00 midnight)
+    Decides when and how much to charge the battery in the 00:00-02:29:50 NT charge window
+    (staggered so AC charging finishes before floor heating starts at 02:30, avoiding the
+    13.5 kW grid spike) for full charge-window-to-charge-window coverage (05:00 until 00:00 midnight)
     using hourly SQLite PV forecasts and recent hourly mandatory house consumption.
     Checks real AC-to-AC round-trip efficiency profitability (without wear cost)
     and never buys night AC power for PV-shifted heating.
@@ -12,6 +13,8 @@
   trigger:
     - platform: time_pattern
       minutes: "/15"
+    - platform: time
+      at: "02:29:50"
     - platform: time
       at: "04:54:50"
     - platform: state
@@ -31,11 +34,11 @@
     current_hour: "{{ now().hour }}"
     charge_window_start_hour: 0
     charge_window_end_hour: 5
-    # Hard cutoff at 04:54:50 (10 s ramp-down compensation for measured 2-9 s SolarEdge inverter stop lag -> 0 W by 04:55:00)
+    # Hard cutoff at 02:29:50 (staggered before floor heating starts at 02:30; 10 s ramp-down compensation for inverter stop lag); 04:54:50 trigger kept as secondary safety cutoff
     is_charge_window: >-
       {% set nowts = as_timestamp(now()) %}
       {% set t0 = as_timestamp(now().replace(hour=0, minute=0, second=0, microsecond=0)) %}
-      {% set t1 = as_timestamp(now().replace(hour=4, minute=54, second=50, microsecond=0)) %}
+      {% set t1 = as_timestamp(now().replace(hour=2, minute=29, second=50, microsecond=0)) %}
       {{ t0 <= nowts < t1 }}
 
     # Battery parameters (15% reserve above 10% hardware cutoff as safety margin; unit-safe kWh/Wh handling)
@@ -99,7 +102,7 @@
       {% endfor %}
 
       {% set shift_heating_to_pv = (
-        is_state('binary_sensor.preheat_erlaubt_demand_weighted', 'on')
+        price_nt_eur < price_ht_eur
         and (pv_ns.total_05_24 - water_stage1_remaining_kwh) >= heating_need_next_day_kwh
         and heating_need_next_day_kwh > 0
       ) %}
@@ -211,8 +214,8 @@
 
     charging_power_w: >-
       {% if should_charge_now %}
-        {# Spread remaining energy including ~8% AC-to-DC charging loss over remaining hours until 04:54:50 cutoff #}
-        {% set end_ts = as_timestamp(now().replace(hour=4, minute=54, second=50, microsecond=0)) %}
+        {# Spread remaining energy including ~8% AC-to-DC charging loss over remaining hours until 02:29:50 cutoff (2.5 h window 00:00-02:30) #}
+        {% set end_ts = as_timestamp(now().replace(hour=2, minute=29, second=50, microsecond=0)) %}
         {% set remaining_hours = [(end_ts - as_timestamp(now())) / 3600.0, 0.15] | max %}
         {% set raw_w = ((energy_needed_kwh / (eta_ac_charge | float(0.92))) / remaining_hours * 1000.0) | round(0) | int %}
         {{ [[raw_w, 500] | max, 5000] | min }}
@@ -235,7 +238,7 @@
               target: { entity_id: number.pv_storage_remote_charge_limit }
               data: { value: 5000 }
 
-        # 2. Automatic charging in window (00:00-04:54:50) toward the 05:00->24:00 target
+        # 2. Automatic charging in window (00:00-02:29:50) toward the 05:00->24:00 target
         - conditions:
             - condition: template
               value_template: "{{ should_charge_now }}"
@@ -257,7 +260,7 @@
               target: { entity_id: number.pv_storage_remote_charge_limit }
               data: { value: "{{ charging_power_w }}" }
 
-        # 3. Target reached (or AC charging unprofitable, but holding existing SoC through cheap NT): hold charge until 04:54:50
+        # 3. Target reached (or AC charging unprofitable, but holding existing SoC through cheap NT): hold charge until 02:29:50
         - conditions:
             - condition: template
               value_template: "{{ should_hold_now }}"
@@ -277,7 +280,7 @@
               target: { entity_id: number.pv_storage_remote_charge_limit }
               data: { value: 0 }
 
-        # 4. Default (04:54:50-24:00 or excess carryover PV): Maximize self consumption
+        # 4. Default (02:29:50-24:00 or excess carryover PV): Maximize self consumption
         - conditions: []
           sequence:
             - service: select.select_option

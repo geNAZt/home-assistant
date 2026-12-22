@@ -1,0 +1,7 @@
+platform: filter
+name: "Temperature Schlafzimmer Floor 2 Filtered"
+entity_id: sensor.temperature_schlafzimmer_floor_2
+filters:
+  - filter: outlier
+    window_size: 4
+    radius: 2.0

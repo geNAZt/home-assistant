@@ -1,0 +1,7 @@
+platform: filter
+name: "Temperature Flur 1 Filtered"
+entity_id: sensor.temperature_flur_1
+filters:
+  - filter: outlier
+    window_size: 4
+    radius: 2.0

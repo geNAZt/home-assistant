@@ -2,4 +2,4 @@ platform: group
 name: Temperature schlafzimmer Mean
 type: mean
 entities:
-- sensor.temperature_schlafzimmer
+- sensor.temperature_schlafzimmer_filtered
