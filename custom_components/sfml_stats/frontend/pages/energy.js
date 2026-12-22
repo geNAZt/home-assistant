@@ -141,26 +141,30 @@ function compressHintDayRanges(days) {
     return ranges;
 }
 
-function formatHintLocalDay(iso, locale) {
+function formatHintLocalDay(iso, locale, compact = false, dayMonth = null) {
     const parts = String(iso).split("-").map(Number);
     if (parts.length !== 3) return String(iso);
     const date = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2], 12));
     return new Intl.DateTimeFormat(locale, {
-        day: "2-digit",
-        month: "2-digit",
-        year: "numeric",
+        ...(dayMonth || { day: "2-digit", month: "2-digit" }),
+        year: compact ? undefined : "numeric",
+        timeZone: "UTC",
     }).format(date);
 }
 
-function formatDayRangesForHint(days) {
+function formatDayRangesForHint(days, shortDates = false) {
     const locale = hintChartLocale();
-    return compressHintDayRanges(days)
-        .map(([start, end]) => {
-            const left = formatHintLocalDay(start, locale);
-            if (start === end) return left;
-            return `${left}\u2013${formatHintLocalDay(end, locale)}`;
-        })
-        .join(", ");
+    const ranges = compressHintDayRanges(days);
+    const compact = shortDates && ranges.length > 0
+        && ranges[0][0].slice(0, 4) === ranges[ranges.length - 1][1].slice(0, 4);
+    const labels = ranges.map(([start, end]) => {
+        if (start === end) return formatHintLocalDay(start, locale, compact);
+        const left = compact && start.slice(0, 7) === end.slice(0, 7)
+            ? start.slice(-2) + (locale === "de-DE" ? "." : "")
+            : formatHintLocalDay(start, locale, compact);
+        return `${left}–${formatHintLocalDay(end, locale, compact)}`;
+    });
+    return labels.join(", ");
 }
 
 const _EnergyPage = {
@@ -171,7 +175,8 @@ const _EnergyPage = {
                 <h2 class="section-title">{{ $t('nav.energyAndFinances') }}</h2>
             </div>
 
-            <div class="chart-card error-state" style="margin-bottom: var(--space-lg);" v-if="billingError">
+            <p v-if="blocks.bill === 'loading'" role="status">{{ $t('energy.balance') }} · {{ $t('common.loading') }}</p>
+            <div class="chart-card error-state" role="status" style="margin-bottom: var(--space-lg);" v-if="billingError">
                 {{ billingError }}
             </div>
 
@@ -180,7 +185,7 @@ const _EnergyPage = {
                 <div class="chart-header" style="margin-bottom: var(--space-sm);">
                     <span class="chart-title">💰 {{ $t('energy.balance') }}</span>
                     <span style="font-size: 0.8rem; color: var(--text-muted); font-family: var(--font-mono);">
-                        📅 {{ billing.period.start }} — {{ billing.period.end }}
+                        📅 {{ $t('energy.currentBillingPeriod') }} {{ billingDates.range }}
                     </span>
                 </div>
                 <div class="origin-chip-row" v-if="billingOriginChips.length">
@@ -203,31 +208,33 @@ const _EnergyPage = {
                     <div class="eb-item">
                         <div class="eb-icon">🏠</div>
                         <div class="eb-value" style="color: var(--solar);">{{ storageKwh(billing.household.total_kwh) }} kWh</div>
+                        <div class="eb-sub" v-if="incomplete(billing.household, 'total_kwh')">{{ $t('energy.partialSum') }}</div>
                         <div class="eb-label">{{ $t('energy.consumptionPeriod') }}</div>
                         <div class="eb-sub">{{ $t('energy.cardCost') }}: {{ cardMoney(billing.household.cost_eur) }}</div>
                     </div>
                     <div class="eb-item">
                         <div class="eb-icon">☀️🏠</div>
                         <div class="eb-value" style="color: var(--solar);">{{ storageKwh(billing.solar.to_house_kwh) }} kWh</div>
+                        <div class="eb-sub" v-if="incomplete(billing.solar, 'to_house_kwh')">{{ $t('energy.partialSum') }}</div>
                         <div class="eb-label">{{ $t('energy.directSolar') }}</div>
                         <div class="eb-sub">{{ $t('energy.cardSaving') }}: {{ cardMoney(billing.solar.direct_savings_eur) }}</div>
                     </div>
                     <div class="eb-item" v-if="billing.battery && billing.battery.present !== false">
                         <div class="eb-icon">🔋🏠</div>
                         <div class="eb-value" style="color: var(--success, #22c55e);">{{ storageKwh(billing.household.from_battery_kwh) }} kWh</div>
-                        <div class="eb-label" v-if="storage?.storage_status !== 'soc_required'">{{ $t('energy.fromBattery') }}</div>
-                        <div class="eb-sub" v-if="billingStorageNotice && !(storage.storage_status === 'soc_data_missing' && storage.storage_missing_soc_days?.length)">{{ billingStorageNotice }}</div>
-                        <template v-if="storage && !billingStorageNotice">
+                        <div class="eb-sub" v-if="incomplete(billing.household, 'from_battery_kwh')">{{ $t('energy.partialSum') }}</div>
+                        <div class="eb-label">{{ $t('energy.fromBattery') }}</div>
+                        <template v-if="storage && (!storage.storage_status || storage.storage_status === 'ready')">
                             <div class="eb-sub">{{ $t('energy.solarCharge') }} {{ storageKwh(storage.pv_discharge_kwh ?? storage.pv_discharge_known_part_kwh) }} kWh · {{ $t('energy.cardSaving') }} {{ cardMoney(storage.pv_discharge_savings_eur) }}</div>
                             <div class="eb-sub">{{ $t('energy.gridCharge') }} {{ storageKwh(storage.grid_discharge_kwh ?? storage.grid_discharge_known_part_kwh) }} kWh · {{ $t('energy.cardCost') }} {{ cardMoney(billing.battery.discharged_grid_cost_eur ?? storage.grid_cost_eur ?? storage.grid_cost_known_part_eur) }}</div>
                             <div class="eb-sub household-detail" v-if="storage.storage_efficiency != null" :title="$t('energy.storageModel') + ' · ' + $t(storage.storage_efficiency_source === 'measured' ? 'energy.storageEfficiencyMeasured' : 'energy.storageEfficiencyConfigured')">{{ $t('energy.efficiency') }} {{ $n(storage.storage_efficiency * 100, 1) }} %</div>
                             <div class="eb-sub household-detail" v-if="storage.unresolved_discharge_kwh > 0">{{ storageKwh(storage.unresolved_discharge_kwh) }} kWh {{ $t('energy.originOpen') }}</div>
                         </template>
-                        <div class="eb-sub household-detail" v-if="storage?.storage_status !== 'soc_required' && storage?.storage_missing_soc_days?.length">{{ $t(storage.storage_missing_soc_days.length === 1 ? 'energy.dayNoSoc' : 'energy.daysNoSoc', { count: storage.storage_missing_soc_days.length }) }}</div>
                     </div>
                     <div class="eb-item">
                         <div class="eb-icon">⚡🏠</div>
                         <div class="eb-value" style="color: var(--chart-series-ai, #a855f7);">{{ flowKwh(billing.household.from_grid_kwh, 'grid_to_house') }} kWh</div>
+                        <div class="eb-sub" v-if="incomplete(billing.household, 'from_grid_kwh')">{{ $t('energy.partialSum') }}</div>
                         <div class="eb-label">{{ $t('energy.householdFromGrid') }}</div>
                         <div class="eb-sub">{{ $t('energy.cardCost') }}: {{ cardMoney(billing.grid.to_house_cost_eur) }}</div>
                     </div>
@@ -239,18 +246,21 @@ const _EnergyPage = {
                     <div class="eb-item">
                         <div class="eb-icon">🔋</div>
                         <div class="eb-value" style="color: var(--success, #22c55e);">{{ flowKwh(billing.battery.total_charge_kwh, 'grid_to_battery') }}</div>
+                        <div class="eb-sub" v-if="incomplete(billing.battery, 'total_charge_kwh')">{{ $t('energy.partialSum') }}</div>
                         <div class="eb-label">{{ $t('energy.kwhTotal') }}</div>
                         <div class="eb-sub">{{ $t('energy.chargedInPeriod') }}</div>
                     </div>
                     <div class="eb-item">
                         <div class="eb-icon">☀️🔋</div>
                         <div class="eb-value" style="color: var(--solar);">{{ fmt(billing.battery.from_solar_kwh) }}</div>
+                        <div class="eb-sub" v-if="incomplete(billing.battery, 'from_solar_kwh')">{{ $t('energy.partialSum') }}</div>
                         <div class="eb-label">{{ $t('energy.ofWhichSolar') }}</div>
                         <div class="eb-sub">{{ $t('energy.free') }}</div>
                     </div>
                     <div class="eb-item">
                         <div class="eb-icon">⚡🔋</div>
                         <div class="eb-value" style="color: var(--chart-series-ai, #a855f7);">{{ flowKwh(billing.battery.from_grid_kwh, 'grid_to_battery') }}</div>
+                        <div class="eb-sub" v-if="incomplete(billing.battery, 'from_grid_kwh')">{{ $t('energy.partialSum') }}</div>
                         <div class="eb-label">{{ $t('energy.ofWhichGrid') }}</div>
                         <div class="eb-sub">{{ $t('energy.paid') }}</div>
                     </div>
@@ -262,44 +272,48 @@ const _EnergyPage = {
                     <div class="eb-item">
                         <div class="eb-icon">☀️</div>
                         <div class="eb-value" style="color: var(--solar);">{{ fmt(billing.solar.total_kwh) }}</div>
+                        <div class="eb-sub" v-if="incomplete(billing.solar, 'total_kwh')">{{ $t('energy.partialSum') }}</div>
                         <div class="eb-label">{{ $t('energy.kwhSolarTotal') }}</div>
                         <div class="eb-sub">Ø {{ avgDaily }} {{ $t('energy.kwhPerDay') }}</div>
                     </div>
                     <div class="eb-item">
                         <div class="eb-icon">⚡</div>
                         <div class="eb-value" style="color: var(--chart-series-ai, #a855f7);">{{ flowKwh(billing.grid.total_import_kwh, 'grid_import') }}</div>
+                        <div class="eb-sub" v-if="incomplete(billing.grid, 'total_import_kwh')">{{ $t('energy.partialSum') }}</div>
                         <div class="eb-label">{{ $t('energy.kwhGridImport') }}</div>
                         <div class="eb-sub">{{ $t('energy.houseAndBattery') }}</div>
                     </div>
-                    <div class="eb-item" v-if="billing.grid.export_kwh > 0 || flowUnknown('grid_export')">
+                    <div class="eb-item" v-if="billing.grid.export_kwh > 0 || flowUnknown('grid_export') || incomplete(billing.grid, 'export_kwh')">
                         <div class="eb-icon">⚡↗️</div>
                         <div class="eb-value" style="color: var(--accent, #06b6d4);">{{ flowKwh(billing.grid.export_kwh, 'grid_export') }}</div>
+                        <div class="eb-sub" v-if="incomplete(billing.grid, 'export_kwh')">{{ $t('energy.partialSum') }}</div>
                         <div class="eb-label">{{ $t('energy.kwhFeedIn') }}</div>
                         <div class="eb-sub">{{ $t('energy.toGrid') }}</div>
                     </div>
 
-                    <!-- Autarkie Donut -->
-                    <div class="eb-item" style="display: flex; align-items: center; justify-content: center;">
-                        <div v-if="billing.autarkie_percent === null && billingAutarkyText">
-                            <div class="eb-label">{{ $t('energy.autarky') }}</div>
-                            <div class="eb-sub">{{ billingAutarkyText }}</div>
-                        </div>
-                        <div class="autarkie-donut-wrap" v-else>
-                            <svg width="100" height="100" viewBox="0 0 120 120">
-                                <circle cx="60" cy="60" r="50" fill="none" style="stroke: color-mix(in srgb, var(--text-primary) 6%, transparent)" stroke-width="10"/>
-                                <circle cx="60" cy="60" r="50" fill="none"
-                                    :stroke="autarkieColor"
-                                    stroke-width="10" stroke-linecap="round"
-                                    :stroke-dasharray="314.16"
-                                    :stroke-dashoffset="314.16 - (314.16 * ((billing.autarkie_percent ?? 0)) / 100)"
-                                    transform="rotate(-90 60 60)"
-                                    style="transition: stroke-dashoffset 1s ease;"/>
+                    <div class="eb-item energy-autarky">
+                        <div class="energy-autarky-ring">
+                            <svg v-if="billAutarky.mode !== 'unavailable'" viewBox="0 0 120 120" aria-hidden="true">
+                                <circle cx="60" cy="60" r="52" stroke="var(--border-default)" />
+                                <circle v-if="rangeShare" cx="60" cy="60" r="52"
+                                    pathLength="100" :stroke-dasharray="billAutarky.max + ' 100'"
+                                    stroke="var(--solar)" opacity="0.4" />
+                                <circle cx="60" cy="60" r="52" pathLength="100" stroke="var(--solar)"
+                                    :stroke-dasharray="ringValue + ' 100'" />
                             </svg>
-                            <div class="autarkie-text">
-                                <div class="autarkie-value" :style="{color: autarkieColor}">{{ billing.autarkie_percent === null ? '–' : (billing.autarkie_percent != null ? $n(billing.autarkie_percent, 0) : 0) + '%' }}</div>
-                                <div class="autarkie-label">{{ $t('energy.autarky') }}</div>
-                            </div>
+                            <strong class="energy-autarky-value">{{ autarkyText(billAutarky) }}</strong>
                         </div>
+                        <div v-if="rangeShare" class="energy-range-note" role="note">
+                            <span>{{ $t('energy.rangeEffect', { share: rangeShare }) }}</span>
+                            <a href="#energy-data-notes" @click.prevent="showDataNotes">{{ $t('energy.moreAboutAutarky') }}</a>
+                        </div>
+                        <div class="eb-label">{{ $t('energy.autarky') }}
+                            <span tabindex="0" role="img" :aria-label="autarkyInfo" :title="autarkyInfo">ⓘ</span>
+                        </div>
+                        <div class="eb-sub">
+                            {{ $t('energy.currentBillingPeriod') }}
+                        </div>
+                        <div class="eb-sub" v-if="billAutarky.mode !== 'unavailable'">{{ $t('energy.autarkySubtitle') }}</div>
                     </div>
 
                     <div class="eb-item">
@@ -309,7 +323,7 @@ const _EnergyPage = {
                         <div class="eb-sub">
                             Ø {{ billing.finance.avg_price_ct != null ? $n(billing.finance.avg_price_ct, 1) : '—' }} ct/kWh
                             <template v-if="moneyAmount(billing.finance, 'base_fee_eur') != null"> · +{{ formatEuro(moneyAmount(billing.finance, 'base_fee_eur')) }} €</template>
-                            <template v-if="moneyIncomplete(billing.finance, 'grid_cost_eur') || moneyIncomplete(billing.finance, 'base_fee_eur')"> · {{ $t('gpm.billIncomplete') }}</template>
+                            <template v-if="moneyIncomplete(billing.finance, 'grid_cost_eur') || moneyIncomplete(billing.finance, 'base_fee_eur')"> · {{ $t('energy.partialSum') }}</template>
                             <template v-if="billing.finance.days_day_mean > 0"> · {{ $t('gpm.chartDayMeanDays', { days: String(billing.finance.days_day_mean) }) }}</template>
                         </div>
                     </div>
@@ -317,21 +331,22 @@ const _EnergyPage = {
                         <div class="eb-icon">💚</div>
                         <div class="eb-value" style="color: var(--success, #22c55e);">{{ formatEuro(moneyAmount(billing.finance, 'total_savings_eur')) }}</div>
                         <div class="eb-label">{{ $t('energy.saved') }}</div>
-                        <div class="eb-sub">{{ $t('energy.savedSubtitle', { kwh: savedKwh }) }}<template v-if="moneyIncomplete(billing.finance, 'total_savings_eur')"> · {{ $t('gpm.billIncomplete') }}</template></div>
+                        <div class="eb-sub">{{ $t('energy.savedSubtitle', { kwh: savedKwh }) }}<template v-if="incomplete(billing.household, 'self_supplied_kwh') || moneyIncomplete(billing.finance, 'total_savings_eur')"> · {{ $t('energy.partialSum') }}</template></div>
                     </div>
                 </div>
                 <div v-if="billing.grid && billing.grid.import_split" style="margin-top: var(--space-md); font-size: 0.8rem;">
                     <div class="eb-sub" style="margin-bottom: 4px;">{{ $t('energy.importSplitTitle') }}</div>
-                    <div>{{ $t('energy.importOfHouse') }}<template v-if="billing.grid.import_split.house_derived"> ({{ $t('energy.derived') }})</template>: {{ fmt(billing.grid.import_split.house.kwh) }} kWh · {{ formatEuro(moneyAmount(billing.grid.import_split.house, 'cost_eur')) }} €<template v-if="moneyIncomplete(billing.grid.import_split.house, 'cost_eur')"> {{ $t('gpm.billIncomplete') }}</template></div>
-                    <div>{{ $t('energy.importOfBattery') }}: {{ fmt(billing.grid.import_split.battery.kwh) }} kWh · {{ formatEuro(moneyAmount(billing.grid.import_split.battery, 'cost_eur')) }} €<template v-if="moneyIncomplete(billing.grid.import_split.battery, 'cost_eur')"> {{ $t('gpm.billIncomplete') }}</template></div>
-                    <div v-if="billing.grid.import_split.show_unassigned">{{ $t('energy.importUnassigned') }}: {{ fmt(billing.grid.import_split.unassigned_kwh) }} kWh · {{ formatEuro(moneyAmount(billing.grid.import_split, 'unassigned_eur')) }} €<template v-if="moneyIncomplete(billing.grid.import_split, 'unassigned_eur')"> {{ $t('gpm.billIncomplete') }}</template></div>
+                    <div>{{ $t('energy.importOfHouse') }}<template v-if="billing.grid.import_split.house_derived"> ({{ $t('energy.derived') }})</template>: {{ fmt(billing.grid.import_split.house.kwh) }} kWh · {{ formatEuro(moneyAmount(billing.grid.import_split.house, 'cost_eur')) }} €<template v-if="moneyIncomplete(billing.grid.import_split.house, 'cost_eur')"> {{ $t('energy.partialSum') }}</template></div>
+                    <div>{{ $t('energy.importOfBattery') }}: {{ fmt(billing.grid.import_split.battery.kwh) }} kWh · {{ formatEuro(moneyAmount(billing.grid.import_split.battery, 'cost_eur')) }} €<template v-if="moneyIncomplete(billing.grid.import_split.battery, 'cost_eur')"> {{ $t('energy.partialSum') }}</template></div>
+                    <div v-if="billing.grid.import_split.show_unassigned">{{ $t('energy.importUnassigned') }}: {{ fmt(billing.grid.import_split.unassigned_kwh) }} kWh · {{ formatEuro(moneyAmount(billing.grid.import_split, 'unassigned_eur')) }} €<template v-if="moneyIncomplete(billing.grid.import_split, 'unassigned_eur')"> {{ $t('energy.partialSum') }}</template></div>
                     <div v-if="billing.grid.import_split.house.unpriced_kwh > 0">{{ $t('energy.importOfHouse') }} — {{ $t('energy.noPriceKwh', { kwh: fmt(billing.grid.import_split.house.unpriced_kwh) }) }}</div>
                     <div v-if="billing.grid.import_split.battery.unpriced_kwh > 0">{{ $t('energy.importOfBattery') }} — {{ $t('energy.noPriceKwh', { kwh: fmt(billing.grid.import_split.battery.unpriced_kwh) }) }}</div>
                 </div>
 
-                <!-- Stromherkunft Breakdown Bar -->
+                <!-- Household supply by delivery path -->
                 <div class="breakdown-section" v-if="billing.household.total_kwh > 0" style="margin-top: var(--space-lg);">
-                    <div class="eb-sub" style="margin-bottom: 6px;">{{ $t('energy.electricitySource') }}</div>
+                    <div class="chart-title">{{ $t('energy.electricitySource') }}</div>
+                    <div v-if="billing.battery?.present" class="eb-sub">{{ $t('energy.batteryMayIncludeGrid') }}</div>
                     <div class="breakdown-bar">
                         <div class="breakdown-seg solar" :style="{width: breakdownPct.solar + '%'}" v-if="breakdownPct.solar > 0">
                             <span v-if="breakdownPct.solar >= 3">{{ breakdownPct.solar }}%</span>
@@ -348,23 +363,42 @@ const _EnergyPage = {
                     </div>
                     <div class="breakdown-legend">
                         <span><span class="breakdown-dot solar"></span> {{ $t('energy.solarDirect') }}</span>
-                        <span><span class="breakdown-dot battery"></span> {{ $t('energy.viaBattery') }}</span>
+                        <span v-if="billing.battery?.present"><span class="breakdown-dot battery"></span> {{ $t('energy.viaBattery') }}</span>
                         <span><span class="breakdown-dot grid"></span> {{ $t('energy.fromGrid') }}</span>
-                        <span v-if="balanceUnknownKwh > 0.05"><span class="breakdown-dot unknown"></span> {{ $t('energy.fromUnknown') }}</span>
-                    </div>
-                    <div class="breakdown-warning" v-if="balanceUnknownKwh > 0.05">
-                        {{ $t('energy.unclassifiedEnergy', { kwh: fmt(balanceUnknownKwh) }) }}
+                        <span v-if="balanceUnknownKwh > 0.05"><span class="breakdown-dot unknown"></span> {{ $t('energy.fromUnknown') }} · {{ fmt(balanceUnknownKwh) }} kWh</span>
                     </div>
                 </div>
 
+                <div class="eb-sub" v-if="dayCoverage">{{ dayCoverage }}</div>
                 <!-- Recorder Info -->
                 <div v-if="billing.data_source" style="font-size: 0.75rem; color: var(--text-muted); text-align: center; margin-top: var(--space-md);">
                     📊 {{ $t('energy.source') }}: {{ billing.data_source }} · {{ $t('energy.daysWithData', { days: billing.period.days_with_data }) }}
                 </div>
             </div>
 
+            <aside v-if="dataNotes.length" id="energy-data-notes" tabindex="-1" class="data-coverage-bar energy-data-notes" role="note">
+                <strong>{{ $t('energy.dataNote') }}</strong>
+                <ul>
+                    <li v-for="note in dataNotes" :key="note.reason">
+                        <div>
+                            <span>{{ $t(note.text) }}</span>
+                            <span v-if="note.noAction"> {{ $t('energy.noAction') }}</span>
+                            <details v-if="note.ranges">
+                                <summary>{{ $t(note.days === 1 ? 'energy.affectedDay' : 'energy.affectedDays') }}</summary>
+                                {{ note.ranges }}
+                            </details>
+                        </div>
+                        <a v-if="note.action" class="button secondary" :href="note.href"
+                            @click="openDataNote($event, note.href)">{{ $t(note.action) }}</a>
+                    </li>
+                </ul>
+            </aside>
+
             <!-- ========== KARTE 1b: VERBRAUCHSATLAS ========== -->
-            <div class="chart-card consumer-atlas-card" style="margin-bottom: var(--space-lg);">
+            <p v-if="blocks.atlas && blocks.atlas !== 'ready'" role="status" :class="{ 'error-state': blocks.atlas === 'error' }">
+                {{ $t('energy.consumerAtlas.title') }} · {{ blocks.atlas === 'loading' ? $t('common.loading') : $t('common.blockLoadFailed') }}
+            </p>
+            <div v-if="blocks.atlas === 'ready'" class="chart-card consumer-atlas-card" style="margin-bottom: var(--space-lg);">
                 <div class="chart-header consumer-atlas-header">
                     <div>
                         <span class="chart-title">{{ $t('energy.consumerAtlas.title') }}</span>
@@ -436,6 +470,9 @@ const _EnergyPage = {
             </div>
 
             <!-- ========== KARTE 1b: AMORTISATION ========== -->
+            <p v-if="blocks.amort && blocks.amort !== 'ready'" role="status" :class="{ 'error-state': blocks.amort === 'error' }">
+                {{ $t('energy.amortization.title') }} · {{ blocks.amort === 'loading' ? $t('common.loading') : $t('common.blockLoadFailed') }}
+            </p>
             <div class="chart-card amortization-card" style="margin-bottom: var(--space-lg);" v-if="amortization">
                 <div class="chart-header" style="margin-bottom: var(--space-md);">
                     <div>
@@ -585,6 +622,9 @@ const _EnergyPage = {
             </div>
 
             <!-- ========== KARTE 1b: MONATLICHE STROMKOSTEN ========== -->
+            <p v-if="blocks.months && blocks.months !== 'ready'" role="status" :class="{ 'error-state': blocks.months === 'error' }">
+                {{ $t('energy.monthlyCosts') }} · {{ blocks.months === 'loading' ? $t('common.loading') : $t('common.blockLoadFailed') }}
+            </p>
             <div class="chart-card" style="margin-bottom: var(--space-lg);" v-if="monthlyData.length > 0">
                 <div class="chart-header" style="margin-bottom: var(--space-md);">
                     <span class="chart-title">📅 {{ $t('energy.monthlyCosts') }}</span>
@@ -617,34 +657,31 @@ const _EnergyPage = {
                                     <button v-if="m.canEditPrice" class="price-edit-btn price-edit-btn-mobile" @click="openPriceModal(m)">Preis ändern</button>
                                 </div>
                             </td>
-                            <td style="text-align:right; font-family:var(--font-mono);">{{ $n(m.consumption, 0) }} kWh</td>
-                            <td style="text-align:right; font-family:var(--font-mono); color:var(--solar);">{{ $n(m.solar, 0) }} kWh</td>
+                            <td style="text-align:right; font-family:var(--font-mono);">{{ monthKwh(m.consumption) }} kWh<small v-if="m.consumptionIncomplete"> {{ $t('energy.partialSum') }}</small></td>
+                            <td style="text-align:right; font-family:var(--font-mono); color:var(--solar);">{{ monthKwh(m.solar) }} kWh<small v-if="m.solarIncomplete"> {{ $t('energy.partialSum') }}</small></td>
                             <td style="text-align:right;">
-                                <span class="accuracy-badge" :style="m.autarkie === null ? {} : { background: m.autarkie >= 70 ? 'color-mix(in srgb, var(--success, rgb(34, 197, 94)) 20%, transparent)' : m.autarkie >= 40 ? 'color-mix(in srgb, var(--solar, rgb(234, 179, 8)) 20%, transparent)' : 'color-mix(in srgb, var(--chart-series-ai, rgb(168, 85, 247)) 20%, transparent)', color: m.autarkie >= 70 ? 'var(--success, #22c55e)' : m.autarkie >= 40 ? 'var(--solar, #eab308)' : 'var(--chart-series-ai, #a855f7)' }">
-                                    {{ m.autarkie === null ? (autarkyText(m.storageStatus, autarkyRange(m.autarkyMin, m.autarkyMax)) || '–') : $n(m.autarkie, 0) + '%' }}
-                                </span>
-                                <div v-if="m.missingSocDays" class="eb-sub">{{ $t('energy.storageMissingDays', { count: m.missingSocDays }) }}</div>
+                                <span class="badge">{{ autarkyText(m.autarky) }}</span>
                             </td>
-                            <td style="text-align:right; font-family:var(--font-mono); color:var(--chart-series-ai, #a855f7);">{{ $n(m.gridImport, 0) }} kWh</td>
+                            <td style="text-align:right; font-family:var(--font-mono); color:var(--chart-series-ai, #a855f7);">{{ monthKwh(m.gridImport) }} kWh<small v-if="m.gridImportIncomplete"> {{ $t('energy.partialSum') }}</small></td>
                             <td style="text-align:right; font-family:var(--font-mono); color:var(--text-secondary); font-size:0.8rem;">
                                 <template v-if="m.avgPrice != null">{{ $n(m.avgPrice, 1) }} ct</template>
-                                <span v-else>—</span>
                                 <span v-if="m.unpricedImport > 0" style="display:block; color:var(--text-secondary); font-size:0.75rem;">{{ $t('energy.unpriced') }}</span>
+                                <span v-else>—</span>
                                 <span v-if="m.isDynamic" style="color:var(--success, #22c55e); font-size:0.75rem;" :title="$t('energy.dynamicTariff')">●</span>
                                 <span v-else-if="m.avgPrice != null" style="color:var(--grid, #60a5fa); font-size:0.75rem;" :title="$t('energy.configuredTariff')">●</span>
                             </td>
                             <td style="text-align:right; font-family:var(--font-mono); color:var(--danger, #ef4444);">
                                 {{ formatEuro(m.cost) }} €
-                                <span v-if="m.costIncomplete"> {{ $t('gpm.billIncomplete') }}</span>
+                                <span v-if="m.costIncomplete"> {{ $t('energy.partialSum') }}</span>
                                 <div v-if="m.daysDayMean > 0" class="energy-price-hint" style="font-size: 0.75rem; font-weight: 400; color: var(--text-secondary);">{{ $t('gpm.chartDayMeanDays', { days: String(m.daysDayMean) }) }}</div>
                                 <div v-if="m.costIncomplete && m.daysWithoutPrice.length" class="energy-price-hint" style="font-size: 0.75rem; font-weight: 400; color: var(--text-secondary);">{{ $t('gpm.missingGpmPricesLead', { count: String(m.daysWithoutPrice.length), ranges: formatDayRangesForHint(m.daysWithoutPrice) }) }}<a href="#gpm/gpm-csv-import">{{ $t('gpm.missingGpmPricesCsv') }}</a>{{ $t('gpm.missingGpmPricesEnd') }}</div>
                                 <div v-if="m.importSplit" style="font-weight: 500; font-size: 0.75rem; color: var(--text-secondary);">
-                                    <div>{{ $t('energy.importOfHouse') }}<template v-if="m.importSplit.house_derived"> ({{ $t('energy.derived') }})</template> {{ fmt(m.importSplit.house.kwh) }} kWh · {{ formatEuro(moneyAmount(m.importSplit.house, 'cost_eur')) }} €<template v-if="moneyIncomplete(m.importSplit.house, 'cost_eur')"> {{ $t('gpm.billIncomplete') }}</template></div>
-                                    <div>{{ $t('energy.importOfBattery') }} {{ fmt(m.importSplit.battery.kwh) }} kWh · {{ formatEuro(moneyAmount(m.importSplit.battery, 'cost_eur')) }} €<template v-if="moneyIncomplete(m.importSplit.battery, 'cost_eur')"> {{ $t('gpm.billIncomplete') }}</template></div>
-                                    <div v-if="m.importSplit.show_unassigned">{{ $t('energy.importUnassigned') }} {{ fmt(m.importSplit.unassigned_kwh) }} kWh · {{ formatEuro(moneyAmount(m.importSplit, 'unassigned_eur')) }} €<template v-if="moneyIncomplete(m.importSplit, 'unassigned_eur')"> {{ $t('gpm.billIncomplete') }}</template></div>
+                                    <div>{{ $t('energy.importOfHouse') }}<template v-if="m.importSplit.house_derived"> ({{ $t('energy.derived') }})</template> {{ fmt(m.importSplit.house.kwh) }} kWh · {{ formatEuro(moneyAmount(m.importSplit.house, 'cost_eur')) }} €<template v-if="moneyIncomplete(m.importSplit.house, 'cost_eur')"> {{ $t('energy.partialSum') }}</template></div>
+                                    <div>{{ $t('energy.importOfBattery') }} {{ fmt(m.importSplit.battery.kwh) }} kWh · {{ formatEuro(moneyAmount(m.importSplit.battery, 'cost_eur')) }} €<template v-if="moneyIncomplete(m.importSplit.battery, 'cost_eur')"> {{ $t('energy.partialSum') }}</template></div>
+                                    <div v-if="m.importSplit.show_unassigned">{{ $t('energy.importUnassigned') }} {{ fmt(m.importSplit.unassigned_kwh) }} kWh · {{ formatEuro(moneyAmount(m.importSplit, 'unassigned_eur')) }} €<template v-if="moneyIncomplete(m.importSplit, 'unassigned_eur')"> {{ $t('energy.partialSum') }}</template></div>
                                 </div>
                             </td>
-                            <td style="text-align:right; font-family:var(--font-mono); color:var(--success, #22c55e);">{{ formatEuro(m.saved) }} €<template v-if="m.savedIncomplete"> {{ $t('gpm.billIncomplete') }}</template></td>
+                            <td style="text-align:right; font-family:var(--font-mono); color:var(--success, #22c55e);">{{ formatEuro(m.saved) }} €<template v-if="m.savedIncomplete"> {{ $t('energy.partialSum') }}</template></td>
                             <td style="text-align:right;">
                                 <button v-if="m.canEditPrice" class="price-edit-btn price-edit-btn-desktop" @click="openPriceModal(m)">Preis ändern</button>
                             </td>
@@ -653,18 +690,15 @@ const _EnergyPage = {
                     <tfoot>
                         <tr style="border-top: 2px solid var(--border-default); font-weight: 700;">
                             <td>{{ $t('energy.totalRow') }}</td>
-                            <td style="text-align:right; font-family:var(--font-mono);">{{ $n(monthlyTotals.consumption, 0) }} kWh</td>
-                            <td style="text-align:right; font-family:var(--font-mono); color:var(--solar);">{{ $n(monthlyTotals.solar, 0) }} kWh</td>
+                            <td style="text-align:right; font-family:var(--font-mono);">{{ monthKwh(monthlyTotals.consumption) }} kWh<small v-if="monthlyTotals.consumptionIncomplete"> {{ $t('energy.partialSum') }}</small></td>
+                            <td style="text-align:right; font-family:var(--font-mono); color:var(--solar);">{{ monthKwh(monthlyTotals.solar) }} kWh<small v-if="monthlyTotals.solarIncomplete"> {{ $t('energy.partialSum') }}</small></td>
                             <td style="text-align:right;">
-                                <span class="accuracy-badge" :style="{ background: 'color-mix(in srgb, var(--accent, rgb(0, 212, 255)) 15%, transparent)', color: 'var(--accent)' }">
-                                    {{ monthlyTotals.autarkie === null ? (autarkyText(monthlyTotals.storageStatus, monthlyTotals.autarkyRange) || '–') : $n(monthlyTotals.autarkie, 0) + '%' }}
-                                </span>
-                                <div v-if="monthlyTotals.missingSocDays" class="eb-sub">{{ $t('energy.storageMissingDays', { count: monthlyTotals.missingSocDays }) }}</div>
+                                <span class="badge">{{ autarkyText(monthlyTotals.autarky) }}</span>
                             </td>
-                            <td style="text-align:right; font-family:var(--font-mono); color:var(--chart-series-ai, #a855f7);">{{ $n(monthlyTotals.gridImport, 0) }} kWh</td>
+                            <td style="text-align:right; font-family:var(--font-mono); color:var(--chart-series-ai, #a855f7);">{{ monthKwh(monthlyTotals.gridImport) }} kWh<small v-if="monthlyTotals.gridImportIncomplete"> {{ $t('energy.partialSum') }}</small></td>
                             <td></td>
-                            <td style="text-align:right; font-family:var(--font-mono); color:var(--danger, #ef4444);">{{ formatEuro(monthlyTotals.cost) }} €<template v-if="monthlyTotals.costIncomplete"> {{ $t('gpm.billIncomplete') }}</template></td>
-                            <td style="text-align:right; font-family:var(--font-mono); color:var(--success, #22c55e);">{{ formatEuro(monthlyTotals.saved) }} €<template v-if="monthlyTotals.savedIncomplete"> {{ $t('gpm.billIncomplete') }}</template></td>
+                            <td style="text-align:right; font-family:var(--font-mono); color:var(--danger, #ef4444);">{{ formatEuro(monthlyTotals.cost) }} €<template v-if="monthlyTotals.costIncomplete"> {{ $t('energy.partialSum') }}</template></td>
+                            <td style="text-align:right; font-family:var(--font-mono); color:var(--success, #22c55e);">{{ formatEuro(monthlyTotals.saved) }} €<template v-if="monthlyTotals.savedIncomplete"> {{ $t('energy.partialSum') }}</template></td>
                             <td></td>
                         </tr>
                     </tfoot>
@@ -673,7 +707,10 @@ const _EnergyPage = {
             </div>
 
             <!-- ========== KARTE 2: STROMPREISE HEUTE vs MORGEN ========== -->
-            <div class="chart-card" style="margin-bottom: var(--space-lg);">
+            <p v-if="blocks.prices && blocks.prices !== 'ready'" role="status" :class="{ 'error-state': blocks.prices === 'error' }">
+                {{ $t('energy.priceTitle') }} · {{ blocks.prices === 'loading' ? $t('common.loading') : $t('common.blockLoadFailed') }}
+            </p>
+            <div v-if="blocks.prices === 'ready'" class="chart-card" style="margin-bottom: var(--space-lg);">
                 <div class="chart-header">
                     <span class="chart-title">{{ $t('energy.priceTitle') }}</span>
                     <div v-if="priceRanges" style="display:flex; gap:var(--space-lg); align-items:center;">
@@ -685,7 +722,10 @@ const _EnergyPage = {
             </div>
 
             <!-- ========== KARTE 3: ENERGIEQUELLEN LIVE (Power Sources) ========== -->
-            <div class="chart-card" style="margin-bottom: var(--space-lg);">
+            <p v-if="blocks.sources && blocks.sources !== 'ready'" role="status" :class="{ 'error-state': blocks.sources === 'error' }">
+                {{ $t('energy.sourcesToday') }} · {{ blocks.sources === 'loading' ? $t('common.loading') : $t('common.blockLoadFailed') }}
+            </p>
+            <div v-if="blocks.sources === 'ready'" class="chart-card" style="margin-bottom: var(--space-lg);">
                 <div class="chart-header">
                     <span class="chart-title">🔌 {{ $t('energy.sourcesToday') }}</span>
                 </div>
@@ -693,30 +733,16 @@ const _EnergyPage = {
             </div>
 
             <!-- ========== KARTE 4: VERBRAUCHER ========== -->
-            <div class="chart-card" v-if="hasConsumers" style="margin-bottom: var(--space-lg);">
+            <div class="chart-card" v-if="visibleConsumers.length" style="margin-bottom: var(--space-lg);">
                 <div class="chart-header">
                     <span class="chart-title">🔌 {{ $t('energy.consumers') }}</span>
                 </div>
                 <div class="consumer-grid">
-                    <div class="consumer-row clickable" v-if="billing.consumers.heatpump.total_kwh > 0" @click="openConsumerModal('heatpump')">
-                        <span class="consumer-icon">♨️</span>
-                        <span class="consumer-name">{{ $t('flow.consumer.heatpump') }}</span>
-                        <span class="consumer-kwh">{{ $n(billing.consumers.heatpump.total_kwh, 1) }} kWh</span>
-                        <span class="consumer-cost">{{ formatEuro(moneyAmount(billing.consumers.heatpump, 'cost_eur')) }} €<template v-if="moneyIncomplete(billing.consumers.heatpump, 'cost_eur')"> {{ $t('gpm.billIncomplete') }}</template></span>
-                        <span class="consumer-arrow">›</span>
-                    </div>
-                    <div class="consumer-row clickable" v-if="billing.consumers.heatingrod.total_kwh > 0" @click="openConsumerModal('heatingrod')">
-                        <span class="consumer-icon">🔥</span>
-                        <span class="consumer-name">{{ $t('flow.consumer.heatingrod') }}</span>
-                        <span class="consumer-kwh">{{ $n(billing.consumers.heatingrod.total_kwh, 1) }} kWh</span>
-                        <span class="consumer-cost">{{ formatEuro(moneyAmount(billing.consumers.heatingrod, 'cost_eur')) }} €<template v-if="moneyIncomplete(billing.consumers.heatingrod, 'cost_eur')"> {{ $t('gpm.billIncomplete') }}</template></span>
-                        <span class="consumer-arrow">›</span>
-                    </div>
-                    <div class="consumer-row clickable" v-if="billing.consumers.wallbox.total_kwh > 0" @click="openConsumerModal('wallbox')">
-                        <span class="consumer-icon">🚗</span>
-                        <span class="consumer-name">{{ $t('energy.wallbox') }}</span>
-                        <span class="consumer-kwh">{{ $n(billing.consumers.wallbox.total_kwh, 1) }} kWh</span>
-                        <span class="consumer-cost">{{ formatEuro(moneyAmount(billing.consumers.wallbox, 'cost_eur')) }} €<template v-if="moneyIncomplete(billing.consumers.wallbox, 'cost_eur')"> {{ $t('gpm.billIncomplete') }}</template></span>
+                    <div v-for="item in visibleConsumers" :key="item.id" class="consumer-row clickable" @click="openConsumerModal(item.id)">
+                        <span class="consumer-icon">{{ item.icon }}</span>
+                        <span class="consumer-name">{{ $t(item.label) }}</span>
+                        <span class="consumer-kwh">{{ storageKwh(item.data.total_kwh) }} kWh<small v-if="item.data.unknown_days?.total_kwh > 0"> {{ $t('gpm.billIncomplete') }}</small></span>
+                        <span class="consumer-cost">{{ formatEuro(moneyAmount(item.data, 'cost_eur')) }} €<template v-if="item.data.complete === false"> {{ $t('gpm.billIncomplete') }}</template></span>
                         <span class="consumer-arrow">›</span>
                     </div>
                 </div>
@@ -877,35 +903,6 @@ const _EnergyPage = {
         const locale = { value: window.SFMLI18n ? window.SFMLI18n.current : 'en' };
         const bcp = (l) => ({ de: 'de-DE', en: 'en-US', pl: 'pl-PL' }[l] || 'en-US');
 
-        const defaultAmortization = {
-            success: true,
-            configured: false,
-            settings: {
-                investment_eur: 0,
-                subsidy_eur: 0,
-                commissioning_date: null,
-                annual_running_costs_eur: 0,
-                electricity_price_increase_percent: 2.0,
-                degradation_percent: 0.5,
-                feed_in_policy: 'documented',
-            },
-            summary: {
-                net_investment_eur: 0,
-                accumulated_benefit_eur: 0,
-                remaining_eur: 0,
-                progress_percent: 0,
-                observed_months: 0,
-                annualized_benefit_eur: 0,
-                break_even_month: null,
-                break_even_year: null,
-                months_to_break_even: null,
-                status: 'unavailable',
-            },
-            series: [],
-            projection: [],
-            scenarios: [],
-        };
-
         const defaultConsumerAtlas = {
             success: true,
             period: null,
@@ -927,7 +924,7 @@ const _EnergyPage = {
         const priceData = ref(null);
         const sourcesData = ref(null);
         const monthlyData = ref([]);
-        const amortization = ref(defaultAmortization);
+        const amortization = ref(null);
         const amortizationError = ref(null);
         const amortizationEdit = ref(false);
         const amortizationSaving = ref(false);
@@ -973,32 +970,145 @@ const _EnergyPage = {
         const MONTH_NAMES = MONTH_SHORT_KEYS.map(k => t(k));
 
         function num(v, fallback = 0) { return v ?? fallback; }
-        function fmt(v) { return window.SFMLI18n.formatNumber(v != null ? v : 0, 1); }
-        function storageNotice(status) {
-            const keys = {
-                soc_required: 'energy.storageSocRequired',
-                soc_data_missing: 'energy.storageSocDataMissing',
-                efficiency_pending: 'energy.storageEfficiencyPending',
-                efficiency_unavailable: 'energy.storageEfficiencyUnavailable',
+        function fmt(v) { return v == null ? '–' : window.SFMLI18n.formatNumber(v, 1); }
+        function monthKwh(v) { return v == null ? '–' : window.SFMLI18n.formatNumber(v, 0); }
+        function incomplete(record, field) {
+            return record?.unknown_days?.[field] > 0 || record?.complete === false;
+        }
+        const billingDates = computed(() => {
+            const { start, end } = billing.value?.period || {};
+            const lang = energyChartLocale();
+            const dayMonth = lang === 'de-DE' ? undefined : { day: 'numeric', month: 'short' };
+            const format = (iso) => formatHintLocalDay(iso, lang, false, dayMonth);
+            return {
+                range: start && end ? format(start) + ' – ' + format(end) : '',
             };
-            return keys[status] ? t(keys[status]) : '';
-        }
-        const storage = computed(() => billing.value?.battery?.storage);
-        const billingStorageNotice = computed(() => storageNotice(storage.value?.storage_status));
-
-        function autarkyRange(minimum, maximum) {
-            if (minimum == null || maximum == null) return '';
-            const low = window.SFMLI18n.formatNumber(minimum, 1);
-            const high = window.SFMLI18n.formatNumber(maximum, 1);
-            return low === high ? '≈ ' + low + ' %' : low + '–' + high + ' %';
-        }
-        function autarkyText(status, range) {
-            return storageNotice(status) || range || (status === 'ready' ? t('energy.storagePeriodIncomplete') : '');
-        }
-        const billingAutarkyText = computed(() => {
-            const storage = billing.value?.battery?.storage;
-            return autarkyText(storage?.storage_status, autarkyRange(storage?.autarkie_min_percent, storage?.autarkie_max_percent));
         });
+        const dayCoverage = computed(() => {
+            const coverage = billing.value?.period?.coverage;
+            if (!(coverage?.backfilled_days > 0 || coverage?.without_data_days > 0)) return '';
+            return t('energy.dayCoverage', {
+                measured: coverage.measured_days,
+                backfilled: coverage.backfilled_days,
+                missing: coverage.without_data_days,
+            });
+        });
+        const storage = computed(() => billing.value?.battery?.storage);
+        function autarkyFor(record) {
+            if (record?.autarky_display) return record.autarky_display;
+            // Older responses can provide a partial ratio without period-wide bounds.
+            const bounds = record?.battery?.storage ?? record;
+            const partial = record?.unknown_days?.autarkie_percent > 0 || record?.autarky_complete === false
+                || (record?.autarky_consumption_kwh != null && record?.consumption_kwh != null
+                    && record.autarky_consumption_kwh < record.consumption_kwh)
+                || record?.autarky_excluded_days > 0 || bounds?.storage_missing_soc_days?.length > 0;
+            const consumption = record?.autarky_consumption_kwh ?? record?.consumption_kwh;
+            const value = finiteOrNull(record?.autarkie_percent);
+            if (!partial && value != null && consumption !== 0) {
+                const own = record.autarky_self_kwh ?? record.self_consumption_kwh;
+                return {mode: 'exact', value, consumption_kwh: consumption, min_kwh: own, max_kwh: own};
+            }
+            if (consumption !== 0 && bounds?.autarkie_min_percent != null && bounds?.autarkie_max_percent != null
+                    && bounds.autarky_bounds_complete !== false && !bounds.storage_missing_soc_days?.length) {
+                return {mode: 'range', min: bounds.autarkie_min_percent, max: bounds.autarkie_max_percent,
+                    consumption_kwh: record.consumption_kwh};
+            }
+            return {mode: 'unavailable'};
+        }
+        const billAutarky = computed(() => autarkyFor(billing.value));
+
+        function autarkySpan(display) {
+            return display.mode === 'range' ? display.max - display.min : 0;
+        }
+        function autarkyText(display) {
+            if (display.mode === 'exact' && display.value != null) return monthKwh(display.value) + ' %';
+            if (display.mode !== 'range' || display.min == null || display.max == null) return '–';
+            const span = autarkySpan(display);
+            if (!span) return monthKwh(display.min) + ' %';
+            if (span < 1) return t('energy.approxAutarky', { value: monthKwh((display.min + display.max) / 2) });
+            return monthKwh(display.min) + '–' + monthKwh(display.max) + ' %';
+        }
+        const ringValue = computed(() => {
+            const display = billAutarky.value;
+            return display.value ?? (autarkySpan(display) < 1 ? (display.min + display.max) / 2 : display.min);
+        });
+        const autarkyInfo = computed(() => {
+            const span = autarkySpan(billAutarky.value);
+            return t('energy.autarkyInfo') + (span > 0 && span < 1 ? ' ' + t('energy.approxInfo') : '');
+        });
+        const rangeShare = computed(() => {
+            const display = billAutarky.value;
+            const span = autarkySpan(display);
+            if (!(span >= 1)) return null;
+            const share = display.consumption_kwh > 0 && display.min_kwh != null && display.max_kwh != null
+                ? (display.max_kwh - display.min_kwh) / display.consumption_kwh * 100 : span;
+            return Math.round(share) < 1 ? '<1' : monthKwh(share);
+        });
+
+        function totalAutarky(months) {
+            let home = 0, low = 0, high = 0, range = false;
+            for (const month of months) {
+                const a = month.autarky;
+                const kwh = a.consumption_kwh ?? month.consumption;
+                if (a.mode === 'unavailable' || a.basis_days === 0 || !(kwh > 0)) continue;
+                home += kwh;
+                low += a.min_kwh ?? kwh * (a.min ?? a.value) / 100;
+                high += a.max_kwh ?? kwh * (a.max ?? a.value) / 100;
+                range ||= a.mode === 'range';
+            }
+            if (!home) return {mode: 'unavailable'};
+            const min = Math.min(100, 100 * low / home);
+            return range ? {mode: 'range', min, max: Math.min(100, 100 * high / home)} : {mode: 'exact', value: min};
+        }
+
+        const noteTypes = [
+            {reason: 'missing_soc', text: 'energy.pastSocGap', noAction: true},
+            {reason: 'missing_daily_values', text: 'energy.dailyGap', single: 'energy.dailyGapOne', action: 'energy.addReadings', href: '#corrections'},
+            {reason: 'uncertified_discharge', text: 'energy.dischargeGap', single: 'energy.dischargeGapOne', action: 'energy.addReadings', href: '#corrections'},
+            {reason: 'prices_missing', text: 'energy.priceGap', action: 'energy.checkPrices', href: '#gpm'},
+        ];
+        const dataNotes = computed(() => {
+            const display = billAutarky.value;
+            const notes = [];
+            for (let note of noteTypes) {
+                const impact = display.affected?.[note.reason];
+                if (note.reason === 'missing_soc' && display.sensor_offline === true) {
+                    note = {reason: note.reason, text: 'energy.sensorOffline', action: 'energy.checkSensor',
+                        href: '/config/integrations/integration/sfml_stats'};
+                } else if (!impact?.days) {
+                    continue;
+                } else if (note.reason === 'missing_soc') {
+                    // A historical gap cannot affect more than the final capped span.
+                    if (!rangeShare.value || impact.kwh * 100 < display.consumption_kwh) continue;
+                } else if (note.reason === 'prices_missing') {
+                    const days = display.data_days ?? billing.value?.period?.days_with_data;
+                    const home = display.total_consumption_kwh ?? display.consumption_kwh ?? billing.value?.household?.total_kwh;
+                    if (!(days > 0 && impact.days * 20 > days) && !(home > 0 && impact.kwh * 20 > home)) continue;
+                }
+                notes.push({
+                    ...note, days: impact?.days,
+                    text: impact?.days === 1 && note.single ? note.single : note.text,
+                    ranges: note.reason === 'prices_missing' ? '' : formatDayRangesForHint(impact?.dates, true),
+                });
+            }
+            // Older responses supplied bounds without a cause or dates.
+            if (rangeShare.value && !notes.some(note => ['missing_soc', 'uncertified_discharge'].includes(note.reason))) {
+                notes.push({reason: 'unknown_origin', text: 'energy.rangeDetailsMissing', action: 'energy.checkReadings', href: '#corrections'});
+            }
+            return notes;
+        });
+
+        function showDataNotes() {
+            // Keep the app's hash route while navigating within this page.
+            const target = document.getElementById('energy-data-notes');
+            target?.focus({ preventScroll: true });
+            target?.scrollIntoView({ block: 'start' });
+        }
+
+        function openDataNote(event, href) {
+            if (!event || href.startsWith('#') || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+            if (window.SFMLApi?.navigateHa?.(href)) event.preventDefault();
+        }
 
         function storageKwh(value) {
             const amount = finiteOrNull(value);
@@ -1107,51 +1217,29 @@ const _EnergyPage = {
                 costIncomplete: costShown.incomplete,
                 savedIncomplete: savedShown.incomplete,
             };
-            if (!d.length) return { consumption: '0', solar: '0', autarkie: '0', gridImport: '0', ...money };
-            const consumption = d.reduce((s, m) => s + parseFloat(m.consumption), 0);
-            const solar = d.reduce((s, m) => s + parseFloat(m.solar), 0);
-            const gridImport = d.reduce((s, m) => s + parseFloat(m.gridImport), 0);
-            const covered = d.filter(m => m.storageStatus !== 'soc_data_missing');
-            const selfCons = covered.reduce((s, m) => s + ((m.autarkySelf ?? m.selfCons) || 0), 0);
-            const autarkyBase = covered.reduce((s, m) => s + parseFloat(m.autarkyConsumption ?? m.consumption), 0);
-            const autarkyUnknown = !covered.length || covered.some(m => m.autarkie == null || m.selfCons == null);
-            let range = '';
-            if (autarkyUnknown && covered.every(m => m.autarkyConsumption != null
-                    && (m.consumptionKwh === 0 || (m.autarkyMin != null && m.autarkyMax != null)))) {
-                const total = covered.reduce((sum, m) => sum + m.autarkyConsumption, 0);
-                if (total > 0) {
-                    const low = covered.reduce((sum, m) => sum + m.autarkyConsumption * m.autarkyMin, 0);
-                    const high = covered.reduce((sum, m) => sum + m.autarkyConsumption * m.autarkyMax, 0);
-                    range = autarkyRange(low / total, high / total);
-                }
-            }
-            const autarkie = autarkyBase > 0 ? Math.min(100, (selfCons / autarkyBase) * 100) : 0;
+            const sumKnown = field => {
+                const known = d.filter(m => m[field] != null);
+                return known.length ? known.reduce((sum, m) => sum + m[field], 0) : null;
+            };
+            const partial = field => d.some(m => m[field + 'Incomplete'])
+                || (d.some(m => m[field] == null) && d.some(m => m[field] != null));
             return {
-                consumption: consumption.toFixed(0),
-                solar: solar.toFixed(0),
-                autarkyRange: range,
-                storageStatus: covered.find(m => m.autarkie == null && storageNotice(m.storageStatus))?.storageStatus
-                    ?? covered.find(m => m.autarkie == null && m.storageStatus === 'ready')?.storageStatus ?? d[0].storageStatus,
-                autarkie: autarkyUnknown ? null : autarkie.toFixed(0),
-                missingSocDays: d.reduce((sum, m) => sum + m.missingSocDays, 0),
-                gridImport: gridImport.toFixed(0),
+                consumption: sumKnown('consumption'),
+                consumptionIncomplete: partial('consumption'),
+                solar: sumKnown('solar'),
+                solarIncomplete: partial('solar'),
+                autarky: totalAutarky(d),
+                gridImport: sumKnown('gridImport'),
+                gridImportIncomplete: partial('gridImport'),
                 ...money,
             };
         });
 
-        const autarkieColor = computed(() => {
-            if (billing.value?.autarkie_percent === null) return getThemeColor('--text-muted', '#6e7681');
-            const p = billing.value?.autarkie_percent ?? 0;
-            if (p >= 70) return (window.sfmlThemeColor?.("--success") || "#22c55e");
-            if (p >= 40) return (window.sfmlThemeColor?.("--solar") || "#eab308");
-            return (window.sfmlThemeColor?.("--chart-series-ai") || "#a855f7");
-        });
-
         const avgDaily = computed(() => {
             const b = billing.value;
-            if (!b) return '0.0';
-            const days = b.period?.days_elapsed || 1;
-            return window.SFMLI18n.formatNumber(num(b.solar?.total_kwh) / days, 1);
+            if (b?.solar?.total_kwh == null || incomplete(b.solar, 'total_kwh')) return '–';
+            const days = b.period?.days_elapsed;
+            return days > 0 ? window.SFMLI18n.formatNumber(b.solar.total_kwh / days, 1) : '–';
         });
 
         const savedKwh = computed(() => {
@@ -1248,11 +1336,12 @@ const _EnergyPage = {
             };
         });
 
-        const hasConsumers = computed(() => {
-            const c = billing.value?.consumers;
-            if (!c) return false;
-            return (c.heatpump?.total_kwh > 0) || (c.heatingrod?.total_kwh > 0) || (c.wallbox?.total_kwh > 0);
-        });
+        const visibleConsumers = computed(() => [
+            { id: 'heatpump', icon: '♨️', label: 'flow.consumer.heatpump' },
+            { id: 'heatingrod', icon: '🔥', label: 'flow.consumer.heatingrod' },
+            { id: 'wallbox', icon: '🚗', label: 'energy.wallbox' },
+        ].map(item => ({ ...item, data: billing.value?.consumers?.[item.id] }))
+            .filter(({ data }) => data?.total_kwh > 0 || data?.unknown_days?.total_kwh > 0));
 
         const consumerAtlasConsumers = computed(() => consumerAtlas.value?.consumers || []);
 
@@ -1499,134 +1588,141 @@ const _EnergyPage = {
             }
         }
 
+        const blocks = reactive({
+            bill: 'loading', months: 'loading', prices: 'loading', sources: 'loading',
+            amort: 'loading', atlas: 'loading',
+        });
+        let disposed = false;
+
+        function updateMonths(monthlyRaw) {
+            const nowKey = currentYearMonthKey();
+
+            const rows = monthlyRaw.map(m => {
+                const parts = m.month.split('-');
+                const year = parseInt(parts[0]);
+                const month = parseInt(parts[1]);
+
+                const avgNumber = finiteMoney(m.avg_price_ct);
+                const isDynamic = m.price_mode
+                    ? m.price_mode === 'gpm_dynamic'
+                    : m.cost_source === 'dynamic' || m.cost_source === 'hybrid';
+                const priceMode = m.price_mode || (isDynamic ? 'dynamic' : null);
+                const costShown = shownMoney(m, "cost_eur");
+                const savedShown = shownMoney(m, "total_savings_eur");
+
+                return {
+                    monthKey: m.month,
+                    year,
+                    monthNumber: month,
+                    autarky: autarkyFor(m),
+                    label: MONTH_NAMES[month - 1] + ' ' + year,
+                    consumption: finiteOrNull(m.consumption_kwh),
+                    consumptionIncomplete: m.unknown_days?.consumption_kwh > 0,
+                    solar: finiteOrNull(m.solar_kwh),
+                    solarIncomplete: m.unknown_days?.solar_kwh > 0,
+                    gridImport: finiteOrNull(m.grid_import_kwh),
+                    gridImportIncomplete: m.unknown_days?.grid_import_kwh > 0,
+                    cost: costShown.amount,
+                    costIncomplete: costShown.incomplete,
+                    daysWithoutPrice: Array.isArray(m.days_without_price) ? m.days_without_price : [],
+                    daysDayMean: Number(m.days_day_mean) > 0 ? Number(m.days_day_mean) : 0,
+                    avgPrice: avgNumber == null ? null : avgNumber.toFixed(1),
+                    unpricedImport: finiteMoney(m.unpriced_import_kwh),
+                    saved: savedShown.amount,
+                    savedIncomplete: savedShown.incomplete,
+                    priceMode,
+                    canEditPrice: m.price_mode === 'legacy_fixed',
+                    isDynamic,
+                    isCurrent: m.month === nowKey,
+                    importSplit: m.import_split || null,
+                };
+            });
+
+            monthlyData.value = rows;
+        }
+
         async function loadData() {
-            try {
-                const [bill, prices, sources, amort, atlas] = await Promise.all([
-                    SFMLApi.fetch('/api/sfml_stats/billing', { forceRefresh: true }).catch(err => ({
-                        success: false,
-                        error: {
-                            code: 'billing_request_failed',
-                            message: err?.message || t('energy.billingUnavailable'),
-                        },
-                    })),
-                    SFMLApi.fetch('/api/sfml_stats/gpm_prices', { forceRefresh: true }),
-                    SFMLApi.fetch('/api/sfml_stats/power_sources_history?hours=24', { forceRefresh: true }),
-                    SFMLApi.fetch('/api/sfml_stats/amortization', { forceRefresh: true }).catch(err => ({
-                        success: false,
-                        error: err?.message || t('energy.amortization.unavailable'),
-                    })),
-                    SFMLApi.fetch('/api/sfml_stats/consumer_atlas', { forceRefresh: true }).catch(err => ({
-                        success: false,
-                        error: err?.message || t('energy.consumerAtlas.unavailable'),
-                    })),
-                ]);
+            const generation = SFMLApi.generation;
+            const active = () => !disposed && generation === SFMLApi.generation;
+            const stale = data => data && SFMLApi.isCurrent && !SFMLApi.isCurrent(data, generation);
+            const failed = data => !data || data.success === false || data.error;
+
+            async function publishBill(bill) {
+                let months = bill;
+                // Older servers sent the monthly table separately. An explicit
+                // empty list or unavailable section is authoritative.
+                if (!failed(bill) && !Object.prototype.hasOwnProperty.call(bill, 'monthly_energy')) {
+                    try {
+                        months = await SFMLApi.fetch('/api/sfml_stats/summary', { forceRefresh: true });
+                    } catch (error) {
+                        if (error?.name === 'AbortError') throw error;
+                        months = null;
+                    }
+                }
+                if (!active()) return;
+                if (stale(bill) || stale(months)) {
+                    throw Object.assign(new Error('Superseded billing'), { name: 'AbortError' });
+                }
                 syncTimeContext(bill);
-                syncTimeContext(prices);
-                syncTimeContext(sources);
-                syncTimeContext(amort);
-                syncTimeContext(atlas);
-                if (bill?.success === false || bill?.error) {
-                    billing.value = null;
-                    billingError.value = bill?.error?.message || bill?.error || t('energy.billingUnavailable');
-                } else if (bill?.data_available !== false) {
+                if (months !== bill) syncTimeContext(months);
+                if (failed(bill) || bill.data_available === false) {
+                    billingError.value = t('energy.billingUnavailable');
+                    blocks.bill = 'error';
+                } else {
                     billing.value = bill;
-                    billingError.value = null;
+                    blocks.bill = 'ready';
                 }
-                priceData.value = prices;
-                sourcesData.value = sources;
-                if (amort?.success === false || amort?.error) {
-                    amortizationError.value = amort?.error?.message || amort?.error || t('energy.amortization.unavailable');
-                } else if (amort) {
-                    amortization.value = amort;
-                    amortizationError.value = null;
-                    syncAmortizationForm(amort.settings);
+                blocks.months = 'error';
+                if (Array.isArray(months?.monthly_energy)) {
+                    try {
+                        updateMonths(months.monthly_energy);
+                        blocks.months = 'ready';
+                    } catch {
+                        monthlyData.value = [];
+                    }
                 }
-                if (atlas?.success === false || atlas?.error) {
-                    consumerAtlasError.value = atlas?.error?.message || atlas?.error || t('energy.consumerAtlas.unavailable');
-                } else if (atlas) {
-                    consumerAtlas.value = atlas;
-                    consumerAtlasError.value = null;
-                }
-
-                // Build monthly cost table from real DB data
-                try {
-                    const summary = await SFMLApi.fetch('/api/sfml_stats/summary', { forceRefresh: false });
-                    syncTimeContext(summary);
-                    const monthlyRaw = summary?.monthly_energy || [];
-
-                    const nowKey = currentYearMonthKey();
-
-                    const rows = monthlyRaw.map(m => {
-                        const parts = m.month.split('-');
-                        const year = parseInt(parts[0]);
-                        const month = parseInt(parts[1]);
-                        const consumption = m.consumption_kwh ?? 0;
-                        const solar = m.solar_kwh ?? 0;
-                        const gridImport = m.grid_import_kwh ?? 0;
-                        const gridExport = m.grid_export_kwh ?? 0;
-                        const autarkie = m.autarkie_percent === null ? null : m.autarkie_percent ?? 0;
-
-                        const avgNumber = finiteMoney(m.avg_price_ct);
-                        const selfCons = Object.prototype.hasOwnProperty.call(m, 'autarky_self_kwh')
-                            ? m.autarky_self_kwh
-                            : (m.autarkie_percent != null ? m.self_consumption_kwh ?? null : null);
-                        const isDynamic = m.price_mode
-                            ? m.price_mode === 'gpm_dynamic'
-                            : m.cost_source === 'dynamic' || m.cost_source === 'hybrid';
-                        const priceMode = m.price_mode || (isDynamic ? 'dynamic' : null);
-                        const costShown = shownMoney(m, "cost_eur");
-                        const savedShown = shownMoney(m, "total_savings_eur");
-
-                        return {
-                            monthKey: m.month,
-                            year,
-                            monthNumber: month,
-                            storageStatus: m.storage_status,
-                            autarkyMin: m.autarkie_min_percent ?? m.autarkie_percent,
-                            autarkyMax: m.autarkie_max_percent ?? m.autarkie_percent,
-                            consumptionKwh: m.consumption_kwh,
-                            missingSocDays: m.storage_missing_soc_days?.length ?? 0,
-                            label: MONTH_NAMES[month - 1] + ' ' + year,
-                            consumption: consumption.toFixed(0),
-                            solar: solar.toFixed(0),
-                            autarkie: autarkie === null ? null : autarkie.toFixed(0),
-                            gridImport: gridImport.toFixed(0),
-                            selfCons,
-                            autarkyConsumption: m.autarky_consumption_kwh ?? m.consumption_kwh,
-                            autarkySelf: m.autarky_self_kwh,
-                            cost: costShown.amount,
-                            costIncomplete: costShown.incomplete,
-                            daysWithoutPrice: Array.isArray(m.days_without_price) ? m.days_without_price : [],
-                            daysDayMean: Number(m.days_day_mean) > 0 ? Number(m.days_day_mean) : 0,
-                            avgPrice: avgNumber == null ? null : avgNumber.toFixed(1),
-                            unpricedImport: finiteMoney(m.unpriced_import_kwh),
-                            saved: savedShown.amount,
-                            savedIncomplete: savedShown.incomplete,
-                            priceMode,
-                            canEditPrice: m.price_mode === 'legacy_fixed',
-                            isDynamic,
-                            isCurrent: m.month === nowKey,
-                            importSplit: m.import_split || null,
-                        };
-                    });
-
-                    monthlyData.value = rows;
-                } catch (e) {
-                    console.error('[Energy] Monthly calc error:', e);
-                }
-                await nextTick();
-                function tryRender(n) {
-                    if (n <= 0) return;
-                    const ok1 = renderPriceChart(prices);
-                    const ok2 = renderSourcesChart(sources);
-                    const ok3 = renderAmortizationChart(amortization.value);
-                    const ok4 = renderConsumerAtlasChart(consumerAtlas.value);
-                    if (!ok1 || !ok2 || !ok3 || !ok4) setTimeout(() => tryRender(n - 1), 200);
-                }
-                tryRender(10);
-            } catch (err) {
-                console.error('[EnergyPage] load error:', err);
             }
+
+            async function loadBlock(name, endpoint, target, render, retry = true) {
+                try {
+                    const data = await SFMLApi.fetch(endpoint, { forceRefresh: true });
+                    if (!active()) return;
+                    if (name === 'bill') return await publishBill(data);
+                    if (failed(data)) throw new Error('Unavailable section');
+                    syncTimeContext(data);
+                    target.value = data;
+                    if (name === 'amort') syncAmortizationForm(data.settings);
+                    blocks[name] = 'ready';
+                    await nextTick();
+                    function draw(attempts) {
+                        if (!active() || attempts <= 0) return;
+                        try {
+                            if (!render(target.value)) setTimeout(() => draw(attempts - 1), 200);
+                        } catch {
+                            blocks[name] = 'error';
+                        }
+                    }
+                    draw(10);
+                } catch (error) {
+                    if (!active()) return;
+                    if (error?.name === 'AbortError' && retry) {
+                        return loadBlock(name, endpoint, target, render, false);
+                    }
+                    blocks[name] = 'error';
+                    if (name === 'bill') {
+                        billingError.value = t('energy.billingUnavailable');
+                        blocks.months = 'error';
+                    }
+                }
+            }
+
+            await Promise.allSettled([
+                loadBlock('bill', '/api/sfml_stats/billing'),
+                loadBlock('prices', '/api/sfml_stats/gpm_prices', priceData, renderPriceChart),
+                loadBlock('sources', '/api/sfml_stats/power_sources_history?hours=24', sourcesData, renderSourcesChart),
+                loadBlock('amort', '/api/sfml_stats/amortization', amortization, renderAmortizationChart),
+                loadBlock('atlas', '/api/sfml_stats/consumer_atlas', consumerAtlas, renderConsumerAtlasChart),
+            ]);
         }
 
         function renderPriceChart(prices) {
@@ -1994,11 +2090,12 @@ const _EnergyPage = {
         });
 
         onMounted(async () => {
-            await loadData();
             window.addEventListener('resize', handleResize);
+            await loadData();
         });
 
         onUnmounted(() => {
+            disposed = true;
             window.removeEventListener('resize', handleResize);
             priceChart?.dispose(); priceChart = null;
             sourcesChart?.dispose(); sourcesChart = null;
@@ -2007,7 +2104,8 @@ const _EnergyPage = {
         });
 
         return {
-            billing, billingError, priceData, priceRanges, monthlyData, monthlyTotals, fmt, flowKwh, flowUnknown, storageKwh, storage, cardMoney, billingStorageNotice, autarkyRange, autarkyText, billingAutarkyText,
+            blocks, billingDates, dayCoverage, incomplete, monthKwh, dataNotes, rangeShare, ringValue, autarkyInfo, showDataNotes, openDataNote,
+            billing, billingError, priceData, priceRanges, monthlyData, monthlyTotals, fmt, flowKwh, flowUnknown, storageKwh, storage, cardMoney, autarkyText, billAutarky,
             amortization, amortizationError, amortizationEdit, amortizationSaving, amortizationForm,
             amortizationProgress, amortizationProgressText, amortizationChipPct, amortizationHistoryNote, amortizationProjectionNote, amortizationMonths, formatBreakEvenPoint, formatAmortizationPeriod, amortizationDegradation, amortizationRingStyle, amortizationBreakEven,
             billingOriginChips,
@@ -2017,8 +2115,8 @@ const _EnergyPage = {
             consumerAtlasConsumers, consumerAtlasTopName, saveConsumerAtlasEntry,
             deleteConsumerAtlasEntry, formatPower,
             formatEuro, formatDayRangesForHint, moneyAmount, moneyIncomplete, openPriceModal,
-            autarkieColor, avgDaily, savedKwh,
-            breakdownPct, hasConsumers,
+            avgDaily, savedKwh,
+            breakdownPct, balanceUnknownKwh, visibleConsumers,
             consumerModal, consumerDetail, openConsumerModal,
         };
     },
@@ -2069,39 +2167,31 @@ const _EnergyPage = {
 
         .household-detail { font-size: 0.7rem; }
 
-        /* Autarkie Donut */
-        .autarkie-donut-wrap {
-            position: relative;
-            width: 100px;
-            height: 100px;
+        .energy-autarky { display: grid; justify-items: center; align-content: center; gap: 4px; }
+        .energy-autarky-ring { display: grid; place-items: center; width: min(100%, 116px); }
+        .energy-autarky-ring > * { grid-area: 1 / 1; }
+        .energy-autarky-ring svg { width: 100%; transform: rotate(-90deg); fill: none; stroke-width: 8; }
+        .energy-autarky-value { font-size: var(--fs-title); color: var(--text-primary); white-space: nowrap; }
+        .energy-range-note {
+            display: grid;
+            justify-items: center;
+            gap: var(--space-xs);
+            min-width: 0;
+            overflow-wrap: anywhere;
+            font-size: var(--fs-sm);
+            color: var(--text-secondary);
         }
-
-        .autarkie-text {
-            position: absolute;
-            top: 50%;
-            left: 50%;
-            transform: translate(-50%, -50%);
-            text-align: center;
-        }
-
-        .autarkie-value {
-            font-size: 1.5rem;
-            font-weight: 700;
-            font-family: var(--font-mono);
-        }
-
-        .autarkie-label {
-            font-size: 0.75rem;
-            color: var(--text-muted);
-            text-transform: uppercase;
-            letter-spacing: 0.08em;
-        }
+        .energy-data-notes { scroll-margin-top: var(--space-xl); }
+        .energy-data-notes ul { display: grid; gap: 8px; padding: 0; margin: 8px 0 0; }
+        .energy-data-notes li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+        .energy-range-note a, .energy-data-notes summary { cursor: pointer; color: var(--accent); }
+        .energy-data-notes a { display: inline-flex; align-items: center; min-height: 36px; }
 
         /* Breakdown Bar */
         .breakdown-bar {
             display: flex;
             height: 24px;
-            border-radius: 12px;
+            border-radius: var(--radius-md);
             overflow: hidden;
             background: var(--border-default);
         }
@@ -2110,20 +2200,21 @@ const _EnergyPage = {
             display: flex;
             align-items: center;
             justify-content: center;
-            font-size: 0.75rem;
+            overflow: hidden;
+            font-size: var(--fs-label);
             font-weight: 600;
-            font-family: var(--font-mono);
-            color: #fff;
-            transition: width 0.6s ease;
+            color: var(--bg-card);
+            transition: width var(--transition-normal);
         }
 
-        .breakdown-seg.solar { background: linear-gradient(90deg, var(--solar, #fbbf24), var(--solar, #f59e0b)); }
-        .breakdown-seg.battery { background: linear-gradient(90deg, var(--success, #22c55e), var(--success, #16a34a)); }
-        .breakdown-seg.grid { background: linear-gradient(90deg, var(--chart-series-ai, #a855f7), var(--chart-series-ai, #7c3aed)); }
-        .breakdown-seg.unknown { background: linear-gradient(90deg, #94a3b8, #64748b); }
+        .breakdown-seg.solar, .breakdown-dot.solar { background: var(--solar); }
+        .breakdown-seg.battery, .breakdown-dot.battery { background: var(--battery); }
+        .breakdown-seg.grid, .breakdown-dot.grid { background: var(--grid); }
+        .breakdown-seg.unknown, .breakdown-dot.unknown { background: var(--text-muted); }
 
         .breakdown-legend {
             display: flex;
+            flex-wrap: wrap;
             gap: var(--space-md);
             justify-content: center;
             margin-top: var(--space-sm);
@@ -2137,18 +2228,6 @@ const _EnergyPage = {
             height: 8px;
             border-radius: 50%;
             margin-right: 4px;
-        }
-
-        .breakdown-dot.solar { background: var(--solar, #fbbf24); }
-        .breakdown-dot.battery { background: var(--success, #22c55e); }
-        .breakdown-dot.grid { background: var(--chart-series-ai, #a855f7); }
-        .breakdown-dot.unknown { background: #94a3b8; }
-
-        .breakdown-warning {
-            margin-top: 6px;
-            font-size: 0.75rem;
-            color: var(--text-muted);
-            text-align: center;
         }
 
         /* Smart Charging Badge */

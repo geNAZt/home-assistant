@@ -1201,18 +1201,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         import asyncio
 
         try:
-            from .readers.forecast_comparison_reader import ForecastComparisonReader
-
-            reader = ForecastComparisonReader(
-                config_path / SOLAR_FORECAST_DB, hass=hass
-            )
-            needs_historical = not reader.is_available
+            needs_historical = not (config_path / SOLAR_FORECAST_DB).exists()
             if not needs_historical:
-                days = await reader.async_get_comparison_days(days=7)
-                needs_historical = sum(1 for d in days if d.has_data) < 7
+                needs_historical = await forecast_comparison_collector.async_days_with_data(7) < 7
             if needs_historical:
                 await asyncio.sleep(60)
                 await forecast_comparison_collector.async_collect_historical(days=7)
+            await forecast_comparison_collector.async_backfill_day_quality()
         except Exception as err:
             _LOGGER.error("Initial forecast collection failed: %s", err)
 
@@ -1233,6 +1228,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     )
     register_provider(sensor_mapping_providers, entry.entry_id, sensor_mapping_provider)
 
+    from .core.update_notifications import UpdateNotifications
+
+    notifications = UpdateNotifications(hass, entry)
+    hass.data[DOMAIN][entry.entry_id]["update_notifications"] = notifications
+    entry.async_create_background_task(hass, notifications.run(), "sfml_stats_update_notifications")
     runtime_ready.set()
     _LOGGER.info("%s v%s successfully set up", NAME, VERSION)
     return True
@@ -1312,6 +1312,9 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     from .core import priced_cache
 
+    from .core import month_cache
+
+    month_cache.clear()
     priced_cache.invalidate()
 
     gpm_coordinator = entry_data.get("gpm_coordinator")
