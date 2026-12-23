@@ -4,4 +4,5 @@ sensor:
     unit_of_measurement: "€/kWh"
     device_class: monetary
     state: >
-      0.1821
+      {% set prices = state_attr('sensor.octopus_a_ee9b6cf5_electricity_price', 'agreement_prices') or [] %}
+      {{ (prices | selectattr('name', 'eq', 'GO') | list).0.gross_eur_per_kwh }}
