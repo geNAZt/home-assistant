@@ -19,12 +19,12 @@
       at: "04:54:50"
     - platform: state
       entity_id: input_boolean.charge_solar_battery_override
+    # Re-apply hold/charge mode immediately when the inverter reconnects after a brief offline drop (no delay)
     - platform: state
       entity_id: select.pv_storage_remote_command_mode
       from:
         - "unavailable"
         - "unknown"
-      for: "00:00:05"
     - platform: homeassistant
       event: start
   condition:
@@ -39,6 +39,13 @@
       {% set nowts = as_timestamp(now()) %}
       {% set t0 = as_timestamp(now().replace(hour=0, minute=0, second=0, microsecond=0)) %}
       {% set t1 = as_timestamp(now().replace(hour=2, minute=29, second=50, microsecond=0)) %}
+      {{ t0 <= nowts < t1 }}
+
+    # Full NT window 00:00:00 <= now < 04:54:50 (matches the 04:54:50 hard-cutoff trigger): battery hold stays active until NT ends
+    is_nt_window: >-
+      {% set nowts = as_timestamp(now()) %}
+      {% set t0 = as_timestamp(now().replace(hour=0, minute=0, second=0, microsecond=0)) %}
+      {% set t1 = as_timestamp(now().replace(hour=4, minute=54, second=50, microsecond=0)) %}
       {{ t0 <= nowts < t1 }}
 
     # Battery parameters (15% reserve above 10% hardware cutoff as safety margin; unit-safe kWh/Wh handling)
@@ -64,7 +71,7 @@
     effective_nt_via_battery_eur: "{{ (price_nt_eur / round_trip_efficiency) if round_trip_efficiency > 0 else 999.0 }}"
     # Only charge from AC at night if NT / round_trip_efficiency strictly beats HT (0.5 ct/kWh hysteresis margin, 0 wear cost)
     battery_charge_enabled: "{{ price_nt_eur > 0 and price_ht_eur > 0 and effective_nt_via_battery_eur < (price_ht_eur - 0.005) }}"
-    # Hold existing battery SoC during cheap NT whenever NT is cheaper than HT so stored PV isn't wasted at night
+    # Hold existing battery SoC during the NT window (00:00-04:54:50) whenever NT is cheaper than HT, so floor heating/DHW draw 100% from cheap NT grid instead of the battery
     nt_hold_worthwhile: "{{ price_nt_eur > 0 and price_ht_eur > 0 and price_nt_eur < (price_ht_eur - 0.01) }}"
 
     # Fallback consumption and planned thermal loads
@@ -198,18 +205,13 @@
 
     # Hysteresis inside the charge window:
     # - Charge until target reached (energy_needed_kwh > 0.15 kWh) ONLY if AC round-trip is economically worthwhile
-    # - Hold ("solar_only") during cheap NT so battery does not discharge while direct grid NT is cheaper than HT
-    # - Excess solar carried over from yesterday above (target + 0.35 kWh) when AC charge is enabled may still power the house
+    # - Hold ("solar_only", charge_limit 0) during NT window 00:00-04:54:50 so floor heating/DHW draw 100% from cheap NT grid while direct grid NT is cheaper than HT
     should_charge_now: "{{ is_charge_window and battery_charge_enabled and (energy_needed_kwh > 0.15) }}"
     should_hold_now: >-
       {{
-        is_charge_window
+        is_nt_window
         and nt_hold_worthwhile
         and (not should_charge_now)
-        and (
-          (not battery_charge_enabled)
-          or (battery_current_energy_kwh <= (calculated_target_energy_kwh + 0.35))
-        )
       }}
 
     charging_power_w: >-
@@ -260,7 +262,7 @@
               target: { entity_id: number.pv_storage_remote_charge_limit }
               data: { value: "{{ charging_power_w }}" }
 
-        # 3. Target reached (or AC charging unprofitable, but holding existing SoC through cheap NT): hold charge until 02:29:50
+        # 3. NT hold 00:00-04:54:50: hold battery locked (solar_only, charge_limit 0) through the full NT window so floor heating and DHW draw 100% from cheap NT grid power instead of draining the battery
         - conditions:
             - condition: template
               value_template: "{{ should_hold_now }}"
@@ -269,7 +271,7 @@
               data:
                 name: "Battery Charging"
                 message: >-
-                  Holding battery at {{ battery_soc | round(1) }}% (Target 04:55h: {{ calculated_target_soc_pct | round(1) }}%,
+                  NT hold 00:00-04:54:50: holding battery at {{ battery_soc | round(1) }}% (Target 04:55h: {{ calculated_target_soc_pct | round(1) }}%,
                   AC-Charge profitable: {{ battery_charge_enabled }},
                   Demand 18-24h: {{ window_plan.demand_18_24_kwh }} kWh, PV 05-24h: {{ window_plan.pv_05_24_kwh }} kWh)
             - service: select.select_option
