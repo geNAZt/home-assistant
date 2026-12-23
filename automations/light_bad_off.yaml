@@ -2,10 +2,9 @@
   id: auto_light_bad_off
   mode: restart
   trigger:
-    # Präsenz weg (nur echter Übergang von on -> off, nicht nach KNX unavailable-Reconnect!)
+    # Präsenz weg (unabhängig vom Startzustand, damit KNX unavailable->off nach Reloads nicht hängen bleibt)
     - platform: state
       entity_id: binary_sensor.presence_bad
-      from: "on"
       to: "off"
       for: "00:06:00"
       id: presence_off

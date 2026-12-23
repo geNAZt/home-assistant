@@ -59,8 +59,8 @@
   waterLow: 75
   waterHigh: 100
   light_lux_offset: 65
-  presence_dim_delay: "00:02:00"
-  presence_off_delay: "00:03:30"
+  presence_dim_delay: "00:01:00"
+  presence_off_delay: "00:02:00"
   night_brightness_cap: 179
 - room: bad
   lights: ["1"]

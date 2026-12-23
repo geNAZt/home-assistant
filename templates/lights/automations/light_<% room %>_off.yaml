@@ -2,10 +2,9 @@
   id: auto_light_[[room]]_off
   mode: restart
   trigger:
-    # Präsenz weg (nur echter Übergang von on -> off, nicht nach KNX unavailable-Reconnect!)
+    # Präsenz weg (unabhängig vom Startzustand, damit KNX unavailable->off nach Reloads nicht hängen bleibt)
     - platform: state
       entity_id: binary_sensor.presence_[[room]]
-      from: "on"
       to: "off"
 [[% if presence_off_delay is defined %]]
       for: "[[ presence_off_delay ]]"
@@ -16,7 +15,6 @@
     # Präsenz weg (früher) -> erst dimmen, dann nach presence_off_delay ausschalten
     - platform: state
       entity_id: binary_sensor.presence_[[room]]
-      from: "on"
       to: "off"
       for: "[[ presence_dim_delay ]]"
       id: presence_dim

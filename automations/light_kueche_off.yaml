@@ -2,10 +2,9 @@
   id: auto_light_kueche_off
   mode: restart
   trigger:
-    # Präsenz weg (nur echter Übergang von on -> off, nicht nach KNX unavailable-Reconnect!)
+    # Präsenz weg (unabhängig vom Startzustand, damit KNX unavailable->off nach Reloads nicht hängen bleibt)
     - platform: state
       entity_id: binary_sensor.presence_kueche
-      from: "on"
       to: "off"
       for: "00:02:00"
       id: presence_off
@@ -13,7 +12,6 @@
     # Präsenz weg (früher) -> erst dimmen, dann nach presence_off_delay ausschalten
     - platform: state
       entity_id: binary_sensor.presence_kueche
-      from: "on"
       to: "off"
       for: "00:01:00"
       id: presence_dim
