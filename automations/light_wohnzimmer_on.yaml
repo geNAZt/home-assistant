@@ -29,20 +29,26 @@
     # Licht nur einschalten, wenn es wirklich aus ist
     - condition: template
       value_template: >-
-        {% set ns = namespace(enabled=0, on_enabled=0) %}
+        {% set ns = namespace(enabled=0, on_enabled=0, on_dimmed=0) %}
         {% if is_state('input_boolean.light_1_wohnzimmer_enabled', 'on') %}
           {% set ns.enabled = ns.enabled + 1 %}
           {% if is_state('light.light_1_wohnzimmer', 'on') %}
             {% set ns.on_enabled = ns.on_enabled + 1 %}
+            {% if (state_attr('light.light_1_wohnzimmer', 'brightness') | int(255)) <= 42 %}
+              {% set ns.on_dimmed = ns.on_dimmed + 1 %}
+            {% endif %}
           {% endif %}
         {% endif %}
         {% if is_state('input_boolean.light_2_wohnzimmer_enabled', 'on') %}
           {% set ns.enabled = ns.enabled + 1 %}
           {% if is_state('light.light_2_wohnzimmer', 'on') %}
             {% set ns.on_enabled = ns.on_enabled + 1 %}
+            {% if (state_attr('light.light_2_wohnzimmer', 'brightness') | int(255)) <= 42 %}
+              {% set ns.on_dimmed = ns.on_dimmed + 1 %}
+            {% endif %}
           {% endif %}
         {% endif %}
-        {{ ns.enabled > 0 and ns.on_enabled == 0 }}
+        {{ (ns.enabled > 0 and ns.on_enabled == 0) or (trigger.platform == 'state' and trigger.entity_id == 'binary_sensor.presence_wohnzimmer' and ns.on_dimmed > 0) }}
 
     # Entweder ForceOn (Dauer-Ein) ist aktiv ODER normale Automatik-Bedingungen sind erfüllt
     - condition: or
@@ -74,8 +80,16 @@
   action:
     - variables:
         saved_brightness: "{{ states('input_number.wohnzimmer_brightness') | int(0) }}"
-        brightness: >
-          {{ 255 if saved_brightness == 0 else ([saved_brightness, 255] | min) }}
+        base_brightness: "{{ 255 if saved_brightness == 0 else ([saved_brightness, 255] | min) }}"
+        is_night: "{{ now().hour >= 22 or now().hour < 6 or (now().hour == 6 and now().minute < 30) }}"
+        brightness: >-
+          {% if is_state('input_boolean.force_on_wohnzimmer', 'on') %}
+            {{ base_brightness }}
+          {% elif is_night %}
+            {{ [base_brightness, 76] | min }}
+          {% else %}
+            {{ base_brightness }}
+          {% endif %}
         color_temp: "{{ states('input_number.wohnzimmer_color_temp') | int(2700) }}"
         target_lights: >-
           {% set ns = namespace(lights=[]) %}

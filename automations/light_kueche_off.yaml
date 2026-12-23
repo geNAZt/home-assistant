@@ -7,8 +7,16 @@
       entity_id: binary_sensor.presence_kueche
       from: "on"
       to: "off"
-      for: "00:03:00"
+      for: "00:02:00"
       id: presence_off
+
+    # Präsenz weg (früher) -> erst dimmen, dann nach presence_off_delay ausschalten
+    - platform: state
+      entity_id: binary_sensor.presence_kueche
+      from: "on"
+      to: "off"
+      for: "00:01:00"
+      id: presence_dim
   
     # Zu hell geworden (reines Tageslicht reicht wieder aus)
     - platform: numeric_state
@@ -60,6 +68,25 @@
               target:
                 entity_id: light.kueche_lights
   
+
+        # Präsenz weg (Dimm-Verzögerung erreicht) -> dimmen statt sofort aus
+        - conditions:
+            - condition: trigger
+              id: presence_dim
+            - condition: state
+              entity_id: light.kueche_lights
+              state: "on"
+            - condition: template
+              value_template: >-
+                {{ (state_attr('light.kueche_lights', 'brightness') | int(0)) > 42 }}
+          sequence:
+            - service: light.turn_on
+              target:
+                entity_id: light.kueche_lights
+              data:
+                brightness: 38
+                transition: 3
+
         # Fall 2: Zu hell, aber nur wenn jemand da und Licht wirklich an
         - conditions:
             - condition: trigger

@@ -5,49 +5,63 @@
   waterLow: 75
   waterHigh: 100
   light_lux_offset: 51
-  presence_off_delay: "00:10:00"
+  presence_dim_delay: "00:05:00"
+  presence_off_delay: "00:07:00"
+  night_brightness_cap: 76
 - room: buero_merja
   lights: ["1", "2"]
   light_power_w: 107.5
   waterLow: 75
   waterHigh: 100
   light_lux_offset: 54
+  presence_dim_delay: "00:02:00"
   presence_off_delay: "00:03:00"
+  night_brightness_cap: 76
 - room: buero_fabian
   lights: ["1"]
   light_power_w: 34.2
   waterLow: 75
   waterHigh: 100
   light_lux_offset: 41
-  presence_off_delay: "00:30:00"
+  presence_dim_delay: "00:08:00"
+  presence_off_delay: "00:10:00"
+  night_brightness_cap: 76
 - room: flur
   lights: ["1", "2", "3", "4", "5", "6"]
   light_power_w: 242.2
   waterLow: 75
   waterHigh: 100
   light_lux_offset: 185
-  presence_off_delay: "00:02:00"
+  presence_dim_delay: "00:00:35"
+  presence_off_delay: "00:01:15"
+  night_brightness_cap: 51
 - room: kueche
   lights: ["1", "2", "3"]
   light_power_w: 134.5
   waterLow: 75
   waterHigh: 100
   light_lux_offset: 40
-  presence_off_delay: "00:03:00"
+  presence_dim_delay: "00:01:00"
+  presence_off_delay: "00:02:00"
+  night_brightness_cap: 76
 - room: speisekammer
   lights: ["1", "2"]
   light_power_w: 75.8
   waterLow: 25
   waterHigh: 45
   light_lux_offset: 96
-  presence_off_delay: "00:02:00"
+  presence_dim_delay: "00:00:45"
+  presence_off_delay: "00:01:30"
+  night_brightness_cap: 76
 - room: schlafzimmer
   lights: ["1", "2"]
   light_power_w: 83.7
   waterLow: 75
   waterHigh: 100
   light_lux_offset: 65
-  presence_off_delay: "00:05:00"
+  presence_dim_delay: "00:02:00"
+  presence_off_delay: "00:03:30"
+  night_brightness_cap: 51
 - room: bad
   lights: ["1"]
   apparent_power_va: 45.0
@@ -56,4 +70,4 @@
   waterLow: 60
   waterHigh: 85
   light_lux_offset: 315
-  presence_off_delay: "00:09:30"
+  presence_off_delay: "00:06:00"

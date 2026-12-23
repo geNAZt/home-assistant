@@ -30,20 +30,33 @@
     [[% if per_lamp_control | default(false) %]]
     - condition: template
       value_template: >-
-        {% set ns = namespace(enabled=0, on_enabled=0) %}
+        {% set ns = namespace(enabled=0, on_enabled=0, on_dimmed=0) %}
         [[% for l in lights %]]
         {% if is_state('input_boolean.light_[[l]]_[[room]]_enabled', 'on') %}
           {% set ns.enabled = ns.enabled + 1 %}
           {% if is_state('light.light_[[l]]_[[room]]', 'on') %}
             {% set ns.on_enabled = ns.on_enabled + 1 %}
+            {% if (state_attr('light.light_[[l]]_[[room]]', 'brightness') | int(255)) <= 42 %}
+              {% set ns.on_dimmed = ns.on_dimmed + 1 %}
+            {% endif %}
           {% endif %}
         {% endif %}
         [[% endfor %]]
+        [[% if presence_dim_delay is defined %]]
+        {{ (ns.enabled > 0 and ns.on_enabled == 0) or (trigger.platform == 'state' and trigger.entity_id == 'binary_sensor.presence_[[room]]' and ns.on_dimmed > 0) }}
+        [[% else %]]
         {{ ns.enabled > 0 and ns.on_enabled == 0 }}
+        [[% endif %]]
+    [[% else %]]
+    [[% if presence_dim_delay is defined %]]
+    - condition: template
+      value_template: >-
+        {{ is_state('light.[[room]]_lights', 'off') or (trigger.platform == 'state' and trigger.entity_id == 'binary_sensor.presence_[[room]]' and (state_attr('light.[[room]]_lights', 'brightness') | int(255)) <= 42) }}
     [[% else %]]
     - condition: state
       entity_id: light.[[room]]_lights
       state: "off"
+    [[% endif %]]
     [[% endif %]]
 
     # Entweder ForceOn (Dauer-Ein) ist aktiv ODER normale Automatik-Bedingungen sind erfüllt
@@ -80,8 +93,21 @@
   action:
     - variables:
         saved_brightness: "{{ states('input_number.[[room]]_brightness') | int(0) }}"
+        [[% if night_brightness_cap is defined %]]
+        base_brightness: "{{ 255 if saved_brightness == 0 else ([saved_brightness, 255] | min) }}"
+        is_night: "{{ now().hour >= 22 or now().hour < 6 or (now().hour == 6 and now().minute < 30) }}"
+        brightness: >-
+          {% if is_state('input_boolean.force_on_[[room]]', 'on') %}
+            {{ base_brightness }}
+          {% elif is_night %}
+            {{ [base_brightness, [[ night_brightness_cap ]]] | min }}
+          {% else %}
+            {{ base_brightness }}
+          {% endif %}
+        [[% else %]]
         brightness: >
           {{ 255 if saved_brightness == 0 else ([saved_brightness, 255] | min) }}
+        [[% endif %]]
         color_temp: "{{ states('input_number.[[room]]_color_temp') | int(2700) }}"
     [[% if per_lamp_control | default(false) %]]
         target_lights: >-

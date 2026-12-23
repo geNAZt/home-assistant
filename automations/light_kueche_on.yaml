@@ -27,9 +27,9 @@
 
   condition:
     # Licht nur einschalten, wenn es wirklich aus ist
-    - condition: state
-      entity_id: light.kueche_lights
-      state: "off"
+    - condition: template
+      value_template: >-
+        {{ is_state('light.kueche_lights', 'off') or (trigger.platform == 'state' and trigger.entity_id == 'binary_sensor.presence_kueche' and (state_attr('light.kueche_lights', 'brightness') | int(255)) <= 42) }}
 
     # Entweder ForceOn (Dauer-Ein) ist aktiv ODER normale Automatik-Bedingungen sind erfüllt
     - condition: or
@@ -61,8 +61,16 @@
   action:
     - variables:
         saved_brightness: "{{ states('input_number.kueche_brightness') | int(0) }}"
-        brightness: >
-          {{ 255 if saved_brightness == 0 else ([saved_brightness, 255] | min) }}
+        base_brightness: "{{ 255 if saved_brightness == 0 else ([saved_brightness, 255] | min) }}"
+        is_night: "{{ now().hour >= 22 or now().hour < 6 or (now().hour == 6 and now().minute < 30) }}"
+        brightness: >-
+          {% if is_state('input_boolean.force_on_kueche', 'on') %}
+            {{ base_brightness }}
+          {% elif is_night %}
+            {{ [base_brightness, 76] | min }}
+          {% else %}
+            {{ base_brightness }}
+          {% endif %}
         color_temp: "{{ states('input_number.kueche_color_temp') | int(2700) }}"
     - service: light.turn_on
       target:

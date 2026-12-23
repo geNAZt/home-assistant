@@ -7,8 +7,16 @@
       entity_id: binary_sensor.presence_wohnzimmer
       from: "on"
       to: "off"
-      for: "00:10:00"
+      for: "00:07:00"
       id: presence_off
+
+    # Präsenz weg (früher) -> erst dimmen, dann nach presence_off_delay ausschalten
+    - platform: state
+      entity_id: binary_sensor.presence_wohnzimmer
+      from: "on"
+      to: "off"
+      for: "00:05:00"
+      id: presence_dim
   
     # Zu hell geworden (reines Tageslicht reicht wieder aus)
     - platform: numeric_state
@@ -60,6 +68,35 @@
               target:
                 entity_id: light.wohnzimmer_lights
   
+
+        # Präsenz weg (Dimm-Verzögerung erreicht) -> dimmen statt sofort aus
+        - conditions:
+            - condition: trigger
+              id: presence_dim
+            - condition: state
+              entity_id: light.wohnzimmer_lights
+              state: "on"
+          sequence:
+            - variables:
+                dim_targets: >-
+                  {% set ns = namespace(targets=[]) %}
+                  {% if is_state('input_boolean.light_1_wohnzimmer_enabled', 'on') and is_state('light.light_1_wohnzimmer', 'on') and (state_attr('light.light_1_wohnzimmer', 'brightness') | int(0)) > 42 %}
+                    {% set ns.targets = ns.targets + ['light.light_1_wohnzimmer'] %}
+                  {% endif %}
+                  {% if is_state('input_boolean.light_2_wohnzimmer_enabled', 'on') and is_state('light.light_2_wohnzimmer', 'on') and (state_attr('light.light_2_wohnzimmer', 'brightness') | int(0)) > 42 %}
+                    {% set ns.targets = ns.targets + ['light.light_2_wohnzimmer'] %}
+                  {% endif %}
+                  {{ ns.targets }}
+            - if:
+                - condition: template
+                  value_template: "{{ dim_targets | length > 0 }}"
+              then:
+                - service: light.turn_on
+                  target:
+                    entity_id: "{{ dim_targets }}"
+                  data:
+                    brightness: 38
+                    transition: 3
         # Fall 2: Zu hell, aber nur wenn jemand da und Licht wirklich an
         - conditions:
             - condition: trigger

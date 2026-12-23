@@ -11,6 +11,16 @@
       for: "[[ presence_off_delay ]]"
 [[% endif %]]
       id: presence_off
+[[% if presence_dim_delay is defined %]]
+
+    # Präsenz weg (früher) -> erst dimmen, dann nach presence_off_delay ausschalten
+    - platform: state
+      entity_id: binary_sensor.presence_[[room]]
+      from: "on"
+      to: "off"
+      for: "[[ presence_dim_delay ]]"
+      id: presence_dim
+[[% endif %]]
   
     # Zu hell geworden (reines Tageslicht reicht wieder aus)
     - platform: numeric_state
@@ -62,6 +72,53 @@
               target:
                 entity_id: light.[[room]]_lights
   
+[[% if presence_dim_delay is defined %]]
+
+        # Präsenz weg (Dimm-Verzögerung erreicht) -> dimmen statt sofort aus
+        - conditions:
+            - condition: trigger
+              id: presence_dim
+[[% if per_lamp_control | default(false) %]]
+            - condition: state
+              entity_id: light.[[room]]_lights
+              state: "on"
+          sequence:
+            - variables:
+                dim_targets: >-
+                  {% set ns = namespace(targets=[]) %}
+                  [[% for l in lights %]]
+                  {% if is_state('input_boolean.light_[[l]]_[[room]]_enabled', 'on') and is_state('light.light_[[l]]_[[room]]', 'on') and (state_attr('light.light_[[l]]_[[room]]', 'brightness') | int(0)) > 42 %}
+                    {% set ns.targets = ns.targets + ['light.light_[[l]]_[[room]]'] %}
+                  {% endif %}
+                  [[% endfor %]]
+                  {{ ns.targets }}
+            - if:
+                - condition: template
+                  value_template: "{{ dim_targets | length > 0 }}"
+              then:
+                - service: light.turn_on
+                  target:
+                    entity_id: "{{ dim_targets }}"
+                  data:
+                    brightness: 38
+                    transition: 3
+[[% else %]]
+            - condition: state
+              entity_id: light.[[room]]_lights
+              state: "on"
+            - condition: template
+              value_template: >-
+                {{ (state_attr('light.[[room]]_lights', 'brightness') | int(0)) > 42 }}
+          sequence:
+            - service: light.turn_on
+              target:
+                entity_id: light.[[room]]_lights
+              data:
+                brightness: 38
+                transition: 3
+
+[[% endif %]]
+[[% endif %]]
         # Fall 2: Zu hell, aber nur wenn jemand da und Licht wirklich an
         - conditions:
             - condition: trigger
