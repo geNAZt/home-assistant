@@ -27,9 +27,15 @@
         - "unknown"
     - platform: homeassistant
       event: start
+    - platform: state
+      entity_id: sensor.pv_battery1_state_of_charge
+      id: soc_changed
   condition:
     - condition: template
       value_template: "{{ states('select.pv_storage_remote_command_mode') not in ['unavailable', 'unknown', 'none', ''] }}"
+    # SoC ticks only do work once charging mode is active; otherwise skip (zero daytime/hold runs)
+    - condition: template
+      value_template: "{{ trigger.id | default('') != 'soc_changed' or is_state('select.pv_storage_remote_command_mode', 'charge_from_solar_and_grid') }}"
   variables:
     current_hour: "{{ now().hour }}"
     charge_window_start_hour: 0
@@ -241,10 +247,14 @@
               data: { value: 5000 }
 
         # 2. Automatic charging in window (00:00-02:29:50) toward the 05:00->24:00 target
+        # Skipped on soc_changed ticks: mode/limit already applied; only the transition to
+        # should_charge_now == false (target reached) should trigger branch 3 immediately
         - conditions:
             - condition: template
               value_template: "{{ should_charge_now }}"
           sequence:
+            - condition: template
+              value_template: "{{ trigger.id | default('') != 'soc_changed' }}"
             - service: logbook.log
               data:
                 name: "Battery Charging"
@@ -263,6 +273,8 @@
               data: { value: "{{ charging_power_w }}" }
 
         # 3. NT hold 00:00-04:54:50: hold battery locked (solar_only, charge_limit 0) through the full NT window so floor heating and DHW draw 100% from cheap NT grid power instead of draining the battery
+        # Also fires on soc_changed once the target SoC is reached (should_charge_now -> false),
+        # transitioning to solar_only + charge_limit 0 right at calculated_target_soc_pct
         - conditions:
             - condition: template
               value_template: "{{ should_hold_now }}"
