@@ -85,7 +85,7 @@
                 entity_id: light.buero_fabian_lights
               data:
                 brightness: 38
-                transition: 3
+                transition: 1
 
         # Fall 2: Zu hell, aber nur wenn jemand da und Licht wirklich an
         - conditions:

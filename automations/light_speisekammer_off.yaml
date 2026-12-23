@@ -7,7 +7,7 @@
       entity_id: binary_sensor.presence_speisekammer
       from: "on"
       to: "off"
-      for: "00:01:30"
+      for: "00:01:45"
       id: presence_off
 
     # Präsenz weg (früher) -> erst dimmen, dann nach presence_off_delay ausschalten
@@ -15,7 +15,7 @@
       entity_id: binary_sensor.presence_speisekammer
       from: "on"
       to: "off"
-      for: "00:00:45"
+      for: "00:01:00"
       id: presence_dim
   
     # Zu hell geworden (reines Tageslicht reicht wieder aus)
@@ -85,7 +85,7 @@
                 entity_id: light.speisekammer_lights
               data:
                 brightness: 38
-                transition: 3
+                transition: 1
 
         # Fall 2: Zu hell, aber nur wenn jemand da und Licht wirklich an
         - conditions:

@@ -50,8 +50,8 @@
   waterLow: 25
   waterHigh: 45
   light_lux_offset: 96
-  presence_dim_delay: "00:00:45"
-  presence_off_delay: "00:01:30"
+  presence_dim_delay: "00:01:00"
+  presence_off_delay: "00:01:45"
   night_brightness_cap: 76
 - room: schlafzimmer
   lights: ["1", "2"]

@@ -29,7 +29,9 @@
     # Licht nur einschalten, wenn es wirklich aus ist
     - condition: template
       value_template: >-
-        {{ is_state('light.kueche_lights', 'off') or (trigger.platform == 'state' and trigger.entity_id == 'binary_sensor.presence_kueche' and (state_attr('light.kueche_lights', 'brightness') | int(255)) <= 42) }}
+        {% set off_auto = states.automation | selectattr('attributes.id', 'eq', 'auto_light_kueche_off') | list | first | default(none) %}
+        {% set recently_dimmed = off_auto is not none and off_auto.attributes.last_triggered is not none and (as_timestamp(now()) - as_timestamp(off_auto.attributes.last_triggered)) < 180 %}
+        {{ is_state('light.kueche_lights', 'off') or (trigger.platform == 'state' and trigger.entity_id == 'binary_sensor.presence_kueche' and is_state('light.kueche_lights', 'on') and ((state_attr('light.kueche_lights', 'brightness') | int(255)) <= 42 or recently_dimmed)) }}
 
     # Entweder ForceOn (Dauer-Ein) ist aktiv ODER normale Automatik-Bedingungen sind erfüllt
     - condition: or
@@ -56,7 +58,11 @@
                 {% set prot_entities = states.input_boolean | selectattr('entity_id', 'search', 'cover_daylight_protection_.*' ~ 'kueche') | selectattr('state', 'eq', 'on') | list %}
                 {% set is_daylight_prot = prot_entities | length > 0 %}
                 {% set effective_water_low = 250 if is_daylight_prot else base_water_low %}
-                {{ (states('sensor.lux_kueche_daylight') | float(0)) < effective_water_low }}
+                {% if trigger.platform == 'state' and trigger.entity_id == 'binary_sensor.presence_kueche' and is_state('light.kueche_lights', 'on') %}
+                  {{ true }}
+                {% else %}
+                  {{ (states('sensor.lux_kueche_daylight') | float(0)) < effective_water_low }}
+                {% endif %}
 
   action:
     - variables:
