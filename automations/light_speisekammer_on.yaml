@@ -73,7 +73,7 @@
           {% if is_state('input_boolean.force_on_speisekammer', 'on') %}
             {{ base_brightness }}
           {% elif is_night %}
-            {{ [base_brightness, 76] | min }}
+            {{ [base_brightness, 179] | min }}
           {% else %}
             {{ base_brightness }}
           {% endif %}
