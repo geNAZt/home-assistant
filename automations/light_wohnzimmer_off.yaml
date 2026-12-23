@@ -15,6 +15,18 @@
       to: "off"
       for: "00:05:00"
       id: presence_dim
+
+    # Kurzer Besuch: Präsenz schnell wieder weg -> zügig nachziehen
+    - platform: state
+      entity_id: binary_sensor.presence_wohnzimmer
+      to: "off"
+      for: "00:00:45"
+      id: presence_dim_short
+    - platform: state
+      entity_id: binary_sensor.presence_wohnzimmer
+      to: "off"
+      for: "00:01:30"
+      id: presence_off_short
   
     # Zu hell geworden (reines Tageslicht reicht wieder aus)
     - platform: numeric_state
@@ -74,6 +86,53 @@
             - condition: state
               entity_id: light.wohnzimmer_lights
               state: "on"
+          sequence:
+            - variables:
+                dim_targets: >-
+                  {% set ns = namespace(targets=[]) %}
+                  {% if is_state('input_boolean.light_1_wohnzimmer_enabled', 'on') and is_state('light.light_1_wohnzimmer', 'on') and (state_attr('light.light_1_wohnzimmer', 'brightness') | int(0)) > 42 %}
+                    {% set ns.targets = ns.targets + ['light.light_1_wohnzimmer'] %}
+                  {% endif %}
+                  {% if is_state('input_boolean.light_2_wohnzimmer_enabled', 'on') and is_state('light.light_2_wohnzimmer', 'on') and (state_attr('light.light_2_wohnzimmer', 'brightness') | int(0)) > 42 %}
+                    {% set ns.targets = ns.targets + ['light.light_2_wohnzimmer'] %}
+                  {% endif %}
+                  {{ ns.targets }}
+            - if:
+                - condition: template
+                  value_template: "{{ dim_targets | length > 0 }}"
+              then:
+                - service: light.turn_on
+                  target:
+                    entity_id: "{{ dim_targets }}"
+                  data:
+                    brightness: 38
+                    transition: 1
+
+        # Kurzer Besuch -> nach presence_off_short sofort aus
+        - conditions:
+            - condition: trigger
+              id: presence_off_short
+            - condition: state
+              entity_id: light.wohnzimmer_lights
+              state: "on"
+            - condition: template
+              value_template: >-
+                {{ (as_timestamp(now()) - as_timestamp(states.light.wohnzimmer_lights.last_changed) - 90) < 120 }}
+          sequence:
+            - service: light.turn_off
+              target:
+                entity_id: light.wohnzimmer_lights
+
+        # Kurzer Besuch -> schneller dimmen statt auf presence_dim_delay zu warten
+        - conditions:
+            - condition: trigger
+              id: presence_dim_short
+            - condition: state
+              entity_id: light.wohnzimmer_lights
+              state: "on"
+            - condition: template
+              value_template: >-
+                {{ (as_timestamp(now()) - as_timestamp(states.light.wohnzimmer_lights.last_changed) - 45) < 120 }}
           sequence:
             - variables:
                 dim_targets: >-

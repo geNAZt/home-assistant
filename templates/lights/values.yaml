@@ -7,6 +7,9 @@
   light_lux_offset: 51
   presence_dim_delay: "00:05:00"
   presence_off_delay: "00:07:00"
+  short_visit_max_s: 120
+  presence_dim_short: "00:00:45"
+  presence_off_short: "00:01:30"
   night_brightness_cap: 179
 - room: buero_merja
   lights: ["1", "2"]
@@ -14,8 +17,11 @@
   waterLow: 75
   waterHigh: 100
   light_lux_offset: 54
-  presence_dim_delay: "00:02:00"
-  presence_off_delay: "00:03:00"
+  presence_dim_delay: "00:02:30"
+  presence_off_delay: "00:03:30"
+  short_visit_max_s: 120
+  presence_dim_short: "00:00:45"
+  presence_off_short: "00:01:30"
   night_brightness_cap: 179
 - room: buero_fabian
   lights: ["1"]
@@ -23,8 +29,11 @@
   waterLow: 75
   waterHigh: 100
   light_lux_offset: 41
-  presence_dim_delay: "00:08:00"
-  presence_off_delay: "00:10:00"
+  presence_dim_delay: "00:05:00"
+  presence_off_delay: "00:07:00"
+  short_visit_max_s: 120
+  presence_dim_short: "00:00:45"
+  presence_off_short: "00:01:30"
   night_brightness_cap: 179
 - room: flur
   lights: ["1", "2", "3", "4", "5", "6"]
@@ -41,8 +50,11 @@
   waterLow: 75
   waterHigh: 100
   light_lux_offset: 40
-  presence_dim_delay: "00:01:00"
-  presence_off_delay: "00:02:00"
+  presence_dim_delay: "00:01:30"
+  presence_off_delay: "00:02:30"
+  short_visit_max_s: 120
+  presence_dim_short: "00:00:45"
+  presence_off_short: "00:01:30"
   night_brightness_cap: 179
 - room: speisekammer
   lights: ["1", "2"]
@@ -59,8 +71,11 @@
   waterLow: 75
   waterHigh: 100
   light_lux_offset: 65
-  presence_dim_delay: "00:01:00"
-  presence_off_delay: "00:02:00"
+  presence_dim_delay: "00:01:30"
+  presence_off_delay: "00:02:30"
+  short_visit_max_s: 120
+  presence_dim_short: "00:00:45"
+  presence_off_short: "00:01:30"
   night_brightness_cap: 179
 - room: bad
   lights: ["1"]

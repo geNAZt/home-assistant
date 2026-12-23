@@ -19,6 +19,20 @@
       for: "[[ presence_dim_delay ]]"
       id: presence_dim
 [[% endif %]]
+[[% if presence_dim_short is defined %]]
+
+    # Kurzer Besuch: Präsenz schnell wieder weg -> zügig nachziehen
+    - platform: state
+      entity_id: binary_sensor.presence_[[room]]
+      to: "off"
+      for: "[[ presence_dim_short ]]"
+      id: presence_dim_short
+    - platform: state
+      entity_id: binary_sensor.presence_[[room]]
+      to: "off"
+      for: "[[ presence_off_short ]]"
+      id: presence_off_short
+[[% endif %]]
   
     # Zu hell geworden (reines Tageslicht reicht wieder aus)
     - platform: numeric_state
@@ -115,6 +129,77 @@
                 brightness: 38
                 transition: 1
 
+[[% endif %]]
+[[% endif %]]
+[[% if presence_dim_short is defined %]]
+[[% set _ds = presence_dim_short.split(':') %]]
+[[% set dim_short_s = (_ds[0]|int)*3600 + (_ds[1]|int)*60 + (_ds[2]|int) %]]
+[[% set _os = presence_off_short.split(':') %]]
+[[% set off_short_s = (_os[0]|int)*3600 + (_os[1]|int)*60 + (_os[2]|int) %]]
+
+        # Kurzer Besuch -> nach presence_off_short sofort aus
+        - conditions:
+            - condition: trigger
+              id: presence_off_short
+            - condition: state
+              entity_id: light.[[room]]_lights
+              state: "on"
+            - condition: template
+              value_template: >-
+                {{ (as_timestamp(now()) - as_timestamp(states.light.[[room]]_lights.last_changed) - [[ off_short_s ]]) < [[ short_visit_max_s | default(120) ]] }}
+          sequence:
+            - service: light.turn_off
+              target:
+                entity_id: light.[[room]]_lights
+
+        # Kurzer Besuch -> schneller dimmen statt auf presence_dim_delay zu warten
+        - conditions:
+            - condition: trigger
+              id: presence_dim_short
+[[% if per_lamp_control | default(false) %]]
+            - condition: state
+              entity_id: light.[[room]]_lights
+              state: "on"
+            - condition: template
+              value_template: >-
+                {{ (as_timestamp(now()) - as_timestamp(states.light.[[room]]_lights.last_changed) - [[ dim_short_s ]]) < [[ short_visit_max_s | default(120) ]] }}
+          sequence:
+            - variables:
+                dim_targets: >-
+                  {% set ns = namespace(targets=[]) %}
+                  [[% for l in lights %]]
+                  {% if is_state('input_boolean.light_[[l]]_[[room]]_enabled', 'on') and is_state('light.light_[[l]]_[[room]]', 'on') and (state_attr('light.light_[[l]]_[[room]]', 'brightness') | int(0)) > 42 %}
+                    {% set ns.targets = ns.targets + ['light.light_[[l]]_[[room]]'] %}
+                  {% endif %}
+                  [[% endfor %]]
+                  {{ ns.targets }}
+            - if:
+                - condition: template
+                  value_template: "{{ dim_targets | length > 0 }}"
+              then:
+                - service: light.turn_on
+                  target:
+                    entity_id: "{{ dim_targets }}"
+                  data:
+                    brightness: 38
+                    transition: 1
+[[% else %]]
+            - condition: state
+              entity_id: light.[[room]]_lights
+              state: "on"
+            - condition: template
+              value_template: >-
+                {{ (state_attr('light.[[room]]_lights', 'brightness') | int(0)) > 42 }}
+            - condition: template
+              value_template: >-
+                {{ (as_timestamp(now()) - as_timestamp(states.light.[[room]]_lights.last_changed) - [[ dim_short_s ]]) < [[ short_visit_max_s | default(120) ]] }}
+          sequence:
+            - service: light.turn_on
+              target:
+                entity_id: light.[[room]]_lights
+              data:
+                brightness: 38
+                transition: 1
 [[% endif %]]
 [[% endif %]]
         # Fall 2: Zu hell, aber nur wenn jemand da und Licht wirklich an

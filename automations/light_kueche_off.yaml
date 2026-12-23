@@ -6,15 +6,27 @@
     - platform: state
       entity_id: binary_sensor.presence_kueche
       to: "off"
-      for: "00:02:00"
+      for: "00:02:30"
       id: presence_off
 
     # Präsenz weg (früher) -> erst dimmen, dann nach presence_off_delay ausschalten
     - platform: state
       entity_id: binary_sensor.presence_kueche
       to: "off"
-      for: "00:01:00"
+      for: "00:01:30"
       id: presence_dim
+
+    # Kurzer Besuch: Präsenz schnell wieder weg -> zügig nachziehen
+    - platform: state
+      entity_id: binary_sensor.presence_kueche
+      to: "off"
+      for: "00:00:45"
+      id: presence_dim_short
+    - platform: state
+      entity_id: binary_sensor.presence_kueche
+      to: "off"
+      for: "00:01:30"
+      id: presence_off_short
   
     # Zu hell geworden (reines Tageslicht reicht wieder aus)
     - platform: numeric_state
@@ -85,6 +97,42 @@
                 brightness: 38
                 transition: 1
 
+
+        # Kurzer Besuch -> nach presence_off_short sofort aus
+        - conditions:
+            - condition: trigger
+              id: presence_off_short
+            - condition: state
+              entity_id: light.kueche_lights
+              state: "on"
+            - condition: template
+              value_template: >-
+                {{ (as_timestamp(now()) - as_timestamp(states.light.kueche_lights.last_changed) - 90) < 120 }}
+          sequence:
+            - service: light.turn_off
+              target:
+                entity_id: light.kueche_lights
+
+        # Kurzer Besuch -> schneller dimmen statt auf presence_dim_delay zu warten
+        - conditions:
+            - condition: trigger
+              id: presence_dim_short
+            - condition: state
+              entity_id: light.kueche_lights
+              state: "on"
+            - condition: template
+              value_template: >-
+                {{ (state_attr('light.kueche_lights', 'brightness') | int(0)) > 42 }}
+            - condition: template
+              value_template: >-
+                {{ (as_timestamp(now()) - as_timestamp(states.light.kueche_lights.last_changed) - 45) < 120 }}
+          sequence:
+            - service: light.turn_on
+              target:
+                entity_id: light.kueche_lights
+              data:
+                brightness: 38
+                transition: 1
         # Fall 2: Zu hell, aber nur wenn jemand da und Licht wirklich an
         - conditions:
             - condition: trigger
