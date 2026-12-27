@@ -27,17 +27,27 @@
       from: "on"
       to: "off"
       id: force_off
+
+    # Automatik wurde deaktiviert -> Licht direkt aus
+    - platform: state
+      entity_id: input_boolean.auto_light_bad
+      from: "on"
+      to: "off"
+      id: auto_off
   
   condition:
-    # Automatik muss an sein
-    - condition: state
-      entity_id: input_boolean.auto_light_bad
-      state: "on"
-  
-    # ForceOn darf nicht aktiv sein
-    - condition: state
-      entity_id: input_boolean.force_on_bad
-      state: "off"
+    - condition: or
+      conditions:
+        - condition: trigger
+          id: auto_off
+        - condition: and
+          conditions:
+            - condition: state
+              entity_id: input_boolean.auto_light_bad
+              state: "on"
+            - condition: state
+              entity_id: input_boolean.force_on_bad
+              state: "off"
   
   action:
     - choose:
@@ -47,6 +57,8 @@
               conditions:
                 - condition: trigger
                   id: presence_off
+                - condition: trigger
+                  id: auto_off
                 - condition: and
                   conditions:
                     - condition: trigger
