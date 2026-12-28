@@ -1,0 +1,54 @@
+binary_sensor:
+  - name: "Sleep Mode"
+    unique_id: sleep_mode
+    icon: mdi:sleep
+    state: >-
+      {% set virtual_lights = [
+        'light.licht_bad_virtuell',
+        'light.licht_buero_fabian_virtuell',
+        'light.licht_buero_merja_virtuell',
+        'light.licht_flur_virtuell',
+        'light.licht_kueche_virtuell',
+        'light.licht_schlafzimmer_virtuell',
+        'light.licht_speisekammer_virtuell',
+        'light.licht_wohnzimmer_virtuell'
+      ] %}
+      {% set sleep_covers = [
+        'cover.rollade_schlafzimmer',
+        'cover.rollade_buero_merja'
+      ] %}
+      {% set all_virtual_off = expand(virtual_lights) | selectattr('state', 'eq', 'on') | list | count == 0 %}
+      {% set ns = namespace(any_sleep_cover_closed=false) %}
+      {% for cov in sleep_covers %}
+        {% set pos = state_attr(cov, 'current_position') %}
+        {% if is_state(cov, 'closed') or (pos is not none and pos | int(100) == 0) %}
+          {% set ns.any_sleep_cover_closed = true %}
+        {% endif %}
+      {% endfor %}
+      {{ all_virtual_off and ns.any_sleep_cover_closed }}
+    attributes:
+      all_virtual_lights_off: >-
+        {% set virtual_lights = [
+          'light.licht_bad_virtuell',
+          'light.licht_buero_fabian_virtuell',
+          'light.licht_buero_merja_virtuell',
+          'light.licht_flur_virtuell',
+          'light.licht_kueche_virtuell',
+          'light.licht_schlafzimmer_virtuell',
+          'light.licht_speisekammer_virtuell',
+          'light.licht_wohnzimmer_virtuell'
+        ] %}
+        {{ expand(virtual_lights) | selectattr('state', 'eq', 'on') | list | count == 0 }}
+      sleep_shutter_closed: >-
+        {% set sleep_covers = [
+          'cover.rollade_schlafzimmer',
+          'cover.rollade_buero_merja'
+        ] %}
+        {% set ns = namespace(any_sleep_cover_closed=false) %}
+        {% for cov in sleep_covers %}
+          {% set pos = state_attr(cov, 'current_position') %}
+          {% if is_state(cov, 'closed') or (pos is not none and pos | int(100) == 0) %}
+            {% set ns.any_sleep_cover_closed = true %}
+          {% endif %}
+        {% endfor %}
+        {{ ns.any_sleep_cover_closed }}

@@ -5,6 +5,10 @@
     - trigger: state
       entity_id: sensor.waschetrockner
       to: "program_ended"
+  conditions:
+    - condition: state
+      entity_id: binary_sensor.sleep_mode
+      state: "off"
   actions:
     - action: notify.alexa_media
       data:

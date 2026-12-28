@@ -129,6 +129,9 @@
               Programm ist gewählt und die Tür ist geschlossen, aber {{ device_name }} wartet noch nicht
               im SmartStart (`waiting_to_start`). Bitte am Gerät kurz **Uhr/SmartStart → OK → Start** drücken.
         - if:
+            - condition: state
+              entity_id: binary_sensor.sleep_mode
+              state: "off"
             - condition: time
               after: "07:30:00"
               before: "22:00:00"
