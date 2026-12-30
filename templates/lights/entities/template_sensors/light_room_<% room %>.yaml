@@ -21,7 +21,6 @@ light:
       target:
         entity_id:
           - input_boolean.auto_light_[[room]]
-          - input_boolean.force_on_[[room]]
     - action: light.turn_off
       target:
         entity_id: light.[[room]]_lights

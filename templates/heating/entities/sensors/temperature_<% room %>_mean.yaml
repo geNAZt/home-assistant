@@ -4,8 +4,8 @@ type: mean
 entities:
 [[% if temperatureSensors is defined %]]
 [[% for i in range( temperatureSensors ) %]]
-- sensor.temperature_[[ room ]]_[[ i + 1 ]]
+- sensor.temperature_[[ room ]]_[[ i + 1 ]]_filtered
 [[% endfor %]]
 [[% else %]]
-- sensor.temperature_[[ room ]]
+- sensor.temperature_[[ room ]]_filtered
 [[% endif %]]

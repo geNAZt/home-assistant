@@ -21,7 +21,6 @@ light:
       target:
         entity_id:
           - input_boolean.auto_light_kueche
-          - input_boolean.force_on_kueche
     - action: light.turn_off
       target:
         entity_id: light.kueche_lights

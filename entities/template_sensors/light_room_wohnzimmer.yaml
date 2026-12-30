@@ -21,7 +21,6 @@ light:
       target:
         entity_id:
           - input_boolean.auto_light_wohnzimmer
-          - input_boolean.force_on_wohnzimmer
     - action: light.turn_off
       target:
         entity_id: light.wohnzimmer_lights

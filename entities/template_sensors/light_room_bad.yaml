@@ -21,7 +21,6 @@ light:
       target:
         entity_id:
           - input_boolean.auto_light_bad
-          - input_boolean.force_on_bad
     - action: light.turn_off
       target:
         entity_id: light.bad_lights
