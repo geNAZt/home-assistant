@@ -669,20 +669,12 @@
         heating_allowed_now: >-
           {% if is_state('binary_sensor.vacation_mode_heating', 'on') %}
             {{ is_preheat_window or has_pv_excess or (battery_can_bridge_to_nt and battery_support_allowed_now) }}
+          {% elif not heating_block_enabled %}
+            true
           {% elif shift_heating_start_to_pv %}
             {{ pv_shift_active_now or allow_daytime_heat or has_pv_excess }}
-          {% elif heating_block_enabled %}
-            {{ is_preheat_window or allow_daytime_heat or has_pv_excess or pv_shift_active_now or battery_can_bridge_to_nt }}
-          {% elif not preheat_enabled %}
-            true
-          {% elif is_preheat_window %}
-            true
-          {% elif allow_daytime_heat %}
-            true
-          {% elif battery_can_bridge_to_nt and battery_support_allowed_now %}
-            true
           {% else %}
-            false
+            {{ is_preheat_window or allow_daytime_heat or has_pv_excess or pv_shift_active_now or battery_can_bridge_to_nt }}
           {% endif %}
     # ===================================================================
     # ACTION 1: Apply offsets to thermostats (planner-owned) + persist offset
@@ -795,7 +787,7 @@
                 power_budget_w: >-
                   {% if is_preheat_window %}
                     11000
-                  {% elif preheat_enabled %}
+                  {% elif heating_block_enabled or is_state('binary_sensor.vacation_mode_heating', 'on') %}
                     {{ [max_total_heating_w | float(0), 0] | max }}
                   {% else %}
                     11000
