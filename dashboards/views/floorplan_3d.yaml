@@ -7,6 +7,7 @@ cards:
     height: 900
     platform: "*"
     ac_rule: false
+    app_url: /local/house-control/embed.html?v=2
     plan:
       version: 1
       name: Unser Haus (EG)
@@ -68,18 +69,18 @@ cards:
           floor: tile
 
       openings:
-        # Offene Übergänge (Küche <-> Essbereich <-> Flur)
+        # Offene Übergänge (Küche <-> Essbereich <-> Flur, Büro Fabian <-> Wohnzimmer)
         - type: open
           from: [5.5, 7.05]
           to: [5.5, 8.6]
         - type: open
           from: [7.75, 7.1]
           to: [7.75, 8.55]
-
-        # Innentüren (aus Grundriss EG11–EG17)
-        - type: door
+        - type: open
           from: [4.5, 3.0]
           to: [5.4, 3.0]
+
+        # Innentüren (aus Grundriss EG11–EG17)
         - type: door
           from: [4.4, 6.9]
           to: [5.3, 6.9]
@@ -161,17 +162,31 @@ cards:
           head: 2.3
 
       furniture:
-        # Büro Fabian (NW)
-        - type: desk
-          pos: [6.2, 0.7]
-          width: 1.8
+        # Büro Fabian (NW — exakt nach Fotos: Kommode NW, Workstation Nord, Schrank NO, Beistelltisch Ost, Tagesbett SO)
+        - type: dresser
+          pos: [4.58, 0.35]
+          width: 0.58
+          color: "#f0f0ee"
           rot: 0
-        - type: bookshelf
-          pos: [7.4, 1.9]
-          width: 1.5
+        - type: workstation
+          pos: [5.78, 0.42]
+          width: 1.65
+          rot: 0
+        - type: wardrobe
+          pos: [7.22, 0.35]
+          width: 0.95
+          height: 2.2
+          color: "#f0f0ee"
+          rot: 0
+        - type: nightstand
+          pos: [7.48, 1.5]
+          color: "#6d8375"
           rot: 270
-        - type: plant
-          pos: [4.65, 0.45]
+        - type: daybed
+          pos: [6.65, 2.5]
+          width: 2.05
+          color: "#6d8375"
+          rot: 180
 
         # Wohnzimmer (Mitte-West)
         - type: rug
@@ -276,14 +291,14 @@ cards:
       lights:
         # Alle Lichter als flache Decken-Lichtleisten (type: strip, y: 2.55 m)
 
-        # Büro Fabian (NW)
+        # Büro Fabian (NW — LED-Lichtleiste entlang der gesamten Südwand-Deckenkante)
         - id: buero_fabian.1
           name: Büro Fabian
           room: buero_fabian
           type: strip
-          pos: [5.95, 1.5]
+          pos: [5.98, 2.92]
           y: 2.55
-          length: 2.0
+          length: 3.25
           rot: 0
           capabilities: [brightness, temp]
           link: { service: homeassistant, id: light.light_1_buero_fabian }

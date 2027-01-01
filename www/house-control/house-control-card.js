@@ -244,7 +244,7 @@ function validatePlan(plan, { acRule = true, awayScene = 'away' } = {}) {
       bindings.add(link.id);
     }
   }
-  const furniture = ['rug', 'sofa', 'armchair', 'coffeeTable', 'tv', 'sideboard', 'diningSet', 'island', 'kitchen', 'fridge', 'bed', 'nightstand', 'dresser', 'plant', 'vanity', 'bathtub', 'toilet', 'desk', 'wardrobe', 'bookshelf'];
+  const furniture = ['rug', 'sofa', 'armchair', 'coffeeTable', 'tv', 'sideboard', 'diningSet', 'island', 'kitchen', 'fridge', 'bed', 'nightstand', 'dresser', 'plant', 'vanity', 'bathtub', 'toilet', 'desk', 'wardrobe', 'bookshelf', 'daybed', 'workstation'];
   for (const f of plan.furniture || []) {
     need(furniture.includes(f.type) && point(f.pos), '家具类型或位置无效');
     for (const k of ['width', 'height']) if (k in f) need(Number.isFinite(f[k]) && f[k] > .1 && f[k] < 12, `家具 ${k} 无效`);
