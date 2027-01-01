@@ -5,9 +5,10 @@ panel: true
 cards:
   - type: custom:house-control-card
     height: 900
+    quality: medium
     platform: "*"
     ac_rule: false
-    app_url: /local/house-control/embed.html?v=5
+    app_url: /local/house-control/embed.html?v=6
     plan:
       version: 1
       name: Unser Haus (EG)
