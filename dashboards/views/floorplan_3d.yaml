@@ -8,7 +8,7 @@ cards:
     quality: medium
     platform: "*"
     ac_rule: false
-    app_url: /local/house-control/embed.html?v=10
+    app_url: /local/house-control/embed.html?v=11
     plan:
       version: 1
       name: Unser Haus (EG)
@@ -244,9 +244,9 @@ cards:
           height: 2.15
           rot: 180
         - type: blackIsland
-          pos: [2.5, 10.25]
-          width: 2.9
-          rot: 180
+          pos: [2.75, 10.3]
+          width: 3.4
+          rot: 0
         - type: sideboard
           pos: [5.22, 10.95]
           width: 1.9
