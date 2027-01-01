@@ -16,67 +16,59 @@ cards:
         azimuth: 35
         elevation: 48
       rooms:
-        # Nord-West: Ankleide (132, 3.40 x 2.85 m = 9.69 m²)
-        - id: ankleide
-          name: Ankleide
+        # Nord-West: Büro Fabian (3.40 x 2.85 m = 9.69 m²)
+        - id: buero_fabian
+          name: Büro Fabian
           rect: [4.2, 0.0, 3.55, 3.0]
           floor: oak
-        # Mitte-West: Schlafen 1 (133, 4.60 x 3.75 m = 17.25 m²)
-        - id: schlafzimmer
-          name: Schlafzimmer
-          rect: [3.0, 3.0, 4.75, 3.9]
-          floor: oak
-        # Süd-West oben: Wohnen (111, open to Küche & Flur)
+        # Mitte-West: Wohnzimmer (4.60 x 3.75 m = 17.25 m²)
         - id: wohnzimmer
           name: Wohnzimmer
-          rect: [0.0, 6.9, 5.5, 2.95]
+          rect: [3.0, 3.0, 4.75, 3.9]
           floor: oak
-        # Süd-West Mitte: Übergang Wohnen -> Diele
-        - id: wohnen_gang
-          name: Essbereich
-          rect: [5.5, 6.9, 2.25, 1.85]
-          floor: oak
-        # Süd-West unten: Küche (161, 5.35 x 2.50 m = 13.37 m²)
+        # Süd-West: Küche & Essbereich (5.35 x 5.45 m)
         - id: kueche
           name: Küche
-          rect: [0.0, 9.85, 5.5, 2.5]
+          rect: [0.0, 6.9, 5.5, 5.45]
           floor: stone
-        # Süd-Mitte: Speisekammer (182, 2.10 x 3.60 m = 7.56 m²)
+        # Übergang Küche -> Flur
+        - id: kueche_gang
+          name: Essbereich
+          rect: [5.5, 6.9, 2.25, 1.85]
+          floor: stone
+        # Süd-Mitte: Speisekammer (2.10 x 3.60 m = 7.56 m²)
         - id: speisekammer
           name: Speisekammer
           rect: [5.5, 8.75, 2.25, 3.6]
           floor: stone
-        # Mitte-Spine: Diele / Flur (191, 1.70 x 8.90 m)
+        # Mitte-Spine: Diele / Flur (1.70 x 8.90 m)
         - id: flur
           name: Flur
           rect: [7.75, 3.55, 1.85, 8.8]
           floor: stone
-        # Nord-Ost: Büro 1 / Büro Merja (122, 5.80 x 3.45 m = 20.01 m²)
+        # Nord-Ost: Büro Merja (5.80 x 3.45 m = 20.01 m²)
         - id: buero_merja
           name: Büro Merja
           rect: [7.75, 0.0, 5.8, 3.55]
           floor: oak
-        # Mitte-Ost: Büro 2 / Büro Fabian (123, 3.95 x 3.35 m = 13.23 m²)
-        - id: buero_fabian
-          name: Büro Fabian
+        # Mitte-Ost: Schlafzimmer (3.95 x 3.35 m = 13.23 m²)
+        - id: schlafzimmer
+          name: Schlafzimmer
           rect: [9.6, 3.55, 3.95, 3.35]
           floor: oak
-        # Süd-Ost Mitte: Bad/Du/WC (171, 3.95 x 3.00 m = 11.85 m²)
+        # Süd-Ost Mitte: Bad/Du/WC (3.95 x 3.00 m = 11.85 m²)
         - id: bad
           name: Bad
           rect: [9.6, 6.9, 3.95, 3.1]
           floor: tile
-        # Süd-Ost unten: HAR/HWR (164, 3.95 x 2.10 m = 8.29 m²)
+        # Süd-Ost unten: HAR/HWR (3.95 x 2.10 m = 8.29 m²)
         - id: hwr
           name: HWR
           rect: [9.6, 10.0, 3.95, 2.35]
           floor: tile
 
       openings:
-        # Offene Übergänge (Wohnen <-> Küche <-> Essbereich <-> Diele)
-        - type: open
-          from: [0.3, 9.85]
-          to: [5.2, 9.85]
+        # Offene Übergänge (Küche <-> Essbereich <-> Flur)
         - type: open
           from: [5.5, 7.05]
           to: [5.5, 8.6]
@@ -113,25 +105,25 @@ cards:
           to: [9.22, 12.35]
 
         # Terrassentüren & Fenster (EG1–EG8, EG10)
-        # EG1 Wohnen West (2.00 m TGS)
+        # EG1 Küche West (2.00 m TGS)
         - type: window
           from: [0.0, 7.5]
           to: [0.0, 9.5]
           sill: 0.05
           head: 2.35
-        # EG2 Wohnen Nord zur Terrasse (2.00 m TGS)
+        # EG2 Küche Nord zur Terrasse (2.00 m TGS)
         - type: window
           from: [0.5, 6.9]
           to: [2.5, 6.9]
           sill: 0.05
           head: 2.35
-        # EG3 Schlafen West zur Terrasse (3.25 m TGS)
+        # EG3 Wohnzimmer West zur Terrasse (3.25 m TGS)
         - type: window
           from: [3.0, 3.35]
           to: [3.0, 6.6]
           sill: 0.05
           head: 2.35
-        # EG4 Ankleide West (1.125 m TGS)
+        # EG4 Büro Fabian West (1.125 m TGS)
         - type: window
           from: [4.2, 1.05]
           to: [4.2, 2.18]
@@ -143,7 +135,7 @@ cards:
           to: [11.5, 0.0]
           sill: 0.05
           head: 2.35
-        # EG6 Büro Fabian Ost (1.125 m TGS)
+        # EG6 Schlafzimmer Ost (1.125 m TGS)
         - type: window
           from: [13.55, 4.7]
           to: [13.55, 5.82]
@@ -169,37 +161,53 @@ cards:
           head: 2.3
 
       furniture:
-        # Wohnzimmer
+        # Büro Fabian (NW)
+        - type: desk
+          pos: [6.2, 0.7]
+          width: 1.8
+          rot: 0
+        - type: bookshelf
+          pos: [7.4, 1.9]
+          width: 1.5
+          rot: 270
+        - type: plant
+          pos: [4.65, 0.45]
+
+        # Wohnzimmer (Mitte-West)
         - type: rug
-          pos: [2.4, 8.1]
-          size: [2.8, 2.1]
+          pos: [5.5, 4.95]
+          size: [2.8, 2.6]
           color: "#3b4a66"
         - type: sofa
-          pos: [2.4, 8.85]
-          width: 2.5
-          rot: 180
+          pos: [4.6, 4.95]
+          width: 2.4
+          rot: 90
           color: "#5b6475"
         - type: coffeeTable
-          pos: [2.4, 7.95]
-          width: 1.15
+          pos: [5.75, 4.95]
+          width: 1.1
         - type: tv
-          pos: [2.4, 7.12]
+          pos: [7.45, 4.95]
           width: 1.7
-          rot: 0
+          rot: 270
         - type: plant
-          pos: [0.45, 7.3]
+          pos: [3.45, 6.45]
 
-        # Küche (Insel + Küchenzeile an Südwand wie im Grundriss)
+        # Küche & Essbereich (SW)
+        - type: diningSet
+          pos: [2.6, 8.3]
         - type: kitchen
-          pos: [2.3, 12.0]
+          pos: [2.5, 12.0]
           width: 3.8
           rot: 180
         - type: island
-          pos: [2.5, 10.55]
+          pos: [2.6, 10.45]
           width: 2.4
         - type: fridge
           pos: [0.45, 11.85]
           rot: 90
+        - type: plant
+          pos: [0.45, 7.3]
 
         # Speisekammer
         - type: bookshelf
@@ -211,32 +219,7 @@ cards:
           width: 1.2
           rot: 180
 
-        # Schlafzimmer (Doppelbett an Ostwand wie im Grundriss)
-        - type: bed
-          pos: [6.3, 4.95]
-          rot: 270
-        - type: nightstand
-          pos: [7.35, 3.65]
-        - type: nightstand
-          pos: [7.35, 6.25]
-        - type: rug
-          pos: [5.9, 4.95]
-          size: [2.6, 2.8]
-          color: "#4a4453"
-        - type: plant
-          pos: [3.45, 6.45]
-
-        # Ankleide
-        - type: wardrobe
-          pos: [6.0, 0.35]
-          width: 2.6
-          rot: 0
-        - type: dresser
-          pos: [7.3, 1.85]
-          width: 1.4
-          rot: 270
-
-        # Büro Merja (Büro 1)
+        # Büro Merja (NO)
         - type: desk
           pos: [12.3, 1.1]
           width: 1.8
@@ -251,19 +234,24 @@ cards:
         - type: plant
           pos: [13.1, 0.45]
 
-        # Büro Fabian (Büro 2)
-        - type: desk
-          pos: [12.2, 4.1]
-          width: 1.8
+        # Schlafzimmer (Mitte-Ost)
+        - type: bed
+          pos: [11.9, 5.2]
+          rot: 270
+        - type: nightstand
+          pos: [13.15, 3.95]
+        - type: nightstand
+          pos: [13.15, 6.45]
+        - type: wardrobe
+          pos: [10.8, 3.9]
+          width: 2.0
           rot: 0
-        - type: bookshelf
-          pos: [10.0, 4.3]
-          width: 1.5
-          rot: 90
-        - type: plant
-          pos: [13.1, 6.45]
+        - type: rug
+          pos: [11.7, 5.2]
+          size: [2.4, 2.4]
+          color: "#4a4453"
 
-        # Bad/Du/WC (Badewanne Süd-Ost, Waschtisch Nord, WC Nord-Ost wie im Grundriss)
+        # Bad/Du/WC
         - type: bathtub
           pos: [12.25, 9.25]
           rot: 0
@@ -286,44 +274,71 @@ cards:
           rot: 180
 
       lights:
-        # Wohnzimmer
+        # Alle Lichter als flache Decken-Lichtleisten (type: strip, y: 2.55 m)
+
+        # Büro Fabian (NW)
+        - id: buero_fabian.1
+          name: Büro Fabian
+          room: buero_fabian
+          type: strip
+          pos: [5.95, 1.5]
+          y: 2.55
+          length: 2.0
+          rot: 0
+          capabilities: [brightness, temp]
+          link: { service: homeassistant, id: light.light_1_buero_fabian }
+
+        # Wohnzimmer (Mitte-West)
         - id: wohnzimmer.1
-          name: Wohnzimmer Licht 1
+          name: Wohnzimmer 1
           room: wohnzimmer
-          type: ceiling
-          pos: [1.8, 8.2]
+          type: strip
+          pos: [5.35, 4.1]
+          y: 2.55
+          length: 2.8
+          rot: 0
           capabilities: [brightness, temp]
           link: { service: homeassistant, id: light.light_1_wohnzimmer }
         - id: wohnzimmer.2
-          name: Wohnzimmer Licht 2
+          name: Wohnzimmer 2
           room: wohnzimmer
-          type: ceiling
-          pos: [4.2, 8.2]
+          type: strip
+          pos: [5.35, 5.8]
+          y: 2.55
+          length: 2.8
+          rot: 0
           capabilities: [brightness, temp]
           link: { service: homeassistant, id: light.light_2_wohnzimmer }
 
-        # Küche
+        # Küche (SW, alle 3 Decken-Lichtleisten)
         - id: kueche.1
-          name: Küche Licht 1
+          name: Küche 1 (Essbereich)
           room: kueche
-          type: ceiling
-          pos: [1.6, 11.1]
+          type: strip
+          pos: [2.75, 8.2]
+          y: 2.55
+          length: 2.8
+          rot: 0
           capabilities: [brightness, temp]
           link: { service: homeassistant, id: light.light_1_kueche }
         - id: kueche.2
-          name: Küche Insel
+          name: Küche 2 (Insel)
           room: kueche
-          type: pendant
-          pos: [2.8, 10.55]
+          type: strip
+          pos: [2.75, 10.2]
+          y: 2.55
+          length: 2.8
+          rot: 0
           capabilities: [brightness, temp]
           link: { service: homeassistant, id: light.light_2_kueche }
         - id: kueche.3
-          name: Küche Arbeitsplatte
+          name: Küche 3 (Zeile)
           room: kueche
           type: strip
-          pos: [2.4, 12.15]
-          y: 1.45
-          length: 2.4
+          pos: [2.75, 11.7]
+          y: 2.55
+          length: 2.8
+          rot: 0
           capabilities: [brightness, temp]
           link: { service: homeassistant, id: light.light_3_kueche }
 
@@ -331,126 +346,164 @@ cards:
         - id: speisekammer.1
           name: Speisekammer 1
           room: speisekammer
-          type: ceiling
+          type: strip
           pos: [6.6, 9.8]
+          y: 2.55
+          length: 1.3
+          rot: 0
           capabilities: [brightness, temp]
           link: { service: homeassistant, id: light.light_1_speisekammer }
         - id: speisekammer.2
           name: Speisekammer 2
           room: speisekammer
-          type: ceiling
+          type: strip
           pos: [6.6, 11.3]
+          y: 2.55
+          length: 1.3
+          rot: 0
           capabilities: [brightness, temp]
           link: { service: homeassistant, id: light.light_2_speisekammer }
 
-        # Schlafzimmer & Ankleide
-        - id: schlafzimmer.1
-          name: Schlafzimmer 1
-          room: schlafzimmer
-          type: ceiling
-          pos: [5.3, 4.95]
-          capabilities: [brightness, temp]
-          link: { service: homeassistant, id: light.light_1_schlafzimmer }
-        - id: schlafzimmer.2
-          name: Ankleide / Schlafzimmer 2
-          room: ankleide
-          type: ceiling
-          pos: [5.95, 1.5]
-          capabilities: [brightness, temp]
-          link: { service: homeassistant, id: light.light_2_schlafzimmer }
-
-        # Büro Merja
+        # Büro Merja (NO)
         - id: buero_merja.1
           name: Büro Merja 1
           room: buero_merja
-          type: ceiling
+          type: strip
           pos: [9.5, 1.8]
+          y: 2.55
+          length: 2.0
+          rot: 90
           capabilities: [brightness, temp]
           link: { service: homeassistant, id: light.light_1_buero_merja }
         - id: buero_merja.2
           name: Büro Merja 2
           room: buero_merja
-          type: ceiling
+          type: strip
           pos: [12.0, 1.8]
+          y: 2.55
+          length: 2.0
+          rot: 90
           capabilities: [brightness, temp]
           link: { service: homeassistant, id: light.light_2_buero_merja }
 
-        # Büro Fabian
-        - id: buero_fabian.1
-          name: Büro Fabian
-          room: buero_fabian
-          type: ceiling
-          pos: [11.6, 5.2]
+        # Schlafzimmer (Mitte-Ost, 2 Decken-Lichtleisten)
+        - id: schlafzimmer.1
+          name: Schlafzimmer 1
+          room: schlafzimmer
+          type: strip
+          pos: [11.55, 4.5]
+          y: 2.55
+          length: 2.2
+          rot: 0
           capabilities: [brightness, temp]
-          link: { service: homeassistant, id: light.light_1_buero_fabian }
+          link: { service: homeassistant, id: light.light_1_schlafzimmer }
+        - id: schlafzimmer.2
+          name: Schlafzimmer 2
+          room: schlafzimmer
+          type: strip
+          pos: [11.55, 5.95]
+          y: 2.55
+          length: 2.2
+          rot: 0
+          capabilities: [brightness, temp]
+          link: { service: homeassistant, id: light.light_2_schlafzimmer }
 
         # Bad
         - id: bad.1
           name: Bad Licht
           room: bad
-          type: ceiling
-          pos: [11.5, 8.4]
+          type: strip
+          pos: [11.55, 8.4]
+          y: 2.55
+          length: 2.0
+          rot: 0
           capabilities: []
           link: { service: homeassistant, id: light.light_1_bad }
 
-        # Flur / Diele (6 Spots entlang der Diele)
+        # Flur / Diele (6 Decken-Lichtleisten entlang der Diele)
         - id: flur.1
           name: Flur 1
           room: flur
-          type: spots
+          type: strip
           pos: [8.65, 4.3]
+          y: 2.55
+          length: 1.0
+          rot: 0
           capabilities: [brightness, temp]
           link: { service: homeassistant, id: light.light_1_flur }
         - id: flur.2
           name: Flur 2
           room: flur
-          type: spots
+          type: strip
           pos: [8.65, 5.7]
+          y: 2.55
+          length: 1.0
+          rot: 0
           capabilities: [brightness, temp]
           link: { service: homeassistant, id: light.light_2_flur }
         - id: flur.3
           name: Flur 3
           room: flur
-          type: spots
+          type: strip
           pos: [8.65, 7.1]
+          y: 2.55
+          length: 1.0
+          rot: 0
           capabilities: [brightness, temp]
           link: { service: homeassistant, id: light.light_3_flur }
         - id: flur.4
           name: Flur 4
           room: flur
-          type: spots
+          type: strip
           pos: [8.65, 8.5]
+          y: 2.55
+          length: 1.0
+          rot: 0
           capabilities: [brightness, temp]
           link: { service: homeassistant, id: light.light_4_flur }
         - id: flur.5
           name: Flur 5
           room: flur
-          type: spots
+          type: strip
           pos: [8.65, 9.9]
+          y: 2.55
+          length: 1.0
+          rot: 0
           capabilities: [brightness, temp]
           link: { service: homeassistant, id: light.light_5_flur }
         - id: flur.6
           name: Flur 6
           room: flur
-          type: spots
+          type: strip
           pos: [8.65, 11.3]
+          y: 2.55
+          length: 1.0
+          rot: 0
           capabilities: [brightness, temp]
           link: { service: homeassistant, id: light.light_6_flur }
 
       acs:
+        - id: buero_fabian.climate
+          name: Heizung Büro Fabian
+          room: buero_fabian
+          wall: east
+          pos: [7.75, 1.5]
+          y: 1.5
+          link: { service: homeassistant, id: climate.climate_room_buero_fabian }
+          sensor: { service: homeassistant, id: sensor.temperature_buero_fabian_mean }
         - id: wohnzimmer.climate
           name: Heizung Wohnzimmer
           room: wohnzimmer
-          wall: north
-          pos: [4.2, 6.9]
+          wall: east
+          pos: [7.75, 4.9]
           y: 1.5
           link: { service: homeassistant, id: climate.climate_room_wohnzimmer }
           sensor: { service: homeassistant, id: sensor.temperature_wohnzimmer_mean }
         - id: kueche.climate
           name: Heizung Küche
           room: kueche
-          wall: west
-          pos: [0.0, 10.7]
+          wall: north
+          pos: [4.0, 6.9]
           y: 1.5
           link: { service: homeassistant, id: climate.climate_room_kueche }
           sensor: { service: homeassistant, id: sensor.temperature_kueche_mean }
@@ -462,14 +515,6 @@ cards:
           y: 1.5
           link: { service: homeassistant, id: climate.climate_room_speisekammer }
           sensor: { service: homeassistant, id: sensor.temperature_speisekammer_mean }
-        - id: schlafzimmer.climate
-          name: Heizung Schlafzimmer
-          room: schlafzimmer
-          wall: east
-          pos: [7.75, 4.9]
-          y: 1.5
-          link: { service: homeassistant, id: climate.climate_room_schlafzimmer }
-          sensor: { service: homeassistant, id: sensor.temperature_schlafzimmer_mean }
         - id: buero_merja.climate
           name: Heizung Büro Merja
           room: buero_merja
@@ -478,14 +523,14 @@ cards:
           y: 1.5
           link: { service: homeassistant, id: climate.climate_room_buero_merja }
           sensor: { service: homeassistant, id: sensor.temperature_buero_merja_mean }
-        - id: buero_fabian.climate
-          name: Heizung Büro Fabian
-          room: buero_fabian
+        - id: schlafzimmer.climate
+          name: Heizung Schlafzimmer
+          room: schlafzimmer
           wall: north
           pos: [11.5, 3.55]
           y: 1.5
-          link: { service: homeassistant, id: climate.climate_room_buero_fabian }
-          sensor: { service: homeassistant, id: sensor.temperature_buero_fabian_mean }
+          link: { service: homeassistant, id: climate.climate_room_schlafzimmer }
+          sensor: { service: homeassistant, id: sensor.temperature_schlafzimmer_mean }
         - id: bad.climate
           name: Heizung Bad
           room: bad
