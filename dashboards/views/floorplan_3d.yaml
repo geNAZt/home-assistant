@@ -11,7 +11,7 @@ cards:
     plan:
       version: 1
       name: Unser Haus (EG)
-      wallHeight: 2.6
+      wallHeight: 2.75
       interiorWallHeight: 1.25
       camera:
         azimuth: 35
@@ -76,29 +76,38 @@ cards:
         - type: open
           from: [7.75, 7.1]
           to: [7.75, 8.55]
+        # EG16 Büro Fabian <-> Wohnzimmer (85 cm x 212 cm)
         - type: open
           from: [4.5, 3.0]
-          to: [5.4, 3.0]
+          to: [5.35, 3.0]
+          head: 2.12
+        # EG13 Wohnzimmer <-> Küche (46 cm von Westwand x=3.0 -> 3.46..4.31, 85 cm x 212 cm)
         - type: open
-          from: [4.4, 6.9]
-          to: [5.3, 6.9]
+          from: [3.46, 6.9]
+          to: [4.31, 6.9]
+          head: 2.12
 
-        # Innentüren (aus Grundriss EG11–EG17)
+        # Innentüren (alle 85 cm breit, 212 cm hoch)
         - type: door
           from: [5.5, 9.0]
-          to: [5.5, 9.75]
+          to: [5.5, 9.85]
+          head: 2.12
         - type: door
           from: [7.95, 3.55]
-          to: [8.85, 3.55]
+          to: [8.8, 3.55]
+          head: 2.12
         - type: door
           from: [9.6, 5.45]
-          to: [9.6, 6.35]
+          to: [9.6, 6.3]
+          head: 2.12
         - type: door
           from: [9.6, 7.1]
-          to: [9.6, 8.0]
+          to: [9.6, 7.95]
+          head: 2.12
         - type: door
           from: [9.6, 10.5]
-          to: [9.6, 11.4]
+          to: [9.6, 11.35]
+          head: 2.12
 
         # Haustür (EG9, Süd-Diele)
         - type: door
@@ -315,7 +324,7 @@ cards:
           room: buero_fabian
           type: strip
           pos: [5.98, 2.92]
-          y: 2.55
+          y: 2.7
           length: 3.25
           rot: 0
           capabilities: [brightness, temp]
@@ -327,7 +336,7 @@ cards:
           room: wohnzimmer
           type: strip
           pos: [5.38, 3.08]
-          y: 2.55
+          y: 2.7
           length: 4.3
           rot: 0
           capabilities: [brightness, temp]
@@ -337,7 +346,7 @@ cards:
           room: wohnzimmer
           type: strip
           pos: [5.38, 6.82]
-          y: 2.55
+          y: 2.7
           length: 4.3
           rot: 0
           capabilities: [brightness, temp]
@@ -356,7 +365,7 @@ cards:
           room: kueche
           type: strip
           pos: [2.75, 8.2]
-          y: 2.55
+          y: 2.7
           length: 2.8
           rot: 0
           capabilities: [brightness, temp]
@@ -366,7 +375,7 @@ cards:
           room: kueche
           type: strip
           pos: [2.75, 10.2]
-          y: 2.55
+          y: 2.7
           length: 2.8
           rot: 0
           capabilities: [brightness, temp]
@@ -376,7 +385,7 @@ cards:
           room: kueche
           type: strip
           pos: [2.75, 11.7]
-          y: 2.55
+          y: 2.7
           length: 2.8
           rot: 0
           capabilities: [brightness, temp]
@@ -388,7 +397,7 @@ cards:
           room: speisekammer
           type: strip
           pos: [6.6, 9.8]
-          y: 2.55
+          y: 2.7
           length: 1.3
           rot: 0
           capabilities: [brightness, temp]
@@ -398,7 +407,7 @@ cards:
           room: speisekammer
           type: strip
           pos: [6.6, 11.3]
-          y: 2.55
+          y: 2.7
           length: 1.3
           rot: 0
           capabilities: [brightness, temp]
@@ -410,7 +419,7 @@ cards:
           room: buero_merja
           type: strip
           pos: [9.5, 1.8]
-          y: 2.55
+          y: 2.7
           length: 2.0
           rot: 90
           capabilities: [brightness, temp]
@@ -420,7 +429,7 @@ cards:
           room: buero_merja
           type: strip
           pos: [12.0, 1.8]
-          y: 2.55
+          y: 2.7
           length: 2.0
           rot: 90
           capabilities: [brightness, temp]
@@ -432,7 +441,7 @@ cards:
           room: schlafzimmer
           type: strip
           pos: [11.55, 4.5]
-          y: 2.55
+          y: 2.7
           length: 2.2
           rot: 0
           capabilities: [brightness, temp]
@@ -442,7 +451,7 @@ cards:
           room: schlafzimmer
           type: strip
           pos: [11.55, 5.95]
-          y: 2.55
+          y: 2.7
           length: 2.2
           rot: 0
           capabilities: [brightness, temp]
@@ -454,7 +463,7 @@ cards:
           room: bad
           type: strip
           pos: [11.55, 8.4]
-          y: 2.55
+          y: 2.7
           length: 2.0
           rot: 0
           capabilities: []
@@ -466,7 +475,7 @@ cards:
           room: flur
           type: strip
           pos: [8.65, 4.3]
-          y: 2.55
+          y: 2.7
           length: 1.0
           rot: 0
           capabilities: [brightness, temp]
@@ -476,7 +485,7 @@ cards:
           room: flur
           type: strip
           pos: [8.65, 5.7]
-          y: 2.55
+          y: 2.7
           length: 1.0
           rot: 0
           capabilities: [brightness, temp]
@@ -486,7 +495,7 @@ cards:
           room: flur
           type: strip
           pos: [8.65, 7.1]
-          y: 2.55
+          y: 2.7
           length: 1.0
           rot: 0
           capabilities: [brightness, temp]
@@ -496,7 +505,7 @@ cards:
           room: flur
           type: strip
           pos: [8.65, 8.5]
-          y: 2.55
+          y: 2.7
           length: 1.0
           rot: 0
           capabilities: [brightness, temp]
@@ -506,7 +515,7 @@ cards:
           room: flur
           type: strip
           pos: [8.65, 9.9]
-          y: 2.55
+          y: 2.7
           length: 1.0
           rot: 0
           capabilities: [brightness, temp]
@@ -516,7 +525,7 @@ cards:
           room: flur
           type: strip
           pos: [8.65, 11.3]
-          y: 2.55
+          y: 2.7
           length: 1.0
           rot: 0
           capabilities: [brightness, temp]
