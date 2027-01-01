@@ -390,9 +390,9 @@ cards:
           name: Küche Nord
           room: kueche
           type: strip
-          pos: [1.5, 7.06]
+          pos: [2.78, 7.06]
           y: 2.7
-          length: 2.5
+          length: 5.2
           rot: 0
           capabilities: [brightness, temp]
           link: { service: homeassistant, id: light.light_3_kueche }
