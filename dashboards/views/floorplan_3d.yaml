@@ -8,7 +8,7 @@ cards:
     quality: medium
     platform: "*"
     ac_rule: false
-    app_url: /local/house-control/embed.html?v=14
+    app_url: /local/house-control/embed.html?v=15
     plan:
       version: 1
       name: Unser Haus (EG)
@@ -70,13 +70,15 @@ cards:
           floor: tile
 
       openings:
-        # Offene Übergänge (Küche <-> Essbereich <-> Flur, Büro Fabian <-> Wohnzimmer <-> Küche)
+        # Offene Übergänge (Küche <-> Essbereich <-> Flur deckenhoch, Büro Fabian <-> Wohnzimmer <-> Küche mit 212 cm Sturz)
         - type: open
           from: [5.5, 6.9]
           to: [5.5, 8.75]
+          head: 2.75
         - type: open
           from: [7.75, 6.9]
           to: [7.75, 8.75]
+          head: 2.75
         # EG16 Büro Fabian <-> Wohnzimmer (85 cm x 212 cm)
         - type: open
           from: [4.5, 3.0]
