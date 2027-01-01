@@ -13,7 +13,7 @@ cards:
       version: 1
       name: Unser Haus (EG)
       wallHeight: 2.75
-      interiorWallHeight: 2.75
+      interiorWallHeight: 2.74
       camera:
         azimuth: 35
         elevation: 45
@@ -72,11 +72,11 @@ cards:
       openings:
         # Offene Übergänge (Küche <-> Essbereich <-> Flur, Büro Fabian <-> Wohnzimmer <-> Küche)
         - type: open
-          from: [5.5, 7.05]
-          to: [5.5, 8.6]
+          from: [5.5, 6.9]
+          to: [5.5, 8.75]
         - type: open
-          from: [7.75, 7.1]
-          to: [7.75, 8.55]
+          from: [7.75, 6.9]
+          to: [7.75, 8.75]
         # EG16 Büro Fabian <-> Wohnzimmer (85 cm x 212 cm)
         - type: open
           from: [4.5, 3.0]
@@ -89,8 +89,8 @@ cards:
           head: 2.12
         # EG12 Küche <-> Speisekammer (offener Durchgang, 85 cm x 212 cm)
         - type: open
-          from: [5.5, 8.95]
-          to: [5.5, 9.8]
+          from: [5.5, 8.85]
+          to: [5.5, 9.7]
           head: 2.12
 
         # Innentüren (alle 85 cm breit, 212 cm hoch)
