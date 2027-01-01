@@ -7,7 +7,7 @@ cards:
     height: 900
     platform: "*"
     ac_rule: false
-    app_url: /local/house-control/embed.html?v=2
+    app_url: /local/house-control/embed.html?v=3
     plan:
       version: 1
       name: Unser Haus (EG)
