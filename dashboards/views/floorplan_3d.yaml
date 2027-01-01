@@ -8,7 +8,7 @@ cards:
     quality: medium
     platform: "*"
     ac_rule: false
-    app_url: /local/house-control/embed.html?v=13
+    app_url: /local/house-control/embed.html?v=14
     plan:
       version: 1
       name: Unser Haus (EG)
@@ -285,19 +285,19 @@ cards:
           pos: [5.72, 10.12]
           width: 0.62
           height: 1.15
-          color: "#b88d5c"
+          color: "#2c2e33"
           rot: 90
         - type: vitrine
           pos: [5.74, 11.02]
           width: 0.92
           height: 2.05
-          color: "#5d7d63"
+          color: "#5d8265"
           rot: 90
-        - type: bookshelf
+        - type: vitrine
           pos: [5.74, 11.88]
           width: 0.72
           height: 2.05
-          color: "#5d7d63"
+          color: "#5d8265"
           rot: 90
 
         # Büro Merja (NO)
