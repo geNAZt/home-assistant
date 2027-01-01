@@ -336,11 +336,17 @@ class HouseControlCard extends HTMLElement {
     this._activePlan = plan;
     this._lights = new Map((plan.lights || []).filter(haLink).map((l) => [l.id, l]));
     this._acs = new Map((plan.acs || []).filter(haLink).map((a) => [a.id, a]));
+    this._covers = new Map((plan.covers || []).filter((c) => c && c.id && c.cover).map((c) => [c.id, c]));
     this._watched = new Set();
     for (const l of this._lights.values()) this._watched.add(haLink(l));
     for (const a of this._acs.values()) {
       this._watched.add(haLink(a));
       if (a.sensor?.service === 'homeassistant' && a.sensor.id) this._watched.add(a.sensor.id);
+    }
+    for (const c of this._covers.values()) {
+      this._watched.add(c.cover);
+      if (c.auto) this._watched.add(c.auto);
+      if (c.manual) this._watched.add(c.manual);
     }
     this._render();
   }
@@ -624,6 +630,23 @@ class HouseControlCard extends HTMLElement {
   async _command({ kind, id, patch, state }) {
     if (this._preview || this._saving || this._importing) throw new Error('地图预览/导入期间设备控制已暂停；保存或取消预览后可恢复');
     const activePlan = this._activePlan;
+    if (kind === 'cover') {
+      const cfg = this._covers?.get(id);
+      if (!cfg || !this._hass) return;
+      if (patch?.action === 'open') {
+        await this._hass.callService('cover', 'open_cover', { entity_id: cfg.cover });
+      } else if (patch?.action === 'close') {
+        await this._hass.callService('cover', 'close_cover', { entity_id: cfg.cover });
+      } else if (patch?.action === 'stop') {
+        await this._hass.callService('cover', 'stop_cover', { entity_id: cfg.cover });
+      } else if (typeof patch?.position === 'number' && Number.isFinite(patch.position)) {
+        await this._hass.callService('cover', 'set_cover_position', { entity_id: cfg.cover, position: clamp(Math.round(patch.position), 0, 100) });
+      }
+      if (typeof patch?.auto === 'boolean' && cfg.auto) {
+        await this._hass.callService('input_boolean', patch.auto ? 'turn_on' : 'turn_off', { entity_id: cfg.auto });
+      }
+      return;
+    }
     // Only devices of this card's plan, only their own linked entity, only known fields.
     if (kind !== 'light' && kind !== 'ac') return;
     const cfg = kind === 'light' ? this._lights.get(id) : this._acs.get(id);
@@ -678,8 +701,32 @@ class HouseControlCard extends HTMLElement {
       }
       if (Object.keys(ac).length) acs[id] = ac;
     }
+    const covers = {};
+    for (const [id, cfg] of this._covers || []) {
+      const s = states[cfg.cover];
+      const a = cfg.auto ? states[cfg.auto] : null;
+      const m = cfg.manual ? states[cfg.manual] : null;
+      if (!all && s === this._seen.get(cfg.cover) && (!cfg.auto || a === this._seen.get(cfg.auto)) && (!cfg.manual || m === this._seen.get(cfg.manual))) continue;
+      const posRaw = num(s?.attributes?.current_position);
+      const position = posRaw !== null ? clamp(Math.round(posRaw), 0, 100) : (s?.state === 'open' ? 100 : 0);
+      let manualTs = 0;
+      if (m && !offline(m)) {
+        const tsAttr = num(m.attributes?.timestamp);
+        if (tsAttr !== null && tsAttr > 86400) manualTs = tsAttr;
+        else {
+          const parsed = Date.parse(String(m.state || '').replace(' ', 'T'));
+          if (Number.isFinite(parsed) && parsed > 86400000) manualTs = Math.floor(parsed / 1000);
+        }
+      }
+      covers[id] = {
+        position,
+        state: s?.state || 'unknown',
+        auto: a ? a.state === 'on' : true,
+        manualTs,
+      };
+    }
     for (const id of this._watched) this._seen.set(id, states[id]);
-    this._send('applyRemote', { lights, acs, features });
+    this._send('applyRemote', { lights, acs, features, covers });
   }
 }
 

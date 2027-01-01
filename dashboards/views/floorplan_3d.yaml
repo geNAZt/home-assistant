@@ -8,7 +8,7 @@ cards:
     quality: medium
     platform: "*"
     ac_rule: false
-    app_url: /local/house-control/embed.html?v=15
+    app_url: /local/house-control/embed.html?v=16
     plan:
       version: 1
       name: Unser Haus (EG)
@@ -131,9 +131,14 @@ cards:
           to: [2.5, 6.9]
           sill: 0.05
           head: 2.35
-        # EG3 Wohnzimmer West zur Terrasse (3.25 m TGS)
+        # EG3 Wohnzimmer West zur Terrasse (2x elt. Rollladen: rechts Nord + links Süd)
         - type: window
           from: [3.0, 3.35]
+          to: [3.0, 4.95]
+          sill: 0.05
+          head: 2.35
+        - type: window
+          from: [3.0, 5.0]
           to: [3.0, 6.6]
           sill: 0.05
           head: 2.35
@@ -173,6 +178,98 @@ cards:
           to: [6.83, 12.35]
           sill: 1.25
           head: 2.3
+
+      covers:
+        - id: kueche_links
+          name: Rollade Küche West
+          from: [0.0, 7.5]
+          to: [0.0, 9.5]
+          sill: 0.05
+          head: 2.35
+          cover: cover.rollade_kueche_links
+          auto: input_boolean.auto_cover_rollade_kueche_links
+          manual: input_datetime.cover_manual_change_rollade_kueche_links
+        - id: kueche_rechts
+          name: Rollade Küche Nord
+          from: [0.5, 6.9]
+          to: [2.5, 6.9]
+          sill: 0.05
+          head: 2.35
+          cover: cover.rollade_kueche_rechts
+          auto: input_boolean.auto_cover_rollade_kueche_rechts
+          manual: input_datetime.cover_manual_change_rollade_kueche_rechts
+        - id: wohnzimmer_rechts
+          name: Rollade Wohnzimmer rechts
+          from: [3.0, 3.35]
+          to: [3.0, 4.95]
+          sill: 0.05
+          head: 2.35
+          cover: cover.rollade_wohnzimmer_rechts
+          auto: input_boolean.auto_cover_rollade_wohnzimmer_rechts
+          manual: input_datetime.cover_manual_change_rollade_wohnzimmer_rechts
+        - id: wohnzimmer_links
+          name: Rollade Wohnzimmer links
+          from: [3.0, 5.0]
+          to: [3.0, 6.6]
+          sill: 0.05
+          head: 2.35
+          cover: cover.rollade_wohnzimmer_links
+          auto: input_boolean.auto_cover_rollade_wohnzimmer_links
+          manual: input_datetime.cover_manual_change_rollade_wohnzimmer_links
+        - id: buero_fabian
+          name: Rollade Büro Fabian
+          from: [4.2, 1.05]
+          to: [4.2, 2.18]
+          sill: 0.05
+          head: 2.35
+          cover: cover.rollade_buero_fabian
+          auto: input_boolean.auto_cover_rollade_buero_fabian
+          manual: input_datetime.cover_manual_change_rollade_buero_fabian
+        - id: buero_merja
+          name: Rollade Büro Merja
+          from: [9.5, 0.0]
+          to: [11.5, 0.0]
+          sill: 0.05
+          head: 2.35
+          cover: cover.rollade_buero_merja
+          auto: input_boolean.auto_cover_rollade_buero_merja
+          manual: input_datetime.cover_manual_change_rollade_buero_merja
+        - id: schlafzimmer
+          name: Rollade Schlafzimmer
+          from: [13.55, 4.7]
+          to: [13.55, 5.82]
+          sill: 0.05
+          head: 2.35
+          cover: cover.rollade_schlafzimmer
+          auto: input_boolean.auto_cover_rollade_schlafzimmer
+          manual: input_datetime.cover_manual_change_rollade_schlafzimmer
+        - id: bad
+          name: Rollade Bad
+          from: [13.55, 8.0]
+          to: [13.55, 9.12]
+          sill: 0.9
+          head: 2.32
+          cover: cover.rollade_bad
+          auto: input_boolean.auto_cover_rollade_bad
+          manual: input_datetime.cover_manual_change_rollade_bad
+        - id: hwr
+          name: Rollade HWR
+          from: [13.55, 10.65]
+          to: [13.55, 11.28]
+          sill: 1.25
+          head: 2.3
+          cover: cover.rollade_hwr
+          auto: input_boolean.auto_cover_rollade_hwr
+          manual: input_datetime.cover_manual_change_rollade_hwr
+        - id: speisekammer
+          name: Rollade Speisekammer
+          from: [6.2, 12.35]
+          to: [6.83, 12.35]
+          sill: 1.25
+          head: 2.3
+          cover: cover.rollade_speisekammer
+          auto: input_boolean.auto_cover_rollade_speisekammer
+          manual: input_datetime.cover_manual_change_rollade_speisekammer
 
       furniture:
         # Büro Fabian (NW — exakt nach Fotos: Kommode NW, Workstation Nord, Schrank NO, Beistelltisch Ost, Tagesbett SO)
