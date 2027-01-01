@@ -24508,7 +24508,7 @@ async function rm() {
             el.style.left = `${Math.round(lx)}px`, el.style.top = `${Math.round(ly)}px`
           })
         };
-        e && (e.kind === `cover` ? (a.closeSheet(), window.__openCoverSheet?.(e.id), place(document.querySelector(`.cover-sheet`))) : e.kind === `light` ? (window.__closeCoverSheet?.(), v(`light`), a.openSheet(e), place(document.querySelector(`.sheet`))) : e.kind === `ac` ? (window.__closeCoverSheet?.(), a.openSheet(e), place(document.querySelector(`.sheet`))) : e.kind === `room` && (a.closeSheet(), window.__closeCoverSheet?.()))
+        e && (e.kind === `cover` ? (a.closeSheet(), window.__openCoverSheet?.(e.id), place(document.querySelector(`.cover-sheet`))) : e.kind === `light` ? (window.__closeCoverSheet?.(), v(`light`), n.lightCfg.get(e.id)?.type === `tree` ? (a.closeSheet(), n.toggleLight(e.id)) : (a.openSheet(e), place(document.querySelector(`.sheet`)))) : e.kind === `ac` ? (window.__closeCoverSheet?.(), a.openSheet(e), place(document.querySelector(`.sheet`))) : e.kind === `room` && (a.closeSheet(), window.__closeCoverSheet?.()))
       }
     })
   } catch (e) {

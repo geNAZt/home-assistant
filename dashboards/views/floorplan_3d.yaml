@@ -8,7 +8,7 @@ cards:
     quality: medium
     platform: "*"
     ac_rule: false
-    app_url: /local/house-control/embed.html?v=19
+    app_url: /local/house-control/embed.html?v=20
     plan:
       version: 1
       name: Unser Haus (EG)
@@ -493,7 +493,7 @@ cards:
           name: Weihnachtsbaum
           room: wohnzimmer
           type: tree
-          pos: [3.7, 5.85]
+          pos: [3.65, 4.98]
           capabilities: []
           link: { service: homeassistant, id: switch.wohnzimmer_christmas }
 
