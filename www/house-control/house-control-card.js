@@ -312,7 +312,7 @@ class HouseControlCard extends HTMLElement {
   }
 
   static getStubConfig() {
-    return { height: 640, plan: { name: '我的家', rooms: [{ id: 'living', name: '客厅', rect: [0, 0, 5, 4] }] } };
+    return { height: 640, plan: { name: 'Unser Haus', rooms: [{ id: 'living', name: 'Wohnzimmer', rect: [0, 0, 5, 4] }] } };
   }
 
   setConfig(config) {
@@ -420,23 +420,23 @@ class HouseControlCard extends HTMLElement {
         @media(prefers-reduced-motion: reduce) { .tools.opening, .tools.busy .status-dot { animation: none; } button { transition: none; } }
       </style>
       <ha-card>
-        <iframe sandbox="allow-scripts" referrerpolicy="no-referrer" title="家庭 3D 户型"></iframe>
-        <div class="tools" hidden inert role="region" aria-label="地图编辑工具">
+        <iframe sandbox="allow-scripts" referrerpolicy="no-referrer" title="3D Haus-Grundriss"></iframe>
+        <div class="tools" hidden inert role="region" aria-label="Grundriss-Werkzeuge">
           <div class="status-wrap"><span class="status-dot" aria-hidden="true"></span><span class="status" role="status" aria-live="polite"></span></div>
           <div class="tool-actions">
-            <button class="import" title="选择 House Control 导出的 plan.json">导入地图</button>
-            <button class="export" title="导出当前地图 JSON">导出</button>
-            <button class="reset" hidden>取消预览</button>
-            <button class="save primary" hidden>保存到 HA</button>
-            <button class="collapse" title="收起编辑工具" aria-label="收起编辑工具">×</button>
+            <button class="import" title="plan.json importieren">Importieren</button>
+            <button class="export" title="Aktuellen Grundriss als JSON exportieren">Exportieren</button>
+            <button class="reset" hidden>Vorschau abbrechen</button>
+            <button class="save primary" hidden>In HA speichern</button>
+            <button class="collapse" title="Werkzeuge ausblenden" aria-label="Werkzeuge ausblenden">×</button>
           </div>
           <input class="file" type="file" accept=".json,application/json" hidden>
         </div>
-        <dialog><h3>替换仪表盘地图？</h3>
+        <dialog><h3>Dashboard-Grundriss ersetzen?</h3>
           <p class="summary"></p>
-          <p>保存只替换当前卡片的地图配置，不会开灯或调整空调。保存后恢复真实设备控制，刷新页面及其他终端会读取新地图。</p>
-          <p>将自动下载原地图备份，请保留下载文件。iCloud 和 Mac App 的源文件不会被改动。</p>
-          <div class="actions"><button class="cancel-save">取消</button><button class="confirm-save primary">确认保存</button></div>
+          <p>Speichern ersetzt nur die Grundriss-Konfiguration dieser Karte und schaltet keine Geräte.</p>
+          <p>Ein Backup des bisherigen Grundrisses wird automatisch heruntergeladen.</p>
+          <div class="actions"><button class="cancel-save">Abbrechen</button><button class="confirm-save primary">Speichern</button></div>
         </dialog>
       </ha-card>`;
     // sandbox without allow-same-origin: the 3D app runs in an opaque origin and can reach
@@ -487,11 +487,11 @@ class HouseControlCard extends HTMLElement {
     tools.classList.toggle('busy', Boolean(this._saving || this._importing));
     root.querySelector('.status').textContent = this._notice || (this._preview
       ? `只读预览 · 控制已暂停 · ${this._previewName || '未保存地图'}`
-      : '地图保存在 HA · 导入不会操作设备');
+      : 'Grundriss in HA gespeichert · Import schaltet keine Geräte');
     root.querySelector('.status').title = root.querySelector('.status').textContent;
     for (const name of ['reset', 'save']) root.querySelector(`.${name}`).hidden = !this._preview;
     root.querySelector('.save').disabled = this._saving || this._importing || !this._ready || !this._hass?.user?.is_admin;
-    root.querySelector('.save').title = this._hass?.user?.is_admin ? '确认后永久保存到当前仪表盘' : '需要管理员账号才能保存';
+    root.querySelector('.save').title = this._hass?.user?.is_admin ? 'Nach Bestätigung dauerhaft im Dashboard speichern' : 'Zum Speichern sind Admin-Rechte erforderlich';
     for (const name of ['import', 'reset', 'export']) root.querySelector(`.${name}`).disabled = Boolean(this._saving || this._importing);
     this._syncEditor();
   }
@@ -527,7 +527,7 @@ class HouseControlCard extends HTMLElement {
       this._notice = '';
       this._loadPlan(this._preview);
     } catch (err) {
-      if (generation === this._importGeneration) this._notice = `导入失败：${err.message || err}`;
+      if (generation === this._importGeneration) this._notice = `Import fehlgeschlagen: ${err.message || err}`;
     } finally {
       if (generation === this._importGeneration) this._importing = false;
       this._updateTools();
@@ -537,7 +537,7 @@ class HouseControlCard extends HTMLElement {
   _confirmSave() {
     if (!this._preview || this._saving || this._importing || !this._ready || !this.isConnected || !this._hass?.user?.is_admin) return;
     const p = this._preview;
-    this.shadowRoot.querySelector('.summary').textContent = `${p.name || '未命名地图'}：${p.rooms.length} 个房间、${(p.lights || []).length} 个灯光模型、${(p.acs || []).length} 个空调/新风模型。当前设备控制处于暂停状态。`;
+    this.shadowRoot.querySelector('.summary').textContent = `${p.name || 'Unbenannter Grundriss'}：${p.rooms.length} 个房间、${(p.lights || []).length} 个灯光模型、${(p.acs || []).length} 个空调/新风模型。当前设备控制处于暂停状态。`;
     this.shadowRoot.querySelector('dialog').showModal();
   }
 
@@ -562,7 +562,7 @@ class HouseControlCard extends HTMLElement {
     const basePlan = structuredClone(this._config.plan);
     const connection = this._hass.connection;
     this._saving = true; this._saveConflict = false;
-    this._notice = '正在校验并保存到 HA…'; this._updateTools();
+    this._notice = 'Prüfe und speichere in HA…'; this._updateTools();
     let wrote = false;
     try {
       await this._checkBindings(preview);
@@ -582,12 +582,12 @@ class HouseControlCard extends HTMLElement {
       if (!sameJSON(saved, after) || this._saveConflict || !this.isConnected) throw new Error('HA 已接受保存，但回读不一致或页面配置发生变化；请刷新检查，不会自动覆盖其他人的修改');
       this._config = { ...this._config, plan: preview };
       this._preview = null; this._previewName = '';
-      this._notice = '已保存到 HA · 原地图备份已发起下载';
+      this._notice = 'In HA gespeichert · Backup wird heruntergeladen';
       this._loadPlan(preview);
       // The live card now agrees with the dashboard; other clients receive HA's config event.
       this.dispatchEvent(new CustomEvent('config-changed', { detail: { config: structuredClone(this._config) }, bubbles: true, composed: true }));
     } catch (err) {
-      this._notice = `${wrote ? '保存结果待确认' : '保存失败'}：${err.message || err}`;
+      this._notice = `${wrote ? '保存结果待确认' : 'Speichern fehlgeschlagen'}：${err.message || err}`;
     } finally {
       this._saving = false; this._updateTools();
     }
@@ -601,7 +601,7 @@ class HouseControlCard extends HTMLElement {
     if (!this._frame || e.source !== this._frame.contentWindow || !e.data?.__house) return;
     const msg = e.data.msg || {};
     if (msg.type === 'ready') {
-      if (msg.error) { this._ready = false; this._notice = `地图加载失败：${msg.error}`; this._updateTools(); return; }
+      if (msg.error) { this._ready = false; this._notice = `Grundriss-Fehler: ${msg.error}`; this._updateTools(); return; }
       this._ready = true;
       this._updateTools();
       this._send('shown');
@@ -611,7 +611,7 @@ class HouseControlCard extends HTMLElement {
       const reply = (result) => { if (sender === this._frame?.contentWindow) sender.postMessage({ __houseHost: 1, fn: 'reply', args: [msg.callId, result] }, '*'); };
       this._command(msg).then(
         () => reply({}),
-        (err) => reply({ error: String(err?.message || err || '调用失败') }),
+        (err) => reply({ error: String(err?.message || err || 'Aufruf fehlgeschlagen') }),
       );
     } else if (msg.type === 'toggleEdit') {
       this._setToolsOpen(!this._toolsOpen);
@@ -687,8 +687,8 @@ window.customCards = window.customCards || [];
 if (!window.customCards.some((c) => c.type === 'house-control-card')) {
   window.customCards.push({
     type: 'house-control-card',
-    name: 'House Control 3D 户型',
-    description: '可交互的 3D 户型图：点灯开关、调空调、一键场景（House Control）',
+    name: 'House Control 3D-Grundriss',
+    description: 'Interaktiver 3D-Grundriss für Lichter, Heizung & Szenen (House Control)',
     preview: false,
   });
 }
