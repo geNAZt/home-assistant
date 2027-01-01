@@ -377,7 +377,8 @@ class HouseControlCard extends HTMLElement {
     if (!['http:', 'https:'].includes(app.protocol) || app.username || app.password) throw new Error('地图程序地址无效');
     // The plan rides in the #hash, which browsers never send to the server hosting the app.
     app.searchParams.set('embed', 'ha');
-    app.searchParams.set('v', `${VERSION}-${hashString(encoded)}`);
+    const extraV = app.searchParams.get('v');
+    app.searchParams.set('v', `${VERSION}-${extraV ? extraV + '-' : ''}${hashString(encoded)}`);
     // Optional: pin the rendering tier. Omit it and the stage picks one from the device and
     // steps down on its own if frames stay slow. high = sharpest, low = fastest.
     const quality = String(this._config?.quality || '').toLowerCase();
