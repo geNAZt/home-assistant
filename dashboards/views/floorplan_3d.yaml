@@ -365,12 +365,12 @@ cards:
           capabilities: []
           link: { service: homeassistant, id: switch.wohnzimmer_christmas }
 
-        # Küche (SW — 3 Decken-Lichtleisten: Ostwand, Westwand, Gang Nordwand wie auf den Fotos)
+        # Küche (SW — 3 Decken-Lichtleisten: Ostwand, Westwand, Nord-Terrassentür)
         - id: kueche.1
           name: Küche Ost
           room: kueche
           type: strip
-          pos: [5.42, 10.55]
+          pos: [5.38, 10.55]
           y: 2.7
           length: 3.4
           rot: 90
@@ -380,19 +380,19 @@ cards:
           name: Küche West
           room: kueche
           type: strip
-          pos: [0.08, 9.6]
+          pos: [0.18, 9.6]
           y: 2.7
-          length: 5.0
+          length: 4.8
           rot: 90
           capabilities: [brightness, temp]
           link: { service: homeassistant, id: light.light_2_kueche }
         - id: kueche.3
-          name: Küche Gang
-          room: kueche_gang
+          name: Küche Nord
+          room: kueche
           type: strip
-          pos: [6.6, 6.98]
+          pos: [1.5, 7.06]
           y: 2.7
-          length: 2.1
+          length: 2.5
           rot: 0
           capabilities: [brightness, temp]
           link: { service: homeassistant, id: light.light_3_kueche }
