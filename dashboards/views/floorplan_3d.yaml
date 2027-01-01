@@ -8,7 +8,7 @@ cards:
     quality: medium
     platform: "*"
     ac_rule: false
-    app_url: /local/house-control/embed.html?v=6
+    app_url: /local/house-control/embed.html?v=7
     plan:
       version: 1
       name: Unser Haus (EG)
@@ -32,22 +32,22 @@ cards:
         - id: kueche
           name: Küche
           rect: [0.0, 6.9, 5.5, 5.45]
-          floor: stone
+          floor: oak
         # Übergang Küche -> Flur
         - id: kueche_gang
           name: Essbereich
           rect: [5.5, 6.9, 2.25, 1.85]
-          floor: stone
+          floor: oak
         # Süd-Mitte: Speisekammer (2.10 x 3.60 m = 7.56 m²)
         - id: speisekammer
           name: Speisekammer
           rect: [5.5, 8.75, 2.25, 3.6]
-          floor: stone
+          floor: oak
         # Mitte-Spine: Diele / Flur (1.70 x 8.90 m)
         - id: flur
           name: Flur
           rect: [7.75, 3.55, 1.85, 8.8]
-          floor: stone
+          floor: oak
         # Nord-Ost: Büro Merja (5.80 x 3.45 m = 20.01 m²)
         - id: buero_merja
           name: Büro Merja
