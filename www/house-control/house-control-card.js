@@ -180,15 +180,15 @@ function stableJSON(v) {
   return JSON.stringify(v);
 }
 function validatePlan(plan, { acRule = true, awayScene = 'away' } = {}) {
-  const need = (ok, text) => { if (!ok) throw new Error(`地图校验失败：${text}`); };
-  need(object(plan), '需要 JSON 对象');
-  need(new TextEncoder().encode(JSON.stringify(plan)).length <= MAX_PLAN_BYTES, '文件不能超过 1 MB');
+  const need = (ok, text) => { if (!ok) throw new Error(`Plan validation failed: ${text}`); };
+  need(object(plan), 'JSON object required');
+  need(new TextEncoder().encode(JSON.stringify(plan)).length <= MAX_PLAN_BYTES, 'File must not exceed 1 MB');
   function safe(v, depth = 0) {
-    need(depth <= 20, '嵌套层级过深');
-    if (typeof v === 'number') need(Number.isFinite(v), '数值必须有限');
-    if (typeof v === 'string') need(v.length <= 500, '文本过长');
+    need(depth <= 20, 'Nesting depth exceeded');
+    if (typeof v === 'number') need(Number.isFinite(v), 'Value must be finite');
+    if (typeof v === 'string') need(v.length <= 500, 'Text too long');
     if (v && typeof v === 'object') for (const [k, val] of Object.entries(v)) {
-      need(!['__proto__', 'prototype', 'constructor'].includes(k), '包含危险字段');
+      need(!['__proto__', 'prototype', 'constructor'].includes(k), 'Contains unsafe keys');
       safe(val, depth + 1);
     }
   }
@@ -198,88 +198,88 @@ function validatePlan(plan, { acRule = true, awayScene = 'away' } = {}) {
   const limits = { rooms: 100, lights: 256, acs: 64, scenes: 64, furniture: 500, openings: 300 };
   const ids = new Set();
   for (const [group, limit] of Object.entries(limits)) {
-    need(plan[group] === undefined || Array.isArray(plan[group]), `${group} 必须为数组`);
-    need((plan[group] || []).length <= limit, `${group} 数量超过 ${limit}`);
+    need(plan[group] === undefined || Array.isArray(plan[group]), `${group} must be an array`);
+    need((plan[group] || []).length <= limit, `${group} count exceeds ${limit}`);
     for (const item of plan[group] || []) {
-      need(object(item), `${group} 项必须为对象`);
+      need(object(item), `${group} item must be an object`);
       if (!['furniture', 'openings'].includes(group)) {
-        need(typeof item.id === 'string' && /^[a-zA-Z0-9_.-]+$/.test(item.id) && item.id.length <= 100, `${group} 的 id 无效`);
-        need(!ids.has(item.id), `重复 id ${item.id}`); ids.add(item.id);
+        need(typeof item.id === 'string' && /^[a-zA-Z0-9_.-]+$/.test(item.id) && item.id.length <= 100, `Invalid id in ${group}`);
+        need(!ids.has(item.id), `Duplicate id ${item.id}`); ids.add(item.id);
       }
-      if (item.name !== undefined) need(typeof item.name === 'string', `${group} 名称必须为文本`);
+      if (item.name !== undefined) need(typeof item.name === 'string', `${group} name must be a string`);
     }
   }
-  need(plan.rooms?.length > 0, '至少需要一个房间');
-  if (plan.name !== undefined) need(typeof plan.name === 'string', '名称必须为文本');
+  need(plan.rooms?.length > 0, 'At least one room is required');
+  if (plan.name !== undefined) need(typeof plan.name === 'string', 'Name must be a string');
   const rooms = new Set(plan.rooms.map((r) => r.id));
   for (const r of plan.rooms) {
-    need(point(r.rect, 4) && r.rect[2] > 0 && r.rect[3] > 0, `${r.id} 房间尺寸无效`);
-    need(r.floor === undefined || ['oak', 'walnut', 'tile', 'stone'].includes(r.floor), `${r.id} 地板类型无效`);
+    need(point(r.rect, 4) && r.rect[2] > 0 && r.rect[3] > 0, `Invalid room dimensions for ${r.id}`);
+    need(r.floor === undefined || ['oak', 'walnut', 'tile', 'stone'].includes(r.floor), `Invalid floor type for ${r.id}`);
   }
-  for (const key of ['wallHeight', 'interiorWallHeight']) if (key in plan) need(Number.isFinite(plan[key]) && plan[key] >= 0 && plan[key] <= 10, `${key} 无效`);
-  if ('outdoorTemp' in plan) need(Number.isFinite(plan.outdoorTemp), 'outdoorTemp 无效');
+  for (const key of ['wallHeight', 'interiorWallHeight']) if (key in plan) need(Number.isFinite(plan[key]) && plan[key] >= 0 && plan[key] <= 10, `Invalid ${key}`);
+  if ('outdoorTemp' in plan) need(Number.isFinite(plan.outdoorTemp), 'Invalid outdoorTemp');
   if ('camera' in plan) {
-    need(object(plan.camera), 'camera 必须为对象');
-    for (const k of ['azimuth', 'elevation']) if (k in plan.camera) need(Number.isFinite(plan.camera[k]), `camera.${k} 无效`);
+    need(object(plan.camera), 'camera must be an object');
+    for (const k of ['azimuth', 'elevation']) if (k in plan.camera) need(Number.isFinite(plan.camera[k]), `Invalid camera.${k}`);
   }
   const bindings = new Set();
   for (const group of ['lights', 'acs']) for (const d of plan[group] || []) {
-    need(rooms.has(d.room) && point(d.pos), `${d.id} 房间引用或位置无效`);
-    for (const k of ['y', 'rot', 'length', 'min', 'max']) if (k in d) need(Number.isFinite(d[k]) && Math.abs(d[k]) <= 10000, `${d.id}.${k} 无效`);
-    if (d.color !== undefined) need(color(d.color), `${d.id} 色彩无效`);
-    need(!('tuya' in d), `${d.id} 不支持其他平台绑定`);
+    need(rooms.has(d.room) && point(d.pos), `Invalid room reference or position for ${d.id}`);
+    for (const k of ['y', 'rot', 'length', 'min', 'max']) if (k in d) need(Number.isFinite(d[k]) && Math.abs(d[k]) <= 10000, `Invalid ${d.id}.${k}`);
+    if (d.color !== undefined) need(color(d.color), `Invalid color for ${d.id}`);
+    need(!('tuya' in d), `Unsupported platform binding for ${d.id}`);
     if (group === 'lights') {
-      need(['ceiling', 'pendant', 'spots', 'floor', 'table', 'strip', 'tree'].includes(d.type), `${d.id} 灯具类型无效`);
-      need(d.capabilities === undefined || (Array.isArray(d.capabilities) && d.capabilities.every((c) => ['brightness', 'temp', 'color'].includes(c))), `${d.id} capabilities 无效`);
-      if ('length' in d) need(d.length > 0 && d.length <= 100, `${d.id} 长度无效`);
+      need(['ceiling', 'pendant', 'spots', 'floor', 'table', 'strip', 'tree'].includes(d.type), `Invalid light type for ${d.id}`);
+      need(d.capabilities === undefined || (Array.isArray(d.capabilities) && d.capabilities.every((c) => ['brightness', 'temp', 'color'].includes(c))), `Invalid capabilities for ${d.id}`);
+      if ('length' in d) need(d.length > 0 && d.length <= 100, `Invalid length for ${d.id}`);
     } else {
-      need(['north', 'south', 'east', 'west'].includes(d.wall), `${d.id} 安装方向无效`);
-      need((d.min ?? 16) < (d.max ?? 30) && (d.min ?? 16) >= 5 && (d.max ?? 30) <= 40, `${d.id} 温度范围无效`);
+      need(['north', 'south', 'east', 'west'].includes(d.wall), `Invalid wall orientation for ${d.id}`);
+      need((d.min ?? 16) < (d.max ?? 30) && (d.min ?? 16) >= 5 && (d.max ?? 30) <= 40, `Invalid temperature range for ${d.id}`);
     }
     for (const k of ['link', 'sensor']) if (d[k] !== undefined) {
       const link = d[k];
-      need(object(link) && link.service === 'homeassistant' && typeof link.id === 'string' && /^[a-z_]+\.[a-z0-9_]+$/.test(link.id), `${d.id}.${k} 需要有效的 Home Assistant 实体`);
+      need(object(link) && link.service === 'homeassistant' && typeof link.id === 'string' && /^[a-z_]+\.[a-z0-9_]+$/.test(link.id), `${d.id}.${k} requires a valid Home Assistant entity`);
       const domains = k === 'sensor' ? ['sensor'] : group === 'acs' ? ['climate'] : ['light', 'switch', 'input_boolean', 'fan'];
-      need(domains.includes(link.id.split('.')[0]), `${d.id}.${k} 实体类型不适用`);
+      need(domains.includes(link.id.split('.')[0]), `Incompatible entity domain for ${d.id}.${k}`);
       bindings.add(link.id);
     }
   }
   const furniture = ['rug', 'sofa', 'armchair', 'coffeeTable', 'tv', 'sideboard', 'diningSet', 'island', 'kitchen', 'fridge', 'bed', 'nightstand', 'dresser', 'plant', 'vanity', 'bathtub', 'toilet', 'desk', 'wardrobe', 'bookshelf', 'daybed', 'workstation', 'vitrine', 'blackKitchen', 'blackIsland'];
   for (const f of plan.furniture || []) {
-    need(furniture.includes(f.type) && point(f.pos), '家具类型或位置无效');
-    for (const k of ['width', 'height']) if (k in f) need(Number.isFinite(f[k]) && f[k] > .1 && f[k] < 12, `家具 ${k} 无效`);
-    if ('rot' in f) need(Number.isFinite(f.rot), '家具旋转无效');
-    if ('size' in f) need(point(f.size) && f.size.every((x) => x > .1 && x < 15), '家具 size 无效');
-    if ('color' in f) need(color(f.color), '家具颜色无效');
-    for (const k of ['chairs', 'stools']) if (k in f) need(Number.isInteger(f[k]) && f[k] >= 0 && f[k] <= 12, `家具 ${k} 无效`);
-    if ('upper' in f) need(typeof f.upper === 'boolean', '家具 upper 无效');
+    need(furniture.includes(f.type) && point(f.pos), 'Invalid furniture type or position');
+    for (const k of ['width', 'height']) if (k in f) need(Number.isFinite(f[k]) && f[k] > .1 && f[k] < 12, `Invalid furniture ${k}`);
+    if ('rot' in f) need(Number.isFinite(f.rot), 'Invalid furniture rotation');
+    if ('size' in f) need(point(f.size) && f.size.every((x) => x > .1 && x < 15), 'Invalid furniture size');
+    if ('color' in f) need(color(f.color), 'Invalid furniture color');
+    for (const k of ['chairs', 'stools']) if (k in f) need(Number.isInteger(f[k]) && f[k] >= 0 && f[k] <= 12, `Invalid furniture ${k}`);
+    if ('upper' in f) need(typeof f.upper === 'boolean', 'Invalid furniture upper');
   }
   for (const o of plan.openings || []) {
-    need(['door', 'window', 'open'].includes(o.type || 'door') && point(o.from) && point(o.to), '门窗端点或类型无效');
-    need(o.from[0] === o.to[0] || o.from[1] === o.to[1], '门窗必须沿坐标轴对齐');
-    for (const k of ['sill', 'head']) if (k in o) need(Number.isFinite(o[k]), `门窗 ${k} 无效`);
+    need(['door', 'window', 'open'].includes(o.type || 'door') && point(o.from) && point(o.to), 'Invalid opening endpoints or type');
+    need(o.from[0] === o.to[0] || o.from[1] === o.to[1], 'Openings must be axis-aligned');
+    for (const k of ['sill', 'head']) if (k in o) need(Number.isFinite(o[k]), `Invalid opening ${k}`);
   }
   for (const scene of plan.scenes || []) {
-    need(['sun', 'sofa', 'film', 'moon', 'door', 'bed', 'tv', 'sparkles'].includes(scene.icon || 'sun'), `${scene.id} 场景图标无效`);
+    need(['sun', 'sofa', 'film', 'moon', 'door', 'bed', 'tv', 'sparkles'].includes(scene.icon || 'sun'), `Invalid scene icon for ${scene.id}`);
     for (const group of ['lights', 'acs']) {
       const patches = scene[group] || {};
-      need(object(patches), `${scene.id}.${group} 必须为对象`);
+      need(object(patches), `${scene.id}.${group} must be an object`);
       const deviceIds = new Set((plan[group] || []).map((d) => d.id));
       const keys = group === 'lights' ? LIGHT_KEYS : AC_KEYS;
       for (const [id, patch] of Object.entries(patches)) {
-        need(id === '*' || deviceIds.has(id), `${scene.id} 引用了未知设备 ${id}`);
-        need(object(patch) && Object.keys(patch).every((k) => keys.includes(k)), `${scene.id} 控制字段无效`);
-        for (const k of ['on', 'sleep', 'eco']) if (k in patch) need(typeof patch[k] === 'boolean', `${scene.id}.${k} 必须为布尔值`);
-        for (const k of ['brightness', 'temp', 'target']) if (k in patch) need(Number.isFinite(patch[k]), `${scene.id}.${k} 必须为数值`);
-        if ('brightness' in patch) need(patch.brightness >= 0 && patch.brightness <= 1, `${scene.id} 亮度超范围`);
-        if (patch.color != null) need(typeof patch.color === 'string' && /^#?[0-9a-f]{6}$/i.test(patch.color), `${scene.id} 颜色无效`);
-        for (const [k, choices] of [['mode', ['cool', 'heat', 'dry', 'fan', 'auto']], ['fan', FAN_ORDER], ['swing', ['off', 'swing']]]) if (k in patch) need(choices.includes(patch[k]), `${scene.id}.${k} 无效`);
+        need(id === '*' || deviceIds.has(id), `${scene.id} references unknown device ${id}`);
+        need(object(patch) && Object.keys(patch).every((k) => keys.includes(k)), `Invalid control field in ${scene.id}`);
+        for (const k of ['on', 'sleep', 'eco']) if (k in patch) need(typeof patch[k] === 'boolean', `${scene.id}.${k} must be a boolean`);
+        for (const k of ['brightness', 'temp', 'target']) if (k in patch) need(Number.isFinite(patch[k]), `${scene.id}.${k} must be a number`);
+        if ('brightness' in patch) need(patch.brightness >= 0 && patch.brightness <= 1, `Brightness out of range in ${scene.id}`);
+        if (patch.color != null) need(typeof patch.color === 'string' && /^#?[0-9a-f]{6}$/i.test(patch.color), `Invalid color in ${scene.id}`);
+        for (const [k, choices] of [['mode', ['cool', 'heat', 'dry', 'fan', 'auto']], ['fan', FAN_ORDER], ['swing', ['off', 'swing']]]) if (k in patch) need(choices.includes(patch[k]), `Invalid ${scene.id}.${k}`);
       }
     }
     // This home's established rule: only the Away scene may turn ACs off. It is on by default
     // for this deployment; set `ac_rule: false` for a home that wants scenes to drive ACs,
     // and `away_scene: leave` if the leaving scene is not called "away".
-    if (acRule) need(sameJSON(scene.acs || {}, scene.id === awayScene ? { '*': { on: false } } : {}), `${scene.id} 违反空调规则：只有${awayScene === 'away' ? '离家' : ` ${awayScene} `}可关空调，其他场景不得调整空调`);
+    if (acRule) need(sameJSON(scene.acs || {}, scene.id === awayScene ? { '*': { on: false } } : {}), `${scene.id} violates AC rule: only '${awayScene}' may turn off climate devices`);
   }
   return bindings;
 }
@@ -317,7 +317,7 @@ class HouseControlCard extends HTMLElement {
 
   setConfig(config) {
     if (!config || typeof config.plan !== 'object' || !Array.isArray(config.plan.rooms)) {
-      throw new Error('house-control-card: 需要 "plan"（House Control 的 plan.json 内容）');
+      throw new Error('house-control-card: requires "plan" (House Control plan.json)');
     }
     if (this._saving && this._config) {
       const expected = { ...this._config, plan: this._preview || this._config.plan };
@@ -380,7 +380,7 @@ class HouseControlCard extends HTMLElement {
   _render() {
     const encoded = encodePlan(this._activePlan);
     const app = new URL(this._config.app_url || APP_URL, document.baseURI);
-    if (!['http:', 'https:'].includes(app.protocol) || app.username || app.password) throw new Error('地图程序地址无效');
+    if (!['http:', 'https:'].includes(app.protocol) || app.username || app.password) throw new Error('Invalid app_url');
     // The plan rides in the #hash, which browsers never send to the server hosting the app.
     app.searchParams.set('embed', 'ha');
     const extraV = app.searchParams.get('v');
@@ -493,7 +493,7 @@ class HouseControlCard extends HTMLElement {
     tools.classList.toggle('preview', Boolean(this._preview));
     tools.classList.toggle('busy', Boolean(this._saving || this._importing));
     root.querySelector('.status').textContent = this._notice || (this._preview
-      ? `只读预览 · 控制已暂停 · ${this._previewName || '未保存地图'}`
+      ? `Read-only preview · Control paused · ${this._previewName || 'Unsaved Plan'}`
       : 'Grundriss in HA gespeichert · Import schaltet keine Geräte');
     root.querySelector('.status').title = root.querySelector('.status').textContent;
     for (const name of ['reset', 'save']) root.querySelector(`.${name}`).hidden = !this._preview;
@@ -506,7 +506,7 @@ class HouseControlCard extends HTMLElement {
   async _checkBindings(plan) {
     const entities = validatePlan(plan, { acRule: this._config.ac_rule !== false, awayScene: this._config.away_scene || 'away' });
     if (!entities.size) return;
-    if (!this._hass?.connection) throw new Error('HA 尚未连接，无法校验设备来源');
+    if (!this._hass?.connection) throw new Error('HA not connected; cannot verify device platforms');
     // Only let a plan bind to entities from one integration. Defaults to Xiaomi Home (the
     // integration this was built against); set `platform: mqtt` etc. to match another one,
     // or `platform: "*"` to accept any integration.
@@ -515,18 +515,18 @@ class HouseControlCard extends HTMLElement {
     const indexed = new Map(registry.map((e) => [e.entity_id, e]));
     for (const id of entities) {
       const e = indexed.get(id);
-      if (!e) throw new Error(`设备不存在：${id}`);
-      if (required && required !== '*' && e.platform !== required) throw new Error(`设备 ${id} 来自 ${e.platform || '未知集成'}；此地图只允许 ${required === 'xiaomi_home' ? 'Xiaomi Home' : required}`);
-      if (e.disabled_by) throw new Error(`设备已禁用：${id}`);
+      if (!e) throw new Error(`Entity not found: ${id}`);
+      if (required && required !== '*' && e.platform !== required) throw new Error(`Entity ${id} belongs to ${e.platform || 'unknown integration'}; only ${required} is allowed`);
+      if (e.disabled_by) throw new Error(`Entity is disabled: ${id}`);
     }
   }
 
   async _importFile(file) {
     if (this._saving || this._importing) return;
     const generation = this._importGeneration = (this._importGeneration || 0) + 1;
-    this._importing = true; this._notice = '正在校验地图与 Xiaomi Home 绑定…'; this._updateTools();
+    this._importing = true; this._notice = 'Validating floor plan and entity bindings...'; this._updateTools();
     try {
-      if (file.size > MAX_PLAN_BYTES) throw new Error('地图文件不能超过 1 MB');
+      if (file.size > MAX_PLAN_BYTES) throw new Error('Floor plan file must not exceed 1 MB');
       const plan = JSON.parse((await file.text()).replace(/^\uFEFF/, ''));
       await this._checkBindings(plan);
       if (generation !== this._importGeneration || !this.isConnected) return;
@@ -544,7 +544,7 @@ class HouseControlCard extends HTMLElement {
   _confirmSave() {
     if (!this._preview || this._saving || this._importing || !this._ready || !this.isConnected || !this._hass?.user?.is_admin) return;
     const p = this._preview;
-    this.shadowRoot.querySelector('.summary').textContent = `${p.name || 'Unbenannter Grundriss'}：${p.rooms.length} 个房间、${(p.lights || []).length} 个灯光模型、${(p.acs || []).length} 个空调/新风模型。当前设备控制处于暂停状态。`;
+    this.shadowRoot.querySelector('.summary').textContent = `${p.name || 'Unnamed Plan'}: ${p.rooms.length} rooms, ${(p.lights || []).length} lights, ${(p.acs || []).length} climate zones. Device control is paused during preview.`;
     this.shadowRoot.querySelector('dialog').showModal();
   }
 
@@ -552,14 +552,14 @@ class HouseControlCard extends HTMLElement {
     // null means the default /lovelace dashboard; named storage dashboards use their url_path.
     if (this._config.dashboard_path !== undefined) return this._config.dashboard_path || null;
     const path = location.pathname.split('/').filter(Boolean)[0];
-    if (!path) throw new Error('无法定位仪表盘，请配置 dashboard_path');
+    if (!path) throw new Error('Cannot locate dashboard; please set dashboard_path');
     return path === 'lovelace' ? null : path;
   }
 
   _targetCard(dashboard, basePlan) {
     const matches = findCards(dashboard).filter(({ card }) => sameJSON(card.plan, basePlan));
-    if (matches.length !== 1) throw new Error('原地图已变化或存在多个相同卡片，请刷新页面后重新导入；未覆盖任何配置');
-    if (!sameJSON(matches[0].card, this._config)) throw new Error('卡片配置已被修改，请刷新页面后重新导入；未覆盖任何配置');
+    if (matches.length !== 1) throw new Error('Original plan changed or multiple matching cards exist; please refresh and retry');
+    if (!sameJSON(matches[0].card, this._config)) throw new Error('Card config was modified; please refresh and retry');
     return matches[0];
   }
 
@@ -578,7 +578,7 @@ class HouseControlCard extends HTMLElement {
       const before = await read();
       const target = this._targetCard(before, basePlan);
       const latest = await read();
-      if (!sameJSON(before, latest) || this._saveConflict || !this.isConnected) throw new Error('仪表盘正在被其他页面修改或已离开，请刷新后重试；未保存');
+      if (!sameJSON(before, latest) || this._saveConflict || !this.isConnected) throw new Error('Dashboard was modified elsewhere; please refresh and retry');
       // Backup is a user-initiated download, not a public static-file upload.
       downloadJSON(target.card.plan, `plan-before-import-${new Date().toISOString().replace(/[:.]/g, '-')}.json`);
       const after = structuredClone(latest);
@@ -586,7 +586,7 @@ class HouseControlCard extends HTMLElement {
       await connection.sendMessagePromise({ type: 'lovelace/config/save', url_path, config: after });
       wrote = true;
       const saved = await read();
-      if (!sameJSON(saved, after) || this._saveConflict || !this.isConnected) throw new Error('HA 已接受保存，但回读不一致或页面配置发生变化；请刷新检查，不会自动覆盖其他人的修改');
+      if (!sameJSON(saved, after) || this._saveConflict || !this.isConnected) throw new Error('Save accepted by HA, but read-back differed; please refresh to verify');
       this._config = { ...this._config, plan: preview };
       this._preview = null; this._previewName = '';
       this._notice = 'In HA gespeichert · Backup wird heruntergeladen';
@@ -594,7 +594,7 @@ class HouseControlCard extends HTMLElement {
       // The live card now agrees with the dashboard; other clients receive HA's config event.
       this.dispatchEvent(new CustomEvent('config-changed', { detail: { config: structuredClone(this._config) }, bubbles: true, composed: true }));
     } catch (err) {
-      this._notice = `${wrote ? '保存结果待确认' : 'Speichern fehlgeschlagen'}：${err.message || err}`;
+      this._notice = `${wrote ? 'Save verification pending' : 'Save failed'}: ${err.message || err}`;
     } finally {
       this._saving = false; this._updateTools();
     }
@@ -628,7 +628,7 @@ class HouseControlCard extends HTMLElement {
   }
 
   async _command({ kind, id, patch, state }) {
-    if (this._preview || this._saving || this._importing) throw new Error('地图预览/导入期间设备控制已暂停；保存或取消预览后可恢复');
+    if (this._preview || this._saving || this._importing) throw new Error('Device control is paused during preview/import; save or cancel preview to resume');
     const activePlan = this._activePlan;
     if (kind === 'cover') {
       const cfg = this._covers?.get(id);
@@ -663,7 +663,7 @@ class HouseControlCard extends HTMLElement {
     if ('brightness' in clean && !(typeof clean.brightness === 'number' && clean.brightness >= 0 && clean.brightness <= 1)) delete clean.brightness;
     const attributes = this._hass.states[entity]?.attributes || {};
     for (const c of serviceCalls(entity, clean, pick(state, ['mode']), attributes)) {
-      if (this._preview || this._saving || this._importing || activePlan !== this._activePlan || !this.isConnected) throw new Error('地图已切换，取消剩余控制指令');
+      if (this._preview || this._saving || this._importing || activePlan !== this._activePlan || !this.isConnected) throw new Error('Plan switched; cancelling remaining commands');
       await this._hass.callService(c.domain, c.service, c.data);
     }
   }
