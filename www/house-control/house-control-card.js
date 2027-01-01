@@ -229,7 +229,7 @@ function validatePlan(plan, { acRule = true, awayScene = 'away' } = {}) {
     if (d.color !== undefined) need(color(d.color), `${d.id} 色彩无效`);
     need(!('tuya' in d), `${d.id} 不支持其他平台绑定`);
     if (group === 'lights') {
-      need(['ceiling', 'pendant', 'spots', 'floor', 'table', 'strip'].includes(d.type), `${d.id} 灯具类型无效`);
+      need(['ceiling', 'pendant', 'spots', 'floor', 'table', 'strip', 'tree'].includes(d.type), `${d.id} 灯具类型无效`);
       need(d.capabilities === undefined || (Array.isArray(d.capabilities) && d.capabilities.every((c) => ['brightness', 'temp', 'color'].includes(c))), `${d.id} capabilities 无效`);
       if ('length' in d) need(d.length > 0 && d.length <= 100, `${d.id} 长度无效`);
     } else {
@@ -244,7 +244,7 @@ function validatePlan(plan, { acRule = true, awayScene = 'away' } = {}) {
       bindings.add(link.id);
     }
   }
-  const furniture = ['rug', 'sofa', 'armchair', 'coffeeTable', 'tv', 'sideboard', 'diningSet', 'island', 'kitchen', 'fridge', 'bed', 'nightstand', 'dresser', 'plant', 'vanity', 'bathtub', 'toilet', 'desk', 'wardrobe', 'bookshelf', 'daybed', 'workstation'];
+  const furniture = ['rug', 'sofa', 'armchair', 'coffeeTable', 'tv', 'sideboard', 'diningSet', 'island', 'kitchen', 'fridge', 'bed', 'nightstand', 'dresser', 'plant', 'vanity', 'bathtub', 'toilet', 'desk', 'wardrobe', 'bookshelf', 'daybed', 'workstation', 'vitrine'];
   for (const f of plan.furniture || []) {
     need(furniture.includes(f.type) && point(f.pos), '家具类型或位置无效');
     for (const k of ['width', 'height']) if (k in f) need(Number.isFinite(f[k]) && f[k] > .1 && f[k] < 12, `家具 ${k} 无效`);

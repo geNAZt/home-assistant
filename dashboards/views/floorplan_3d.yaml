@@ -7,7 +7,7 @@ cards:
     height: 900
     platform: "*"
     ac_rule: false
-    app_url: /local/house-control/embed.html?v=3
+    app_url: /local/house-control/embed.html?v=4
     plan:
       version: 1
       name: Unser Haus (EG)
@@ -69,7 +69,7 @@ cards:
           floor: tile
 
       openings:
-        # Offene Übergänge (Küche <-> Essbereich <-> Flur, Büro Fabian <-> Wohnzimmer)
+        # Offene Übergänge (Küche <-> Essbereich <-> Flur, Büro Fabian <-> Wohnzimmer <-> Küche)
         - type: open
           from: [5.5, 7.05]
           to: [5.5, 8.6]
@@ -79,11 +79,11 @@ cards:
         - type: open
           from: [4.5, 3.0]
           to: [5.4, 3.0]
-
-        # Innentüren (aus Grundriss EG11–EG17)
-        - type: door
+        - type: open
           from: [4.4, 6.9]
           to: [5.3, 6.9]
+
+        # Innentüren (aus Grundriss EG11–EG17)
         - type: door
           from: [5.5, 9.0]
           to: [5.5, 9.75]
@@ -188,25 +188,43 @@ cards:
           color: "#6d8375"
           rot: 180
 
-        # Wohnzimmer (Mitte-West)
-        - type: rug
-          pos: [5.5, 4.95]
-          size: [2.8, 2.6]
-          color: "#3b4a66"
-        - type: sofa
-          pos: [4.6, 4.95]
-          width: 2.4
+        # Wohnzimmer (Mitte-West — exakt nach Fotos: weißer Schrank NW, TV Nord, salbeigrüne Vitrinen Ost, beiges Sofa+Sessel Süd)
+        - type: wardrobe
+          pos: [3.85, 3.35]
+          width: 0.95
+          height: 1.95
+          color: "#f0efe9"
+          rot: 0
+        - type: nightstand
+          pos: [3.25, 3.95]
+          color: "#f0efe9"
           rot: 90
-          color: "#5b6475"
-        - type: coffeeTable
-          pos: [5.75, 4.95]
-          width: 1.1
         - type: tv
-          pos: [7.45, 4.95]
-          width: 1.7
+          pos: [6.4, 3.26]
+          width: 1.85
+          color: "#f0efe9"
+          rot: 0
+        - type: vitrine
+          pos: [7.5, 4.15]
+          width: 1.65
+          height: 2.05
+          color: "#5d7d63"
           rot: 270
-        - type: plant
-          pos: [3.45, 6.45]
+        - type: vitrine
+          pos: [7.5, 5.85]
+          width: 1.65
+          height: 2.05
+          color: "#5d7d63"
+          rot: 270
+        - type: sofa
+          pos: [5.85, 6.25]
+          width: 1.9
+          rot: 180
+          color: "#d9d1c3"
+        - type: armchair
+          pos: [6.85, 6.1]
+          rot: 215
+          color: "#d9d1c3"
 
         # Küche & Essbereich (SW)
         - type: diningSet
@@ -303,27 +321,34 @@ cards:
           capabilities: [brightness, temp]
           link: { service: homeassistant, id: light.light_1_buero_fabian }
 
-        # Wohnzimmer (Mitte-West)
+        # Wohnzimmer (Mitte-West — 2 Decken-Lichtleisten an Nord- & Südwand + Weihnachtsbaum SW)
         - id: wohnzimmer.1
-          name: Wohnzimmer 1
+          name: Wohnzimmer Nord
           room: wohnzimmer
           type: strip
-          pos: [5.35, 4.1]
+          pos: [5.38, 3.08]
           y: 2.55
-          length: 2.8
+          length: 4.3
           rot: 0
           capabilities: [brightness, temp]
           link: { service: homeassistant, id: light.light_1_wohnzimmer }
         - id: wohnzimmer.2
-          name: Wohnzimmer 2
+          name: Wohnzimmer Süd
           room: wohnzimmer
           type: strip
-          pos: [5.35, 5.8]
+          pos: [5.38, 6.82]
           y: 2.55
-          length: 2.8
+          length: 4.3
           rot: 0
           capabilities: [brightness, temp]
           link: { service: homeassistant, id: light.light_2_wohnzimmer }
+        - id: wohnzimmer.christmas
+          name: Weihnachtsbaum
+          room: wohnzimmer
+          type: tree
+          pos: [3.7, 5.85]
+          capabilities: []
+          link: { service: homeassistant, id: switch.wohnzimmer_christmas }
 
         # Küche (SW, alle 3 Decken-Lichtleisten)
         - id: kueche.1
@@ -576,6 +601,7 @@ cards:
             "*": { on: false }
             wohnzimmer.1: { on: true, brightness: 0.45, temp: 2700 }
             wohnzimmer.2: { on: true, brightness: 0.35, temp: 2500 }
+            wohnzimmer.christmas: { on: true }
             kueche.2: { on: true, brightness: 0.35, temp: 2700 }
             flur.3: { on: true, brightness: 0.25, temp: 2700 }
         - id: nacht
