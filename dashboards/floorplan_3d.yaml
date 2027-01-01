@@ -1,0 +1,3 @@
+title: 3D Haus
+views:
+  - !include views/floorplan_3d.yaml

@@ -7,6 +7,7 @@ wallpanel:
 title: Home
 views:
   - !include dashboards/views/home.yaml
+  - !include dashboards/views/floorplan_3d.yaml
   - !include dashboards/views/tablet.yaml
   - !include dashboards/views/energy.yaml
   - !include dashboards/views/vacuum.yaml
