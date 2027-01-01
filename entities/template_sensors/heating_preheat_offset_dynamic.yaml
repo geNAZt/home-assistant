@@ -1,9 +1,13 @@
 triggers:
+  - trigger: time
+    at: "00:00:00"
+    id: midnight_lock
   - trigger: time_pattern
     minutes: "/5"
   - trigger: homeassistant
     event: start
   - trigger: state
+    id: config_changed
     entity_id:
       - input_number.building_heat_capacity
       - input_number.heating_max_offset_k
@@ -103,7 +107,9 @@ actions:
 
         {% set t_now = as_timestamp(now()) %}
         {% set today_str = now().strftime('%Y-%m-%d') %}
+        {% set t_today_00 = as_timestamp(today_at('00:00')) %}
         {% set t_today_00_05 = as_timestamp(today_at('00:05')) %}
+        {% set t_today_04_55 = as_timestamp(today_at('04:55')) %}
         {% set t_today_05 = as_timestamp(today_at('05:00')) %}
         {% set tomorrow_noon = today_at('12:00') + timedelta(days=1) %}
         {% set day2_noon = today_at('12:00') + timedelta(days=2) %}
@@ -155,11 +161,19 @@ actions:
           {% endif %}
         {% endfor %}
         {% set computed_full_today_kwh = full_td.max_pref if (full_td.max_pref is not none and full_td.max_pref > 0) else full_td.cum_net %}
+        {# Einmaliger Daily-Lock um 00:00 Uhr: Tages-Offset für die Nacht und den Tag einfrieren (kein Drift zwischen 00:00 und 05:00).
+           Nur bei manuellem Config-Trigger oder fehlendem Forecast um 00:00 wird noch nachberechnet. #}
         {% set prev_today_kwh = state_attr('sensor.heating_preheat_offset_dynamic_uncapped', 'full_day_today_energy_kwh') | float(none) %}
-        {% if t_now >= (t_today_05 + 300) and prev_today_date == today_str and prev_today_kwh is not none %}
+        {% set prev_today_locked_raw = state_attr('sensor.heating_preheat_offset_dynamic_uncapped', 'full_day_today_locked') %}
+        {% set prev_today_locked = ((prev_today_locked_raw == true) or (prev_today_locked_raw is none and t_now >= (t_today_05 + 300))) if (prev_today_date == today_str) else false %}
+        {% set has_weather_fc = (fc_arr | count) > 0 %}
+        {% set is_config_trigger = (trigger.id | default('')) == 'config_changed' %}
+        {% if (prev_today_date == today_str) and (prev_today_kwh is not none) and prev_today_locked and (not is_config_trigger) %}
           {% set e_full_today_kwh = prev_today_kwh %}
+          {% set full_day_today_locked = true %}
         {% else %}
           {% set e_full_today_kwh = computed_full_today_kwh %}
+          {% set full_day_today_locked = has_weather_fc or (t_now >= t_today_00_05) %}
         {% endif %}
         {% set full_day_today_off_uncapped = e_full_today_kwh / eff_storage_kwh_per_k %}
         {% set full_day_today_off_capped = [[full_day_today_off_uncapped | round(1), 0.0] | max, max_offset] | min %}
@@ -256,6 +270,112 @@ actions:
           {% set capped = uncapped | round(1) %}
         {% endif %}
 
+        {# 4. Just-in-Time Preheat-Startzeit bis 04:55 Uhr (aktueller Raumzustand + Forecast-Auskühlung bis 04:55 + 2R2C/Phasen-Dauer) #}
+        {% set prev_plan_date = state_attr('sensor.heating_preheat_start_time', 'plan_date') %}
+        {% set prev_started = (state_attr('sensor.heating_preheat_start_time', 'preheat_started') == true) if (prev_plan_date == today_str) else false %}
+        {% set prev_start_iso = states('sensor.heating_preheat_start_time') %}
+        {% set prev_start_ts = as_timestamp(prev_start_iso, default=none) if (prev_plan_date == today_str) else none %}
+
+        {% set nl = namespace(net_kwh=0.0, cur_t=fallback_t_out, cur_v=fallback_v_ms) %}
+        {% if t_now < t_today_04_55 %}
+          {% set n_pre_h = [((t_today_04_55 - t_now + 3599.999) // 3600) | int, 0] | max %}
+          {% set base_h_ts = ((t_now // 3600) | int) * 3600 %}
+          {% for i in range(n_pre_h) %}
+            {% set b_s = base_h_ts + (i * 3600) %}
+            {% set b_e = b_s + 3600 %}
+            {% set frac = [([b_e, t_today_04_55] | min - [b_s, t_now] | max) / 3600.0, 0.0] | max %}
+            {% if frac > 0 %}
+              {% set k = b_s | string %}
+              {% if k in wmap.d %}
+                {% set nl.cur_t = wmap.d[k].t %}
+                {% set nl.cur_v = wmap.d[k].v %}
+              {% endif %}
+              {% set h_wind = (336.25 * 0.9 * (nl.cur_v * 0.005) * 0.34) / 1000.0 %}
+              {% set loss_h = (((h_above_no_wind + h_wind) * [t_sp_mean - nl.cur_t, 0.0] | max) + loss_ground_kw) * frac %}
+              {% set nl.net_kwh = nl.net_kwh + [loss_h - (int_kw * frac), 0.0] | max %}
+            {% endif %}
+          {% endfor %}
+        {% endif %}
+        {% set forecast_cooling_k = (nl.net_kwh / c_real) if (c_real > 0 and t_now < t_today_04_55) else 0.0 %}
+
+        {% set is_vacation = is_state('binary_sensor.vacation_mode_heating', 'on') %}
+        {% set invalid_states = ['unknown', 'unavailable', 'None', ''] %}
+        {% set ph = namespace(max_h={1: 0.0, 2: 0.0, 3: 0.0}, ah={1: 0.0, 2: 0.0, 3: 0.0}, tot_kwh=0.0) %}
+        {% for room, w in weights.items() %}
+          {% set climate_ent = 'climate.climate_room_' ~ room %}
+          {% set cur_t = state_attr(climate_ent, 'current_temperature') | float(t_sp_mean) %}
+          {% set base_t = states('input_number.heating_base_' ~ room) | float(t_sp_mean) %}
+          {% if is_vacation %}
+            {% set base_t = [base_t - 2.5, 16.0] | max %}
+            {% set r_off = 0.0 %}
+          {% else %}
+            {% set r_off = full_day_today_off_capped %}
+            {% if full_day_today_off_capped > 0 and t_sp_mean > 10.0 %}
+              {% set min_bal = (t_sp_mean + full_day_today_off_capped) - 1.5 %}
+              {% if (base_t + r_off) < min_bal %}
+                {% set r_off = (min_bal - base_t) | round(1) %}
+              {% endif %}
+            {% endif %}
+            {% set r_off = [[r_off, 5.0] | min, 0.0] | max %}
+          {% endif %}
+          {% set tgt_t = (base_t + r_off) | round(1) %}
+          {% set pred_t = cur_t - forecast_cooling_k %}
+          {% set dt_r = [tgt_t - pred_t, 0.0] | max %}
+          {% set amps = states('input_number.heater_' ~ room ~ '_rated_a') | float(0) %}
+          {% set p_idx = 0 %}
+          {% if states('sensor.current_l1_' ~ room ~ '_current') not in invalid_states %}
+            {% set p_idx = 1 %}
+          {% elif states('sensor.current_l2_' ~ room ~ '_current') not in invalid_states %}
+            {% set p_idx = 2 %}
+          {% elif states('sensor.current_l3_' ~ room ~ '_current') not in invalid_states %}
+            {% set p_idx = 3 %}
+          {% endif %}
+          {% if p_idx > 0 and amps > 0.1 and dt_r > 0.15 %}
+            {% set w_frac = w / 100.0 %}
+            {% set e_r = c_real * 1.35 * w_frac * dt_r %}
+            {% set p_kw = (amps * 230.0) / 1000.0 %}
+            {% set t_r_h = (25.0 / 60.0) + (e_r / p_kw) %}
+            {% set prev_mh = ph.max_h.get(p_idx, 0.0) %}
+            {% set ph.max_h = ph.max_h | combine({p_idx: [prev_mh, t_r_h] | max}) %}
+            {% set ph.ah = ph.ah | combine({p_idx: ph.ah.get(p_idx, 0.0) + (amps * t_r_h)}) %}
+            {% set ph.tot_kwh = ph.tot_kwh + e_r %}
+          {% endif %}
+        {% endfor %}
+
+        {% set p1_m = ([ph.max_h.get(1, 0.0), ph.ah.get(1, 0.0) / 14.0] | max) * 60.0 %}
+        {% set p2_m = ([ph.max_h.get(2, 0.0), ph.ah.get(2, 0.0) / 14.0] | max) * 60.0 %}
+        {% set p3_m = ([ph.max_h.get(3, 0.0), ph.ah.get(3, 0.0) / 14.0] | max) * 60.0 %}
+        {% set raw_dur_m = [p1_m, p2_m, p3_m] | max %}
+        {% if raw_dur_m <= 0 %}
+          {% set bottleneck_phase = 'none' %}
+        {% elif p1_m >= p2_m and p1_m >= p3_m %}
+          {% set bottleneck_phase = 'L1' %}
+        {% elif p2_m >= p1_m and p2_m >= p3_m %}
+          {% set bottleneck_phase = 'L2' %}
+        {% else %}
+          {% set bottleneck_phase = 'L3' %}
+        {% endif %}
+        {% set req_dur_m = [[(raw_dur_m + 10.0) if raw_dur_m > 0 else 0.0, 0.0] | max, 295.0] | min %}
+        {% set raw_start_ts = t_today_04_55 - (req_dur_m * 60.0) %}
+        {% set calc_start_ts = [[((raw_start_ts // 300) | int) * 300, t_today_00] | max, t_today_04_55] | min %}
+
+        {# Einmal gestartet (t_now >= start_ts), bleibt die Startzeit für diese Nacht gelatcht bis 04:55; ab 04:55 eingefroren für Dashboard-Ansicht #}
+        {% if t_now >= t_today_04_55 and prev_start_ts is not none %}
+          {% set final_start_ts = prev_start_ts %}
+          {% set preheat_started = prev_started %}
+        {% elif prev_started and prev_start_ts is not none %}
+          {% set final_start_ts = prev_start_ts %}
+          {% set preheat_started = true %}
+        {% elif t_now < t_today_04_55 and req_dur_m > 0 and t_now >= calc_start_ts %}
+          {% set final_start_ts = calc_start_ts %}
+          {% set preheat_started = true %}
+        {% else %}
+          {% set final_start_ts = calc_start_ts %}
+          {% set preheat_started = false %}
+        {% endif %}
+        {% set final_start_iso = (as_datetime(final_start_ts) | as_local).isoformat() %}
+        {% set end_iso = (as_datetime(t_today_04_55) | as_local).isoformat() %}
+
         {{ {
           'uncapped': uncapped,
           'capped': capped,
@@ -269,10 +389,20 @@ actions:
           'forecast_gains_kwh': (bridge_sol_kwh + bridge_ig_kwh) | round(2),
           'bridge_net_energy_kwh': e_bridge_kwh | round(2),
           'full_day_today_date': today_str,
+          'full_day_today_locked': full_day_today_locked,
           'full_day_today_energy_kwh': e_full_today_kwh | round(3),
           'full_day_today_offset_k': full_day_today_off_capped,
           'tomorrow_preheat_offset_k': tomorrow_off_capped,
-          'night_preheat_ran_today': night_preheat_ran
+          'night_preheat_ran_today': night_preheat_ran,
+          'preheat_start_iso': final_start_iso,
+          'preheat_end_iso': end_iso,
+          'preheat_started': preheat_started,
+          'required_duration_min': req_dur_m | round(0) | int,
+          'bottleneck_phase': bottleneck_phase,
+          'phase_minutes': {'L1': p1_m | round(0) | int, 'L2': p2_m | round(0) | int, 'L3': p3_m | round(0) | int},
+          'forecast_night_loss_kwh': nl.net_kwh | round(2),
+          'forecast_cooling_k': forecast_cooling_k | round(2),
+          'estimated_energy_kwh': ph.tot_kwh | round(2)
         } }}
 sensor:
   - name: "Heating Preheat Offset Dynamic Uncapped"
@@ -289,6 +419,7 @@ sensor:
       forecast_gains_kwh: "{{ _calc.forecast_gains_kwh }}"
       bridge_net_energy_kwh: "{{ _calc.bridge_net_energy_kwh }}"
       full_day_today_date: "{{ _calc.full_day_today_date }}"
+      full_day_today_locked: "{{ _calc.full_day_today_locked }}"
       full_day_today_energy_kwh: "{{ _calc.full_day_today_energy_kwh }}"
       full_day_today_offset_k: "{{ _calc.full_day_today_offset_k }}"
       tomorrow_preheat_offset_k: "{{ _calc.tomorrow_preheat_offset_k }}"
@@ -297,3 +428,20 @@ sensor:
   - name: "Heating Preheat Offset Dynamic"
     unit_of_measurement: "K"
     state: "{{ _calc.capped }}"
+
+  - name: "Heating Preheat Start Time"
+    unique_id: heating_preheat_start_time
+    device_class: timestamp
+    icon: mdi:clock-start
+    state: "{{ _calc.preheat_start_iso }}"
+    attributes:
+      plan_date: "{{ _calc.full_day_today_date }}"
+      end_time: "{{ _calc.preheat_end_iso }}"
+      preheat_started: "{{ _calc.preheat_started }}"
+      locked_offset_k: "{{ _calc.full_day_today_offset_k }}"
+      required_duration_min: "{{ _calc.required_duration_min }}"
+      bottleneck_phase: "{{ _calc.bottleneck_phase }}"
+      phase_minutes: "{{ _calc.phase_minutes }}"
+      forecast_night_loss_kwh: "{{ _calc.forecast_night_loss_kwh }}"
+      forecast_cooling_k: "{{ _calc.forecast_cooling_k }}"
+      estimated_energy_kwh: "{{ _calc.estimated_energy_kwh }}"

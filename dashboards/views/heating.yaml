@@ -24,6 +24,7 @@ cards:
     entities:
       - entity: sensor.heating_preheat_offset_dynamic_uncapped
       - entity: sensor.heating_preheat_offset_dynamic
+      - entity: sensor.heating_preheat_start_time
       - entity: sensor.heating_preheat_offset_24h_max
       - entity: sensor.heating_preheat_offset_5min_average
       - entity: input_number.heating_max_offset_k

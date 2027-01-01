@@ -1,9 +1,10 @@
 - id: battery_charging_decision
   alias: Battery Charging Decision
   description: >-
-    Decides when and how much to charge the battery in the 00:00-02:29:50 NT charge window
-    (staggered so AC charging finishes before floor heating starts at 02:30, avoiding the
-    13.5 kW grid spike) for full charge-window-to-charge-window coverage (05:00 until 00:00 midnight)
+    Decides when and how much to charge the battery in the NT charge window before dynamic floor
+    heating starts (00:00 until sensor.heating_preheat_start_time - 60s, or 04:54:50 when heating
+    is shifted to daytime PV; fallback 02:29:50), avoiding the 13.5 kW grid spike while covering
+    full charge-window-to-charge-window demand (05:00 until 00:00 midnight)
     using hourly SQLite PV forecasts and recent hourly mandatory house consumption.
     Checks real AC-to-AC round-trip efficiency profitability (without wear cost)
     and never buys night AC power for PV-shifted heating.
@@ -14,7 +15,21 @@
     - platform: time_pattern
       minutes: "/15"
     - platform: time
-      at: "02:29:50"
+      at: "00:00:15"
+    - platform: template
+      id: preheat_cutoff
+      value_template: >-
+        {% set nowts = as_timestamp(now()) %}
+        {% set t_00 = as_timestamp(today_at('00:00')) %}
+        {% set t_end = as_timestamp(today_at('04:54:50')) %}
+        {% set start_ts = as_timestamp(states('sensor.heating_preheat_start_time'), default=none) %}
+        {% set plan_date = state_attr('sensor.heating_preheat_start_time', 'plan_date') %}
+        {% if start_ts is number and plan_date == now().strftime('%Y-%m-%d') and t_00 <= start_ts <= t_end %}
+          {% set cutoff = start_ts - 60 %}
+        {% else %}
+          {% set cutoff = as_timestamp(today_at('02:29:50')) %}
+        {% endif %}
+        {{ t_00 <= nowts < t_end and nowts >= cutoff }}
     - platform: time
       at: "04:54:50"
     - platform: state
@@ -40,12 +55,6 @@
     current_hour: "{{ now().hour }}"
     charge_window_start_hour: 0
     charge_window_end_hour: 5
-    # Hard cutoff at 02:29:50 (staggered before floor heating starts at 02:30; 10 s ramp-down compensation for inverter stop lag); 04:54:50 trigger kept as secondary safety cutoff
-    is_charge_window: >-
-      {% set nowts = as_timestamp(now()) %}
-      {% set t0 = as_timestamp(now().replace(hour=0, minute=0, second=0, microsecond=0)) %}
-      {% set t1 = as_timestamp(now().replace(hour=2, minute=29, second=50, microsecond=0)) %}
-      {{ t0 <= nowts < t1 }}
 
     # Full NT window 00:00:00 <= now < 04:54:50 (matches the 04:54:50 hard-cutoff trigger): battery hold stays active until NT ends
     is_nt_window: >-
@@ -209,6 +218,26 @@
     calculated_target_soc_pct: "{{ window_plan.target_soc_pct | float(target_soc) }}"
     energy_needed_kwh: "{{ [calculated_target_energy_kwh - battery_current_energy_kwh, 0.0] | max }}"
 
+    # Dynamic charge cutoff: 60 s before dynamic floor heating start time (or full NT until 04:54:50 when heating shifts to daytime PV; fallback 02:29:50)
+    charge_cutoff_ts: >-
+      {% set t_00 = as_timestamp(today_at('00:00')) %}
+      {% set t_end = as_timestamp(today_at('04:54:50')) %}
+      {% if window_plan.shift_heating_to_pv %}
+        {{ t_end }}
+      {% else %}
+        {% set start_ts = as_timestamp(states('sensor.heating_preheat_start_time'), default=none) %}
+        {% set plan_date = state_attr('sensor.heating_preheat_start_time', 'plan_date') %}
+        {% if start_ts is number and plan_date == now().strftime('%Y-%m-%d') and t_00 <= start_ts <= as_timestamp(today_at('04:55')) %}
+          {{ [[start_ts - 60, t_00] | max, t_end] | min }}
+        {% else %}
+          {{ as_timestamp(today_at('02:29:50')) }}
+        {% endif %}
+      {% endif %}
+    is_charge_window: >-
+      {% set nowts = as_timestamp(now()) %}
+      {% set t0 = as_timestamp(today_at('00:00')) %}
+      {{ t0 <= nowts < (charge_cutoff_ts | float(0)) }}
+
     # Hysteresis inside the charge window:
     # - Charge until target reached (energy_needed_kwh > 0.15 kWh) ONLY if AC round-trip is economically worthwhile
     # - Hold ("solar_only", charge_limit 0) during NT window 00:00-04:54:50 so floor heating/DHW draw 100% from cheap NT grid while direct grid NT is cheaper than HT
@@ -222,8 +251,8 @@
 
     charging_power_w: >-
       {% if should_charge_now %}
-        {# Spread remaining energy including ~8% AC-to-DC charging loss over remaining hours until 02:29:50 cutoff (2.5 h window 00:00-02:30) #}
-        {% set end_ts = as_timestamp(now().replace(hour=2, minute=29, second=50, microsecond=0)) %}
+        {# Spread remaining energy including ~8% AC-to-DC charging loss over remaining hours until dynamic charge_cutoff_ts #}
+        {% set end_ts = charge_cutoff_ts | float(as_timestamp(today_at('02:29:50'))) %}
         {% set remaining_hours = [(end_ts - as_timestamp(now())) / 3600.0, 0.15] | max %}
         {% set raw_w = ((energy_needed_kwh / (eta_ac_charge | float(0.92))) / remaining_hours * 1000.0) | round(0) | int %}
         {{ [[raw_w, 500] | max, 5000] | min }}

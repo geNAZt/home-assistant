@@ -45,11 +45,28 @@
       {% else %}
         {{ soc >= (battery_resume_soc | float(18)) }}
       {% endif %}
-    # Preheat-Fenster 02:30–04:55 Uhr (gestaffelt nach der Battery-Charging-Phase 00:00–02:30; 5 Min Puffer vor 05:00-HT-Grenze)
+    # Gesamtes NT-Fenster 00:00–04:55 Uhr (5 Min Puffer vor 05:00-HT-Grenze)
+    is_nt_window: >-
+      {% set nowts = as_timestamp(now()) %}
+      {% set t0 = as_timestamp(today_at('00:00')) %}
+      {% set t1 = as_timestamp(today_at('04:55')) %}
+      {{ t0 <= nowts < t1 }}
+    # Dynamisches Just-in-Time Preheat-Fenster: Startzeit aus sensor.heating_preheat_start_time (berechnet aus 00:00-Offset,
+    # aktuellem Raumzustand + Forecast-Auskühlung + 2R2C/Phasen-Dauer bis 04:55; Fallback 02:30)
     is_preheat_window: >-
       {% set nowts = as_timestamp(now()) %}
-      {% set t0 = as_timestamp(now().replace(hour=2, minute=30, second=0, microsecond=0)) %}
-      {% set t1 = as_timestamp(now().replace(hour=4, minute=55, second=0, microsecond=0)) %}
+      {% set t_00 = as_timestamp(today_at('00:00')) %}
+      {% set t1 = as_timestamp(today_at('04:55')) %}
+      {% set t_fallback = as_timestamp(today_at('02:30')) %}
+      {% set start_raw = states('sensor.heating_preheat_start_time') %}
+      {% set start_ts = as_timestamp(start_raw, default=none) %}
+      {% set plan_date = state_attr('sensor.heating_preheat_start_time', 'plan_date') %}
+      {% set today_str = now().strftime('%Y-%m-%d') %}
+      {% if start_ts is number and plan_date == today_str and t_00 <= start_ts <= t1 %}
+        {% set t0 = start_ts %}
+      {% else %}
+        {% set t0 = t_fallback %}
+      {% endif %}
       {{ t0 <= nowts < t1 }}
     # Tages-Batterie-Gate: Batterie-Heizung nur, wenn genug nutzbare Energie da ist, das ganze Haus
     # bis zum nächsten NT-Fenster (00:00) ohne HT-Zukauf zu tragen (20% Puffer + 1,0 kWh Reserve, kein PV-Forecast)
@@ -81,7 +98,7 @@
     battery_surplus_kwh: "{{ (battery_usable_kwh | float(0)) - (required_bridge_kwh | float(0)) }}"
     battery_can_bridge_to_nt: >-
       {% set thr = 0.3 if any_room_heating_now else 0.5 %}
-      {{ (not is_preheat_window) and ((battery_surplus_kwh | float(0)) >= thr) }}
+      {{ (not is_nt_window) and ((battery_surplus_kwh | float(0)) >= thr) }}
     battery_support_allowed_now: "{{ now().hour < (battery_support_until_hour | int(18)) and now().hour >= (battery_support_from_hour | int(6)) }}"
     # Batterie-Unterstützung nur > 0, wenn battery_can_bridge_to_nt; durch den tatsächlichen Überschuss begrenzt (kein Overshoot)
     battery_support_w: >-
@@ -199,11 +216,11 @@
     # sowie gegen night_preheat_ran_today verriegeln, falls 00–05 Uhr bereits NT-Preheat lief.
     night_preheat_ran_today: "{{ state_attr('sensor.heating_preheat_offset_dynamic_uncapped', 'night_preheat_ran_today') == true }}"
     pv_enough_next_day: >-
-      {% set w_deduct = (water_stage1_remaining_kwh | float(0)) if is_preheat_window else (water_stage1_target_kwh | float(0)) %}
+      {% set w_deduct = (water_stage1_remaining_kwh | float(0)) if is_nt_window else (water_stage1_target_kwh | float(0)) %}
       {{ ((pv_plan_day_kwh | float(0)) - w_deduct) >= (heating_need_next_day_kwh | float(0)) and (heating_need_next_day_kwh | float(0)) > 0 }}
-    shift_heating_start_to_pv: "{{ (states('sensor.power_price_nt') | float(0.1821)) < (states('sensor.power_price_ht') | float(0.2820)) and pv_enough_next_day and (is_preheat_window or (not night_preheat_ran_today)) }}"
+    shift_heating_start_to_pv: "{{ (states('sensor.power_price_nt') | float(0.1821)) < (states('sensor.power_price_ht') | float(0.2820)) and pv_enough_next_day and (is_nt_window or (not night_preheat_ran_today)) }}"
 
-    # Heating blocking: When enabled, only allow heating during preheat window (02:30-04:55)
+    # Heating blocking: When enabled, only allow heating during dynamic preheat window (preheat_start_time..04:55)
     # Turn this switch ON to block heating outside preheat window
     preheat_enabled: "{{ (states('sensor.power_price_nt') | float(0.1821)) < (states('sensor.power_price_ht') | float(0.2820)) }}"
     heating_block_enabled: "{{ is_state('input_boolean.heating_block_daytime', 'on') and preheat_enabled }}"
