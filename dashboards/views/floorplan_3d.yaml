@@ -8,7 +8,7 @@ cards:
     quality: medium
     platform: "*"
     ac_rule: false
-    app_url: /local/house-control/embed.html?v=9
+    app_url: /local/house-control/embed.html?v=10
     plan:
       version: 1
       name: Unser Haus (EG)
@@ -87,12 +87,13 @@ cards:
           from: [3.46, 6.9]
           to: [4.31, 6.9]
           head: 2.12
+        # EG12 Küche <-> Speisekammer (offener Durchgang, 85 cm x 212 cm)
+        - type: open
+          from: [5.5, 8.95]
+          to: [5.5, 9.8]
+          head: 2.12
 
         # Innentüren (alle 85 cm breit, 212 cm hoch)
-        - type: door
-          from: [5.5, 9.0]
-          to: [5.5, 9.85]
-          head: 2.12
         - type: door
           from: [7.95, 3.55]
           to: [8.8, 3.55]
@@ -236,21 +237,25 @@ cards:
           rot: 215
           color: "#d9d1c3"
 
-        # Küche & Essbereich (SW)
-        - type: diningSet
-          pos: [2.6, 8.3]
-        - type: kitchen
-          pos: [2.5, 12.0]
-          width: 3.8
+        # Küche (SW — exakt nach Fotos: mattschwarze Hochschrankwand Süd, schwarze Insel + Walnuss-Bartheke Mitte, Seiten-Anrichte Ost, Pflanzen NW)
+        - type: blackKitchen
+          pos: [3.05, 12.02]
+          width: 4.3
+          height: 2.15
           rot: 180
-        - type: island
-          pos: [2.6, 10.45]
-          width: 2.4
-        - type: fridge
-          pos: [0.45, 11.85]
-          rot: 90
+        - type: blackIsland
+          pos: [2.5, 10.25]
+          width: 2.9
+          rot: 180
+        - type: sideboard
+          pos: [5.22, 10.95]
+          width: 1.9
+          color: "#7c4d2d"
+          rot: 270
         - type: plant
-          pos: [0.45, 7.3]
+          pos: [0.55, 7.6]
+        - type: plant
+          pos: [1.45, 7.35]
 
         # Speisekammer
         - type: bookshelf
@@ -360,34 +365,34 @@ cards:
           capabilities: []
           link: { service: homeassistant, id: switch.wohnzimmer_christmas }
 
-        # Küche (SW, alle 3 Decken-Lichtleisten)
+        # Küche (SW — 3 Decken-Lichtleisten: Ostwand, Westwand, Gang Nordwand wie auf den Fotos)
         - id: kueche.1
-          name: Küche 1 (Essbereich)
+          name: Küche Ost
           room: kueche
           type: strip
-          pos: [2.75, 8.2]
+          pos: [5.42, 10.55]
           y: 2.7
-          length: 2.8
-          rot: 0
+          length: 3.4
+          rot: 90
           capabilities: [brightness, temp]
           link: { service: homeassistant, id: light.light_1_kueche }
         - id: kueche.2
-          name: Küche 2 (Insel)
+          name: Küche West
           room: kueche
           type: strip
-          pos: [2.75, 10.2]
+          pos: [0.08, 9.6]
           y: 2.7
-          length: 2.8
-          rot: 0
+          length: 5.0
+          rot: 90
           capabilities: [brightness, temp]
           link: { service: homeassistant, id: light.light_2_kueche }
         - id: kueche.3
-          name: Küche 3 (Zeile)
-          room: kueche
+          name: Küche Gang
+          room: kueche_gang
           type: strip
-          pos: [2.75, 11.7]
+          pos: [6.6, 6.98]
           y: 2.7
-          length: 2.8
+          length: 2.1
           rot: 0
           capabilities: [brightness, temp]
           link: { service: homeassistant, id: light.light_3_kueche }
