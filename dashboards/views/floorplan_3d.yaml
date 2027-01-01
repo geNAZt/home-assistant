@@ -16,7 +16,7 @@ cards:
       interiorWallHeight: 2.74
       camera:
         azimuth: 35
-        elevation: 45
+        elevation: 62
       rooms:
         # Nord-West: Büro Fabian (3.40 x 2.85 m = 9.69 m²)
         - id: buero_fabian
