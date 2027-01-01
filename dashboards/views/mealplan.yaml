@@ -1,0 +1,6 @@
+type: panel
+path: mealplan
+title: Mealplan
+cards:
+- type: custom:cookidoo-mealplanner-card
+  title: Unser Wochenplan

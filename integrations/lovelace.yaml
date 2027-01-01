@@ -1,5 +1,11 @@
 lovelace:
   dashboards:
+    home-dashboard:
+      mode: yaml
+      title: Home
+      icon: mdi:home
+      show_in_sidebar: true
+      filename: ui-lovelace.yaml
     covers-dashboard:
       mode: yaml
       title: Rolladen Steuerung

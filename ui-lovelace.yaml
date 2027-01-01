@@ -13,6 +13,5 @@ views:
   - !include dashboards/views/printer.yaml
   - !include dashboards/views/heating.yaml
   - !include dashboards/views/hrv.yaml
-  - !include dashboards/views/internet.yaml
   - !include dashboards/views/pv.yaml
-  - !include dashboards/views/lights.yaml
+  - !include dashboards/views/mealplan.yaml
