@@ -8,7 +8,7 @@ cards:
     quality: medium
     platform: "*"
     ac_rule: false
-    app_url: /local/house-control/embed.html?v=26
+    app_url: /local/house-control/embed.html?v=27
     plan:
       version: 1
       name: Unser Haus (EG)
@@ -461,21 +461,21 @@ cards:
           name: Büro Fabian
           room: buero_fabian
           type: strip
-          pos: [5.98, 2.92]
+          pos: [5.98, 2.93]
           y: 2.7
-          length: 3.25
+          length: 3.35
           rot: 0
           capabilities: [brightness, temp]
           link: { service: homeassistant, id: light.light_1_buero_fabian }
 
-        # Wohnzimmer (Mitte-West — 2 Decken-Lichtleisten an Nord- & Südwand, beide 4.45 m lang + Weihnachtsbaum)
+        # Wohnzimmer (Mitte-West — 2 Decken-Lichtleisten bündig an Nord- & Südwand, beide 4.55 m lang + Weihnachtsbaum)
         - id: wohnzimmer.1
           name: Wohnzimmer Nord
           room: wohnzimmer
           type: strip
-          pos: [5.38, 3.15]
+          pos: [5.38, 3.07]
           y: 2.7
-          length: 4.45
+          length: 4.55
           rot: 0
           capabilities: [brightness, temp]
           link: { service: homeassistant, id: light.light_2_wohnzimmer }
@@ -483,9 +483,9 @@ cards:
           name: Wohnzimmer Süd
           room: wohnzimmer
           type: strip
-          pos: [5.38, 6.78]
+          pos: [5.38, 6.83]
           y: 2.7
-          length: 4.45
+          length: 4.55
           rot: 0
           capabilities: [brightness, temp]
           link: { service: homeassistant, id: light.light_1_wohnzimmer }
@@ -497,14 +497,14 @@ cards:
           capabilities: []
           link: { service: homeassistant, id: switch.wohnzimmer_christmas }
 
-        # Küche (SW — 3 Decken-Lichtleisten: Ostwand, Westwand, Nord-Terrassentür)
+        # Küche (SW — 3 Decken-Lichtleisten bündig an Ost-, West- & Nordwand)
         - id: kueche.1
           name: Küche Ost
           room: kueche
           type: strip
-          pos: [5.38, 10.55]
+          pos: [5.43, 10.55]
           y: 2.7
-          length: 3.4
+          length: 3.45
           rot: 90
           capabilities: [brightness, temp]
           link: { service: homeassistant, id: light.light_1_kueche }
@@ -512,9 +512,9 @@ cards:
           name: Küche West
           room: kueche
           type: strip
-          pos: [0.18, 9.6]
+          pos: [0.07, 9.6]
           y: 2.7
-          length: 4.8
+          length: 5.15
           rot: 90
           capabilities: [brightness, temp]
           link: { service: homeassistant, id: light.light_2_kueche }
@@ -522,21 +522,21 @@ cards:
           name: Küche Nord
           room: kueche
           type: strip
-          pos: [2.78, 7.06]
+          pos: [2.75, 6.97]
           y: 2.7
-          length: 5.2
+          length: 5.3
           rot: 0
           capabilities: [brightness, temp]
           link: { service: homeassistant, id: light.light_3_kueche }
 
-        # Speisekammer (2 Decken-Lichtleisten entlang Ost- & Westwand wie auf den Fotos)
+        # Speisekammer (2 Decken-Lichtleisten bündig an Ost- & Westwand)
         - id: speisekammer.1
           name: Speisekammer Ost
           room: speisekammer
           type: strip
-          pos: [7.62, 10.55]
+          pos: [7.68, 10.55]
           y: 2.7
-          length: 3.3
+          length: 3.4
           rot: 90
           capabilities: [brightness, temp]
           link: { service: homeassistant, id: light.light_1_speisekammer }
@@ -544,9 +544,9 @@ cards:
           name: Speisekammer West
           room: speisekammer
           type: strip
-          pos: [5.62, 10.55]
+          pos: [5.57, 10.55]
           y: 2.7
-          length: 3.3
+          length: 3.4
           rot: 90
           capabilities: [brightness, temp]
           link: { service: homeassistant, id: light.light_2_speisekammer }
