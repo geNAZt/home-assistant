@@ -86,17 +86,39 @@
             - condition: state
               entity_id: light.flur_lights
               state: "on"
-            - condition: template
-              value_template: >-
-                {{ (state_attr('light.flur_lights', 'brightness') | int(0)) > 42 }}
           sequence:
-            - service: light.turn_on
-              target:
-                entity_id: light.flur_lights
-              data:
-                brightness: 38
-                transition: 1
-
+            - variables:
+                dim_targets: >-
+                  {% set ns = namespace(targets=[]) %}
+                  {% if is_state('input_boolean.light_1_flur_enabled', 'on') and is_state('light.light_1_flur', 'on') and (state_attr('light.light_1_flur', 'brightness') | int(0)) > 42 %}
+                    {% set ns.targets = ns.targets + ['light.light_1_flur'] %}
+                  {% endif %}
+                  {% if is_state('input_boolean.light_2_flur_enabled', 'on') and is_state('light.light_2_flur', 'on') and (state_attr('light.light_2_flur', 'brightness') | int(0)) > 42 %}
+                    {% set ns.targets = ns.targets + ['light.light_2_flur'] %}
+                  {% endif %}
+                  {% if is_state('input_boolean.light_3_flur_enabled', 'on') and is_state('light.light_3_flur', 'on') and (state_attr('light.light_3_flur', 'brightness') | int(0)) > 42 %}
+                    {% set ns.targets = ns.targets + ['light.light_3_flur'] %}
+                  {% endif %}
+                  {% if is_state('input_boolean.light_4_flur_enabled', 'on') and is_state('light.light_4_flur', 'on') and (state_attr('light.light_4_flur', 'brightness') | int(0)) > 42 %}
+                    {% set ns.targets = ns.targets + ['light.light_4_flur'] %}
+                  {% endif %}
+                  {% if is_state('input_boolean.light_5_flur_enabled', 'on') and is_state('light.light_5_flur', 'on') and (state_attr('light.light_5_flur', 'brightness') | int(0)) > 42 %}
+                    {% set ns.targets = ns.targets + ['light.light_5_flur'] %}
+                  {% endif %}
+                  {% if is_state('input_boolean.light_6_flur_enabled', 'on') and is_state('light.light_6_flur', 'on') and (state_attr('light.light_6_flur', 'brightness') | int(0)) > 42 %}
+                    {% set ns.targets = ns.targets + ['light.light_6_flur'] %}
+                  {% endif %}
+                  {{ ns.targets }}
+            - if:
+                - condition: template
+                  value_template: "{{ dim_targets | length > 0 }}"
+              then:
+                - service: light.turn_on
+                  target:
+                    entity_id: "{{ dim_targets }}"
+                  data:
+                    brightness: 38
+                    transition: 1
         # Fall 2: Zu hell, aber nur wenn jemand da und Licht wirklich an
         - conditions:
             - condition: trigger

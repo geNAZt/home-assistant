@@ -8,7 +8,7 @@ cards:
     quality: medium
     platform: "*"
     ac_rule: false
-    app_url: /local/house-control/embed.html?v=28
+    app_url: /local/house-control/embed.html?v=29
     plan:
       version: 1
       name: Unser Haus (EG)
@@ -734,6 +734,51 @@ cards:
           y: 1.5
           link: { service: homeassistant, id: climate.climate_room_flur }
           sensor: { service: homeassistant, id: sensor.temperature_flur_mean }
+
+      lightGroups:
+        buero_fabian:
+          virtual: light.licht_buero_fabian_virtuell
+          lamps:
+            - { id: buero_fabian.1, label: "1", enable: input_boolean.light_1_buero_fabian_enabled }
+        wohnzimmer:
+          virtual: light.licht_wohnzimmer_virtuell
+          lamps:
+            - { id: wohnzimmer.2, label: "1", enable: input_boolean.light_1_wohnzimmer_enabled }
+            - { id: wohnzimmer.1, label: "2", enable: input_boolean.light_2_wohnzimmer_enabled }
+        kueche:
+          virtual: light.licht_kueche_virtuell
+          lamps:
+            - { id: kueche.1, label: "1", enable: input_boolean.light_1_kueche_enabled }
+            - { id: kueche.2, label: "2", enable: input_boolean.light_2_kueche_enabled }
+            - { id: kueche.3, label: "3", enable: input_boolean.light_3_kueche_enabled }
+        speisekammer:
+          virtual: light.licht_speisekammer_virtuell
+          lamps:
+            - { id: speisekammer.1, label: "1", enable: input_boolean.light_1_speisekammer_enabled }
+            - { id: speisekammer.2, label: "2", enable: input_boolean.light_2_speisekammer_enabled }
+        buero_merja:
+          virtual: light.licht_buero_merja_virtuell
+          lamps:
+            - { id: buero_merja.1, label: "1", enable: input_boolean.light_1_buero_merja_enabled }
+            - { id: buero_merja.2, label: "2", enable: input_boolean.light_2_buero_merja_enabled }
+        schlafzimmer:
+          virtual: light.licht_schlafzimmer_virtuell
+          lamps:
+            - { id: schlafzimmer.1, label: "1", enable: input_boolean.light_1_schlafzimmer_enabled }
+            - { id: schlafzimmer.2, label: "2", enable: input_boolean.light_2_schlafzimmer_enabled }
+        bad:
+          virtual: light.licht_bad_virtuell
+          lamps:
+            - { id: bad.1, label: "1", enable: input_boolean.light_1_bad_enabled }
+        flur:
+          virtual: light.licht_flur_virtuell
+          lamps:
+            - { id: flur.1, label: "1", enable: input_boolean.light_1_flur_enabled }
+            - { id: flur.2, label: "2", enable: input_boolean.light_2_flur_enabled }
+            - { id: flur.3, label: "3", enable: input_boolean.light_3_flur_enabled }
+            - { id: flur.4, label: "4", enable: input_boolean.light_4_flur_enabled }
+            - { id: flur.5, label: "5", enable: input_boolean.light_5_flur_enabled }
+            - { id: flur.6, label: "6", enable: input_boolean.light_6_flur_enabled }
 
       scenes:
         - id: hell

@@ -120,8 +120,12 @@ cards:
         name: Gespeicherte Helligkeit
       - entity: input_number.buero_merja_color_temp
         name: Farbtemperatur (K)
+      - entity: input_boolean.light_1_buero_merja_enabled
+        name: "Lampe 1 Aktiv"
       - entity: light.light_1_buero_merja
         name: "Lampe 1"
+      - entity: input_boolean.light_2_buero_merja_enabled
+        name: "Lampe 2 Aktiv"
       - entity: light.light_2_buero_merja
         name: "Lampe 2"
   - type: entities
@@ -145,6 +149,8 @@ cards:
         name: Gespeicherte Helligkeit
       - entity: input_number.buero_fabian_color_temp
         name: Farbtemperatur (K)
+      - entity: input_boolean.light_1_buero_fabian_enabled
+        name: "Lampe 1 Aktiv"
       - entity: light.light_1_buero_fabian
         name: "Lampe 1"
   - type: entities
@@ -168,16 +174,28 @@ cards:
         name: Gespeicherte Helligkeit
       - entity: input_number.flur_color_temp
         name: Farbtemperatur (K)
+      - entity: input_boolean.light_1_flur_enabled
+        name: "Lampe 1 Aktiv"
       - entity: light.light_1_flur
         name: "Lampe 1"
+      - entity: input_boolean.light_2_flur_enabled
+        name: "Lampe 2 Aktiv"
       - entity: light.light_2_flur
         name: "Lampe 2"
+      - entity: input_boolean.light_3_flur_enabled
+        name: "Lampe 3 Aktiv"
       - entity: light.light_3_flur
         name: "Lampe 3"
+      - entity: input_boolean.light_4_flur_enabled
+        name: "Lampe 4 Aktiv"
       - entity: light.light_4_flur
         name: "Lampe 4"
+      - entity: input_boolean.light_5_flur_enabled
+        name: "Lampe 5 Aktiv"
       - entity: light.light_5_flur
         name: "Lampe 5"
+      - entity: input_boolean.light_6_flur_enabled
+        name: "Lampe 6 Aktiv"
       - entity: light.light_6_flur
         name: "Lampe 6"
   - type: entities
@@ -201,10 +219,16 @@ cards:
         name: Gespeicherte Helligkeit
       - entity: input_number.kueche_color_temp
         name: Farbtemperatur (K)
+      - entity: input_boolean.light_1_kueche_enabled
+        name: "Lampe 1 Aktiv"
       - entity: light.light_1_kueche
         name: "Lampe 1"
+      - entity: input_boolean.light_2_kueche_enabled
+        name: "Lampe 2 Aktiv"
       - entity: light.light_2_kueche
         name: "Lampe 2"
+      - entity: input_boolean.light_3_kueche_enabled
+        name: "Lampe 3 Aktiv"
       - entity: light.light_3_kueche
         name: "Lampe 3"
   - type: entities
@@ -228,8 +252,12 @@ cards:
         name: Gespeicherte Helligkeit
       - entity: input_number.speisekammer_color_temp
         name: Farbtemperatur (K)
+      - entity: input_boolean.light_1_speisekammer_enabled
+        name: "Lampe 1 Aktiv"
       - entity: light.light_1_speisekammer
         name: "Lampe 1"
+      - entity: input_boolean.light_2_speisekammer_enabled
+        name: "Lampe 2 Aktiv"
       - entity: light.light_2_speisekammer
         name: "Lampe 2"
   - type: entities
@@ -253,8 +281,12 @@ cards:
         name: Gespeicherte Helligkeit
       - entity: input_number.schlafzimmer_color_temp
         name: Farbtemperatur (K)
+      - entity: input_boolean.light_1_schlafzimmer_enabled
+        name: "Lampe 1 Aktiv"
       - entity: light.light_1_schlafzimmer
         name: "Lampe 1"
+      - entity: input_boolean.light_2_schlafzimmer_enabled
+        name: "Lampe 2 Aktiv"
       - entity: light.light_2_schlafzimmer
         name: "Lampe 2"
   - type: entities
@@ -278,5 +310,7 @@ cards:
         name: Gespeicherte Helligkeit
       - entity: input_number.bad_color_temp
         name: Farbtemperatur (K)
+      - entity: input_boolean.light_1_bad_enabled
+        name: "Lampe 1 Aktiv"
       - entity: light.light_1_bad
         name: "Lampe 1"

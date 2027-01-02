@@ -86,17 +86,27 @@
             - condition: state
               entity_id: light.speisekammer_lights
               state: "on"
-            - condition: template
-              value_template: >-
-                {{ (state_attr('light.speisekammer_lights', 'brightness') | int(0)) > 42 }}
           sequence:
-            - service: light.turn_on
-              target:
-                entity_id: light.speisekammer_lights
-              data:
-                brightness: 38
-                transition: 1
-
+            - variables:
+                dim_targets: >-
+                  {% set ns = namespace(targets=[]) %}
+                  {% if is_state('input_boolean.light_1_speisekammer_enabled', 'on') and is_state('light.light_1_speisekammer', 'on') and (state_attr('light.light_1_speisekammer', 'brightness') | int(0)) > 42 %}
+                    {% set ns.targets = ns.targets + ['light.light_1_speisekammer'] %}
+                  {% endif %}
+                  {% if is_state('input_boolean.light_2_speisekammer_enabled', 'on') and is_state('light.light_2_speisekammer', 'on') and (state_attr('light.light_2_speisekammer', 'brightness') | int(0)) > 42 %}
+                    {% set ns.targets = ns.targets + ['light.light_2_speisekammer'] %}
+                  {% endif %}
+                  {{ ns.targets }}
+            - if:
+                - condition: template
+                  value_template: "{{ dim_targets | length > 0 }}"
+              then:
+                - service: light.turn_on
+                  target:
+                    entity_id: "{{ dim_targets }}"
+                  data:
+                    brightness: 38
+                    transition: 1
         # Fall 2: Zu hell, aber nur wenn jemand da und Licht wirklich an
         - conditions:
             - condition: trigger

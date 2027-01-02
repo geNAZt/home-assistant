@@ -337,6 +337,7 @@ class HouseControlCard extends HTMLElement {
     this._lights = new Map((plan.lights || []).filter(haLink).map((l) => [l.id, l]));
     this._acs = new Map((plan.acs || []).filter(haLink).map((a) => [a.id, a]));
     this._covers = new Map((plan.covers || []).filter((c) => c && c.id && c.cover).map((c) => [c.id, c]));
+    this._lightGroups = (plan.lightGroups && typeof plan.lightGroups === 'object') ? plan.lightGroups : {};
     this._watched = new Set();
     for (const l of this._lights.values()) this._watched.add(haLink(l));
     for (const a of this._acs.values()) {
@@ -347,6 +348,10 @@ class HouseControlCard extends HTMLElement {
       this._watched.add(c.cover);
       if (c.auto) this._watched.add(c.auto);
       if (c.manual) this._watched.add(c.manual);
+    }
+    for (const g of Object.values(this._lightGroups)) {
+      if (g?.virtual) this._watched.add(g.virtual);
+      for (const lp of g?.lamps || []) if (lp?.enable) this._watched.add(lp.enable);
     }
     this._render();
   }
@@ -647,6 +652,30 @@ class HouseControlCard extends HTMLElement {
       }
       return;
     }
+    if (kind === 'vlight') {
+      const grp = this._lightGroups?.[id];
+      if (!grp?.virtual || !this._hass) return;
+      if (patch?.on === false) {
+        await this._hass.callService('light', 'turn_off', { entity_id: grp.virtual });
+        return;
+      }
+      const data = { entity_id: grp.virtual };
+      if (typeof patch?.brightness === 'number' && Number.isFinite(patch.brightness)) {
+        data.brightness_pct = clamp(Math.round(patch.brightness * 100), 1, 100);
+      }
+      if (typeof patch?.temp === 'number' && Number.isFinite(patch.temp)) {
+        data.color_temp_kelvin = clamp(Math.round(patch.temp), 2200, 6500);
+      }
+      await this._hass.callService('light', 'turn_on', data);
+      return;
+    }
+    if (kind === 'lamp_enable') {
+      const grp = this._lightGroups?.[id];
+      const lp = grp?.lamps?.find((x) => x.id === patch?.lampId);
+      if (!lp?.enable || !this._hass) return;
+      await this._hass.callService('input_boolean', patch.enabled ? 'turn_on' : 'turn_off', { entity_id: lp.enable });
+      return;
+    }
     // Only devices of this card's plan, only their own linked entity, only known fields.
     if (kind !== 'light' && kind !== 'ac') return;
     const cfg = kind === 'light' ? this._lights.get(id) : this._acs.get(id);
@@ -725,8 +754,28 @@ class HouseControlCard extends HTMLElement {
         manualTs,
       };
     }
+    const lightGroups = {};
+    for (const [room, grp] of Object.entries(this._lightGroups || {})) {
+      if (!grp?.virtual) continue;
+      const vs = states[grp.virtual];
+      const modes = vs?.attributes?.supported_color_modes || [];
+      const b = num(vs?.attributes?.brightness);
+      const k = num(vs?.attributes?.color_temp_kelvin);
+      lightGroups[room] = {
+        on: vs?.state === 'on',
+        brightness: b !== null ? clamp(b / 255, 0.02, 1) : (vs?.state === 'on' ? 1 : 0),
+        temp: k !== null ? clamp(k, 2200, 6500) : 3000,
+        canDim: modes.some((m) => m !== 'onoff'),
+        canTemp: modes.includes('color_temp'),
+        lamps: (grp.lamps || []).map((lp) => ({
+          id: lp.id,
+          label: lp.label || '',
+          enabled: lp.enable ? (states[lp.enable]?.state === 'on') : true,
+        })),
+      };
+    }
     for (const id of this._watched) this._seen.set(id, states[id]);
-    this._send('applyRemote', { lights, acs, features, covers });
+    this._send('applyRemote', { lights, acs, features, covers, lightGroups });
   }
 }
 
