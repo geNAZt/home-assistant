@@ -13,7 +13,7 @@ cards:
       version: 1
       name: Unser Haus (EG)
       wallHeight: 2.75
-      interiorWallHeight: 2.74
+      interiorWallHeight: 2.75
       camera:
         azimuth: 35
         elevation: 62
