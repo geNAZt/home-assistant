@@ -21016,6 +21016,8 @@ function Wd(e, t, n, {
       patch
     })
   }
+  window.__cvSend = cvSend;
+  window.__cvState = cvState;
 
   function cvFmtCd(sec) {
     let m = Math.floor(sec / 60),
@@ -21171,7 +21173,7 @@ function Wd(e, t, n, {
         obj.cur.scale.y = frac * obj.winH
       }
     }
-    cvSyncBadges(), cvOpenId && cvRenderSheet(), Ie(2);
+    cvSyncBadges(), cvOpenId && cvRenderSheet(), window.__miniRefresh?.(), Ie(2);
   };
   if (window.__pendingCovers) window.__applyCovers(window.__pendingCovers);
   let N = [...[...C.values()].map(e => e.hit), ...[...M.values()].map(e => e.hit), ...cvHits, ...x.floors];
@@ -24520,30 +24522,148 @@ async function rm() {
       t === `escape` ? _(`close`) : t === `agent` ? _(`openAgent`) : g ? _(`openSettings`) : m(e)
     }
   });
+  let miniEl = document.createElement(`div`);
+  miniEl.className = `mini-ctrl hidden`;
+  em.appendChild(miniEl);
+  let miniTarget = null,
+    miniTempMode = !1;
+  let placeMini = () => {
+    let p = window.__lastPtr || {
+      x: window.innerWidth / 2,
+      y: window.innerHeight / 2
+    };
+    requestAnimationFrame(() => {
+      let r = miniEl.getBoundingClientRect(),
+        w = r.width || 220,
+        h = r.height || 46;
+      let lx = p.x - w / 2,
+        ly = p.y - h - 14;
+      if (ly < 10) ly = p.y + 16;
+      lx = Math.max(10, Math.min(lx, window.innerWidth - w - 10));
+      ly = Math.max(10, Math.min(ly, window.innerHeight - h - 10));
+      miniEl.style.left = `${Math.round(lx)}px`, miniEl.style.top = `${Math.round(ly)}px`
+    })
+  };
+  let closeMini = () => {
+    miniTarget = null, miniTempMode = !1, miniEl.classList.add(`hidden`)
+  };
+  let svgBulb = `<svg viewBox="0 0 24 24" width="17" height="17" fill="currentColor"><path d="M12 2a7 7 0 0 0-4 12.74V17a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1v-2.26A7 7 0 0 0 12 2zm-2 18h4v1a1 1 0 0 1-1 1h-2a1 1 0 0 1-1-1v-1z"/></svg>`;
+  let svgTherm = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M14 14.76V3.5a2.5 2.5 0 0 0-5 0v11.26a4.5 4.5 0 1 0 5 0z"/></svg>`;
+  let svgFlame = `<svg viewBox="0 0 24 24" width="17" height="17" fill="currentColor"><path d="M12 2c.5 4-3 6-3 10a4 4 0 0 0 8 0c0-3-2-5-2-7 2 1 5 4 5 8a8 8 0 1 1-16 0c0-4.5 4-7.5 8-11z"/></svg>`;
+  let svgUp = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg>`;
+  let svgStop = `<svg viewBox="0 0 24 24" width="12" height="12" fill="currentColor"><rect x="4" y="4" width="16" height="16" rx="2.5"/></svg>`;
+  let svgDown = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M19 12l-7 7-7-7"/></svg>`;
+  let svgAuto = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v3m0 12v3M3 12h3m12 0h3M5.6 5.6l2.1 2.1m8.6 8.6 2.1 2.1m0-12.8-2.1 2.1M7.7 16.3l-2.1 2.1"/><circle cx="12" cy="12" r="3"/></svg>`;
+  let renderMini = () => {
+    if (!miniTarget) {
+      miniEl.classList.add(`hidden`);
+      return
+    }
+    miniEl.classList.remove(`hidden`);
+    let {
+      kind,
+      id
+    } = miniTarget;
+    if (kind === `light`) {
+      let cfg = n.lightCfg.get(id),
+        st = n.state.lights[id];
+      if (!cfg || !st) return closeMini();
+      let caps = cfg.capabilities || [],
+        canDim = caps.includes(`brightness`),
+        canTemp = caps.includes(`temp`);
+      let briPct = Math.round((st.on ? (st.brightness ?? 1) : 0) * 100);
+      let tempPct = Math.round((((st.temp ?? 3000) - 2200) / (6500 - 2200)) * 100);
+      miniEl.innerHTML = `<button type="button" class="mc-btn mc-pwr ${st.on ? `on` : ``}" title="An/Aus">${svgBulb}</button>`
+        + (canDim ? (miniTempMode && canTemp
+          ? `<div class="mc-bar mc-temp"><div class="mc-thumb" style="left:${Math.max(4, Math.min(96, tempPct))}%"></div></div>`
+          : `<div class="mc-bar"><div class="mc-fill" style="width:${briPct}%"></div></div>`) : ``)
+        + (canTemp ? `<button type="button" class="mc-btn ${miniTempMode ? `active` : ``}" title="Farbtemperatur">${svgTherm}</button>` : ``);
+      miniEl.querySelector(`.mc-pwr`).onclick = () => n.toggleLight(id);
+      let tempBtn = miniEl.querySelector(`[title="Farbtemperatur"]`);
+      if (tempBtn) tempBtn.onclick = () => {
+        miniTempMode = !miniTempMode, renderMini()
+      };
+      let bar = miniEl.querySelector(`.mc-bar`);
+      if (bar) {
+        let applyVal = ev => {
+          let r = bar.getBoundingClientRect(),
+            f = Math.max(0, Math.min(1, (ev.clientX - r.left) / r.width));
+          if (miniTempMode && canTemp) {
+            let k = Math.round(2200 + f * (6500 - 2200));
+            n.setLight(id, {
+              on: !0,
+              temp: k
+            });
+          } else {
+            let b = Math.max(.02, f);
+            n.setLight(id, {
+              on: !0,
+              brightness: b
+            });
+          }
+        };
+        bar.onpointerdown = ev => {
+          ev.stopPropagation(), bar.setPointerCapture(ev.pointerId), applyVal(ev);
+          bar.onpointermove = mv => mv.buttons && applyVal(mv);
+          bar.onpointerup = () => {
+            bar.onpointermove = null
+          };
+        };
+      }
+    } else if (kind === `ac`) {
+      let st = n.state.acs[id];
+      if (!st) return closeMini();
+      let tgt = (st.target ?? 21).toFixed(1).replace(`.`, `,`);
+      miniEl.innerHTML = `<div class="mc-step"><button type="button" class="mc-m" title="Kälter">−</button><span class="mc-t">${tgt}</span><button type="button" class="mc-p" title="Wärmer">+</button></div>`
+        + `<button type="button" class="mc-btn mc-heat ${st.on ? `on` : ``}" title="Heizen An/Aus">${svgFlame}</button>`;
+      miniEl.querySelector(`.mc-m`).onclick = () => n.setAC(id, {
+        target: Math.max(15, (st.target ?? 21) - .5)
+      });
+      miniEl.querySelector(`.mc-p`).onclick = () => n.setAC(id, {
+        target: Math.min(28, (st.target ?? 21) + .5)
+      });
+      miniEl.querySelector(`.mc-heat`).onclick = () => n.setAC(id, {
+        on: !st.on,
+        mode: `heat`
+      });
+    } else if (kind === `cover`) {
+      let st = (window.__cvState && window.__cvState[id]) || {
+        position: 0,
+        auto: !0
+      };
+      miniEl.innerHTML = `<button type="button" class="mc-btn" data-a="open" title="Hoch">${svgUp}</button>`
+        + `<button type="button" class="mc-btn" data-a="stop" title="Stopp">${svgStop}</button>`
+        + `<button type="button" class="mc-btn" data-a="close" title="Runter">${svgDown}</button>`
+        + `<button type="button" class="mc-btn mc-auto ${st.auto ? `on` : ``}" title="Automatik An/Aus">${svgAuto}</button>`;
+      miniEl.querySelectorAll(`[data-a]`).forEach(b => b.onclick = () => window.__cvSend?.(id, {
+        action: b.dataset.a
+      }));
+      miniEl.querySelector(`.mc-auto`).onclick = () => {
+        let nv = !st.auto;
+        st.auto = nv, window.__cvSend?.(id, {
+          auto: nv
+        }), renderMini()
+      };
+    }
+  };
+  miniEl.addEventListener(`pointerdown`, ev => ev.stopPropagation());
+  window.__miniRefresh = () => miniTarget && renderMini();
+  n.on(() => miniTarget && renderMini());
   try {
     i = Wd(a.canvas, e, n, {
       onHover: a.showTooltip,
       onPick(e) {
-        let place = el => {
-          if (!el) return;
-          let p = window.__lastPtr || {
-            x: window.innerWidth / 2,
-            y: window.innerHeight / 2
-          };
-          requestAnimationFrame(() => {
-            let r = el.getBoundingClientRect(),
-              w = r.width || 340,
-              h = r.height || 280;
-            let lx = p.x + 14,
-              ly = p.y + 14;
-            if (lx + w > window.innerWidth - 12) lx = p.x - w - 14;
-            if (ly + h > window.innerHeight - 12) ly = p.y - h - 14;
-            lx = Math.max(12, Math.min(lx, window.innerWidth - w - 12));
-            ly = Math.max(12, Math.min(ly, window.innerHeight - h - 12));
-            el.style.left = `${Math.round(lx)}px`, el.style.top = `${Math.round(ly)}px`
-          })
-        };
-        e && (e.kind === `cover` ? (a.closeSheet(), window.__openCoverSheet?.(e.id), place(document.querySelector(`.cover-sheet`))) : e.kind === `light` ? (window.__closeCoverSheet?.(), v(`light`), n.lightCfg.get(e.id)?.type === `tree` ? (a.closeSheet(), n.toggleLight(e.id)) : (a.openSheet(e), place(document.querySelector(`.sheet`)))) : e.kind === `ac` ? (window.__closeCoverSheet?.(), a.openSheet(e), place(document.querySelector(`.sheet`))) : e.kind === `room` && (a.closeSheet(), window.__closeCoverSheet?.()))
+        if (!e || e.kind === `room`) return closeMini();
+        if (e.kind === `light` && n.lightCfg.get(e.id)?.type === `tree`) {
+          closeMini(), v(`light`), n.toggleLight(e.id);
+          return
+        }
+        if (e.kind === `light` || e.kind === `ac` || e.kind === `cover`) {
+          miniTempMode = !1, miniTarget = {
+            kind: e.kind,
+            id: e.id
+          }, renderMini(), placeMini();
+        }
       }
     })
   } catch (e) {
@@ -24737,20 +24857,62 @@ html.embed .panel > .rooms { margin-top: 0; }
 html.embed .panel { display: none !important; }
 html.embed .stage { inset: 0 !important; height: 100% !important; }
 html.embed .stage canvas { -webkit-mask-image: none !important; mask-image: none !important; }
-html.embed .sheet {
-  right: auto !important; bottom: auto !important;
-  width: min(255px, calc(100% - 20px)) !important;
-  max-height: calc(100% - 24px);
-  background: rgba(14, 18, 28, 0.93);
-  -webkit-backdrop-filter: blur(22px) saturate(130%);
-  backdrop-filter: blur(22px) saturate(130%);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  border-radius: 16px;
-  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.6);
-  padding: 12px !important;
-  overflow-y: auto;
-  font-size: 12px;
+html.embed .sheet, .cover-sheet { display: none !important; }
+.mini-ctrl {
+  position: absolute; z-index: 20; left: 16px; top: 16px;
+  display: inline-flex; align-items: center; gap: 6px;
+  height: 46px; padding: 6px;
+  border-radius: 14px;
+  background: rgba(20, 22, 28, 0.92);
+  -webkit-backdrop-filter: blur(20px) saturate(130%);
+  backdrop-filter: blur(20px) saturate(130%);
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.6);
+  color: #f1f3f8;
+  font: 600 13px/1 system-ui, -apple-system, sans-serif;
+  transition: opacity .14s ease, transform .14s ease;
 }
+.mini-ctrl.hidden { opacity: 0; pointer-events: none; transform: scale(.94); }
+.mc-btn {
+  width: 34px; height: 34px; border-radius: 10px; border: 0;
+  display: grid; place-items: center; cursor: pointer;
+  background: rgba(255, 255, 255, 0.09); color: rgba(241, 243, 248, 0.78);
+  transition: background .15s, color .15s;
+}
+.mc-btn:hover { background: rgba(255, 255, 255, 0.18); color: #fff; }
+.mc-btn.mc-pwr.on { background: rgba(245, 158, 11, 0.26); color: #fbbf24; }
+.mc-btn.mc-heat.on { background: rgba(255, 120, 45, 0.28); color: #ff9248; }
+.mc-btn.mc-auto.on { background: rgba(59, 130, 246, 0.28); color: #7cb5ff; }
+.mc-btn.active { background: rgba(255, 255, 255, 0.24); color: #fff; }
+.mc-bar {
+  position: relative; width: 136px; height: 34px; border-radius: 10px;
+  background: rgba(245, 158, 11, 0.18); overflow: hidden;
+  cursor: ew-resize; touch-action: none;
+}
+.mc-fill {
+  position: absolute; inset: 0 auto 0 0; border-radius: 10px;
+  background: #f59e0b; pointer-events: none;
+}
+.mc-bar.mc-temp {
+  background: linear-gradient(90deg, #ff9d3b 0%, #fff4e0 52%, #a6d0ff 100%);
+}
+.mc-thumb {
+  position: absolute; top: 3px; bottom: 3px; width: 6px; margin-left: -3px;
+  border-radius: 4px; background: #14161c; box-shadow: 0 0 0 1.5px #fff;
+  pointer-events: none;
+}
+.mc-step {
+  display: inline-flex; align-items: center; gap: 2px;
+  height: 34px; padding: 0 4px; border-radius: 10px;
+  background: rgba(255, 255, 255, 0.08);
+}
+.mc-step button {
+  width: 28px; height: 28px; border: 0; border-radius: 8px;
+  background: transparent; color: #f1f3f8; font-size: 16px; font-weight: 600;
+  cursor: pointer; display: grid; place-items: center;
+}
+.mc-step button:hover { background: rgba(255, 255, 255, 0.14); }
+.mc-step .mc-t { min-width: 36px; text-align: center; font-variant-numeric: tabular-nums; font-size: 13px; }
 html.embed .sheet .sheet-head { gap: 8px; margin-bottom: 6px; }
 html.embed .sheet .sheet-title { font-size: 14px !important; }
 html.embed .sheet .sheet-sub { font-size: 11px !important; }
