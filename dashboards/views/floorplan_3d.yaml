@@ -299,7 +299,7 @@ cards:
           to: [9.22, 12.35]
           height: 2.31
           lock: lock.home
-          openButton: button.home_unlatch_2
+          openButton: input_button.snapper_door
 
       furniture:
         # Büro Fabian (NW — exakt nach Fotos: Kommode NW, Workstation Nord, Schrank NO, Beistelltisch Ost, Tagesbett SO)

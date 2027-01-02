@@ -667,7 +667,7 @@ class HouseControlCard extends HTMLElement {
       } else if (patch?.action === 'unlock') {
         await this._hass.callService('lock', 'unlock', { entity_id: cfg.lock });
       } else if (patch?.action === 'open') {
-        if (cfg.openButton) await this._hass.callService('button', 'press', { entity_id: cfg.openButton });
+        if (cfg.openButton) await this._hass.callService(cfg.openButton.split('.')[0], 'press', { entity_id: cfg.openButton });
         else await this._hass.callService('lock', 'open', { entity_id: cfg.lock });
       }
       return;
