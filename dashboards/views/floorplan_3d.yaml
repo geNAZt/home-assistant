@@ -8,7 +8,7 @@ cards:
     quality: medium
     platform: "*"
     ac_rule: false
-    app_url: /local/house-control/embed.html?v=22
+    app_url: /local/house-control/embed.html?v=23
     plan:
       version: 1
       name: Unser Haus (EG)
@@ -468,14 +468,14 @@ cards:
           capabilities: [brightness, temp]
           link: { service: homeassistant, id: light.light_1_buero_fabian }
 
-        # Wohnzimmer (Mitte-West — 2 Decken-Lichtleisten an Nord- & Südwand + Weihnachtsbaum SW)
+        # Wohnzimmer (Mitte-West — 2 Decken-Lichtleisten an Nord- & Südwand, beide 4.45 m lang + Weihnachtsbaum)
         - id: wohnzimmer.1
           name: Wohnzimmer Nord
           room: wohnzimmer
           type: strip
-          pos: [5.38, 3.08]
+          pos: [5.38, 3.15]
           y: 2.7
-          length: 4.3
+          length: 4.45
           rot: 0
           capabilities: [brightness, temp]
           link: { service: homeassistant, id: light.light_2_wohnzimmer }
@@ -483,9 +483,9 @@ cards:
           name: Wohnzimmer Süd
           room: wohnzimmer
           type: strip
-          pos: [5.38, 6.82]
+          pos: [5.38, 6.78]
           y: 2.7
-          length: 4.3
+          length: 4.45
           rot: 0
           capabilities: [brightness, temp]
           link: { service: homeassistant, id: light.light_1_wohnzimmer }
