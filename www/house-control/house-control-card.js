@@ -337,6 +337,7 @@ class HouseControlCard extends HTMLElement {
     this._lights = new Map((plan.lights || []).filter(haLink).map((l) => [l.id, l]));
     this._acs = new Map((plan.acs || []).filter(haLink).map((a) => [a.id, a]));
     this._covers = new Map((plan.covers || []).filter((c) => c && c.id && c.cover).map((c) => [c.id, c]));
+    this._doors = new Map((plan.doors || []).filter((d) => d && d.id && d.lock).map((d) => [d.id, d]));
     this._lightGroups = (plan.lightGroups && typeof plan.lightGroups === 'object') ? plan.lightGroups : {};
     this._watched = new Set();
     for (const l of this._lights.values()) this._watched.add(haLink(l));
@@ -354,6 +355,9 @@ class HouseControlCard extends HTMLElement {
     for (const g of Object.values(this._lightGroups)) {
       if (g?.virtual) this._watched.add(g.virtual);
       for (const lp of g?.lamps || []) if (lp?.enable) this._watched.add(lp.enable);
+    }
+    for (const d of this._doors.values()) {
+      if (d.lock) this._watched.add(d.lock);
     }
     this._watched.add('sun.sun');
     this._render();
@@ -655,6 +659,19 @@ class HouseControlCard extends HTMLElement {
       }
       return;
     }
+    if (kind === 'door') {
+      const cfg = this._doors?.get(id);
+      if (!cfg || !this._hass) return;
+      if (patch?.action === 'lock') {
+        await this._hass.callService('lock', 'lock', { entity_id: cfg.lock });
+      } else if (patch?.action === 'unlock') {
+        await this._hass.callService('lock', 'unlock', { entity_id: cfg.lock });
+      } else if (patch?.action === 'open') {
+        if (cfg.openButton) await this._hass.callService('button', 'press', { entity_id: cfg.openButton });
+        else await this._hass.callService('lock', 'open', { entity_id: cfg.lock });
+      }
+      return;
+    }
     if (kind === 'vlight') {
       const grp = this._lightGroups?.[id];
       if (!grp?.virtual || !this._hass) return;
@@ -781,13 +798,19 @@ class HouseControlCard extends HTMLElement {
         })),
       };
     }
+    const doors = {};
+    for (const [id, cfg] of this._doors || []) {
+      const s = states[cfg.lock];
+      if (!all && s === this._seen.get(cfg.lock)) continue;
+      doors[id] = { state: s?.state || 'unknown' };
+    }
     const sunState = states['sun.sun'];
     const sun = (sunState && !offline(sunState)) ? {
       azimuth: num(sunState.attributes?.azimuth) ?? 180,
       elevation: num(sunState.attributes?.elevation) ?? -20,
     } : null;
     for (const id of this._watched) this._seen.set(id, states[id]);
-    this._send('applyRemote', { lights, acs, features, covers, lightGroups, sun });
+    this._send('applyRemote', { lights, acs, features, covers, lightGroups, doors, sun });
   }
 }
 

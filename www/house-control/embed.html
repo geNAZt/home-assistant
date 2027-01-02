@@ -90,6 +90,10 @@
         window.__pendingSun = d0.sun;
         if (typeof window.__applySun === 'function') window.__applySun(d0.sun);
       }
+      if (d0.doors) {
+        window.__pendingDoors = Object.assign(window.__pendingDoors || {}, d0.doors);
+        if (typeof window.__applyDoors === 'function') window.__applyDoors(d0.doors);
+      }
     }
     var fn = window.house && window.house[e.data.fn];
     if (typeof fn === 'function') fn.apply(null, e.data.args || []);
@@ -242,6 +246,7 @@ function p(n) {
     rooms: a,
     openings: s,
     covers: n.covers || [],
+    doors: n.doors || [],
     furniture: n.furniture || [],
     lights: c,
     acs: l,
@@ -21003,6 +21008,13 @@ function Wd(e, t, n, {
         r = fe.z >= -1 && fe.z <= 1;
       b.el.style.display = r ? `` : `none`, r && (b.el.style.transform = `translate3d(${t.toFixed(1)}px,${n.toFixed(1)}px,0) translate(-50%,-50%)`)
     }
+    for (let b of drBadges || []) {
+      fe.copy(b.pos).project(d);
+      let t = (fe.x * .5 + .5) * se,
+        n = (-fe.y * .5 + .5) * ce,
+        r = fe.z >= -1 && fe.z <= 1;
+      b.el.style.display = r ? `` : `none`, r && (b.el.style.transform = `translate3d(${t.toFixed(1)}px,${n.toFixed(1)}px,0) translate(-50%,-50%)`)
+    }
   }
   tbSync();
   let cvMap = new Map,
@@ -21190,7 +21202,108 @@ function Wd(e, t, n, {
     cvSyncBadges(), cvOpenId && cvRenderSheet(), window.__miniRefresh?.(), L = Math.max(L, 2), Ie(2);
   };
   if (window.__pendingCovers) window.__applyCovers(window.__pendingCovers);
-  let N = [...[...C.values()].map(e => e.hit), ...[...M.values()].map(e => e.hit), ...cvHits, ...x.floors];
+  let drHits = [],
+    drBadges = [],
+    drState = {},
+    drLeds = new Map;
+  window.__drState = drState;
+  window.__drSend = (id, patch) => window.webkit?.messageHandlers?.house?.postMessage({
+    type: `command`,
+    kind: `door`,
+    id,
+    patch
+  });
+  let drMatFrame = Y(`#242933`, {
+      rough: .5,
+      metal: .25
+    }),
+    drMatLeaf = Y(`#333a47`, {
+      rough: .45,
+      metal: .2
+    }),
+    drMatGlass = Y(`#4c6fa8`, {
+      rough: .12,
+      metal: .1,
+      opacity: .55
+    }),
+    drMatHandle = Y(`#d5dae2`, {
+      rough: .2,
+      metal: .9
+    });
+  for (let c of t.doors || []) {
+    let dx = c.to[0] - c.from[0],
+      dz = c.to[1] - c.from[1],
+      len = Math.max(.6, Math.hypot(dx, dz)),
+      cx = (c.from[0] + c.to[0]) / 2,
+      cz = (c.from[1] + c.to[1]) / 2,
+      dh = c.height ?? 2.31,
+      rotY = Math.abs(dx) >= Math.abs(dz) ? 0 : Math.PI / 2;
+    let grp = new nr;
+    grp.position.set(cx, 0, cz), grp.rotation.y = rotY;
+    let leaf = Z(X(len - .06, dh - .04, .09, drMatLeaf, {
+      r: .008
+    }), 0, .02, .05);
+    leaf.castShadow = !0, leaf.receiveShadow = !0, grp.add(leaf);
+    grp.add(Z(X(.06, dh, .14, drMatFrame, {
+      r: .006
+    }), -(len / 2 - .03), 0, .05));
+    grp.add(Z(X(.06, dh, .14, drMatFrame, {
+      r: .006
+    }), len / 2 - .03, 0, .05));
+    grp.add(Z(X(len, .06, .14, drMatFrame, {
+      r: .006
+    }), 0, dh - .06, .05));
+    grp.add(Z(X(.18, dh * .68, .105, drMatGlass, {
+      r: .004
+    }), -len * .16, dh * .18, .05));
+    grp.add(Z(pu(.014, .014, .95, drMatHandle, 10), len * .28, .82, .12));
+    grp.add(Z(pu(.014, .014, .95, drMatHandle, 10), len * .28, .82, -.02));
+    let ledMat = new ca({
+      color: `#34c773`,
+      emissive: `#34c773`,
+      emissiveIntensity: 1.2,
+      roughness: .3
+    });
+    grp.add(Z(X(.04, .08, .11, ledMat, {
+      r: .006
+    }), len * .36, 1.08, .05));
+    drLeds.set(c.id, ledMat);
+    let hit = new ji(new Wi(len + .25, dh + .25, .6), new yi);
+    hit.position.set(0, dh / 2, .05), hit.visible = !1, hit.userData = {
+      kind: `door`,
+      id: c.id
+    }, grp.add(hit);
+    u.add(grp), drHits.push(hit);
+    let el = document.createElement(`button`);
+    el.type = `button`, el.className = `door-badge`, el.textContent = `🔒`;
+    el.addEventListener(`pointerdown`, ev => ev.stopPropagation());
+    el.addEventListener(`click`, ev => {
+      ev.stopPropagation(), i?.({
+        kind: `door`,
+        id: c.id
+      })
+    });
+    tbLayer.appendChild(el);
+    drBadges.push({
+      id: c.id,
+      pos: new W(cx, dh + .25, cz),
+      el
+    });
+  }
+  window.__applyDoors = data => {
+    if (!data) return;
+    for (let [id, st] of Object.entries(data)) {
+      drState[id] = st;
+      let locked = st.state === `locked`;
+      let lm = drLeds.get(id);
+      if (lm) lm.color.set(locked ? `#34c773` : `#ff9b4a`), lm.emissive.set(locked ? `#34c773` : `#ff9b4a`);
+      let b = drBadges.find(x => x.id === id);
+      if (b) b.el.className = `door-badge ${locked ? `locked` : `unlocked`}`, b.el.textContent = locked ? `🔒` : `🔓`;
+    }
+    window.__miniRefresh?.(), tbProject(), Ie(2);
+  };
+  if (window.__pendingDoors) window.__applyDoors(window.__pendingDoors);
+  let N = [...[...C.values()].map(e => e.hit), ...[...M.values()].map(e => e.hit), ...cvHits, ...drHits, ...x.floors];
   let hemi = new ja(9348863, 724503, .42);
   u.add(hemi);
   let P = new Xa(11124991, .6);
@@ -24602,6 +24715,9 @@ async function rm() {
   let svgStop = `<svg viewBox="0 0 24 24" width="12" height="12" fill="currentColor"><rect x="4" y="4" width="16" height="16" rx="2.5"/></svg>`;
   let svgDown = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M19 12l-7 7-7-7"/></svg>`;
   let svgAuto = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v3m0 12v3M3 12h3m12 0h3M5.6 5.6l2.1 2.1m8.6 8.6 2.1 2.1m0-12.8-2.1 2.1M7.7 16.3l-2.1 2.1"/><circle cx="12" cy="12" r="3"/></svg>`;
+  let svgLock = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>`;
+  let svgUnlock = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.6-1.7"/></svg>`;
+  let svgDoorOpen = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 4h3a2 2 0 0 1 2 2v14"/><path d="M2 20h3"/><path d="M13 20h9"/><path d="M10 12v.01"/><path d="M13 4.562v16.157a1 1 0 0 1-1.242.97L5 20V5.562a2 2 0 0 1 1.515-1.94l4-1A2 2 0 0 1 13 4.561Z"/></svg>`;
   let renderMini = () => {
     if (!miniTarget) {
       miniEl.classList.add(`hidden`);
@@ -24776,6 +24892,20 @@ async function rm() {
           auto: nv
         }), renderMini()
       };
+    } else if (kind === `door`) {
+      let st = (window.__drState && window.__drState[id]) || {
+          state: `unknown`
+        },
+        locked = st.state === `locked`,
+        unlocked = st.state === `unlocked`;
+      miniEl.innerHTML = `<div class="mc-row">`
+        + `<button type="button" class="mc-btn mc-lock ${locked ? `on` : ``}" data-da="lock" title="Abschließen">${svgLock}</button>`
+        + `<button type="button" class="mc-btn mc-unlock ${unlocked ? `on` : ``}" data-da="unlock" title="Aufschließen">${svgUnlock}</button>`
+        + `<button type="button" class="mc-btn mc-open" data-da="open" title="Tür öffnen">${svgDoorOpen}</button>`
+        + `</div>`;
+      miniEl.querySelectorAll(`[data-da]`).forEach(b => b.onclick = () => window.__drSend?.(id, {
+        action: b.dataset.da
+      }));
     }
   };
   miniEl.addEventListener(`pointerdown`, ev => ev.stopPropagation());
@@ -24790,7 +24920,7 @@ async function rm() {
           closeMini(), v(`light`), n.toggleLight(e.id);
           return
         }
-        if (e.kind === `light` || e.kind === `ac` || e.kind === `cover`) {
+        if (e.kind === `light` || e.kind === `ac` || e.kind === `cover` || e.kind === `door`) {
           miniTempMode = !1, miniTarget = {
             kind: e.kind,
             id: e.id
@@ -25025,6 +25155,22 @@ html.embed .sheet, .cover-sheet { display: none !important; }
 .mc-btn.mc-pwr.on { background: rgba(245, 158, 11, 0.26); color: #fbbf24; }
 .mc-btn.mc-heat.on { background: rgba(255, 120, 45, 0.28); color: #ff9248; }
 .mc-btn.mc-auto.on { background: rgba(59, 130, 246, 0.28); color: #7cb5ff; }
+.mc-btn.mc-lock.on { background: rgba(52, 199, 115, 0.28); color: #5ee695; }
+.mc-btn.mc-unlock.on { background: rgba(245, 158, 11, 0.28); color: #fbbf24; }
+.mc-btn.mc-open:hover { background: rgba(59, 130, 246, 0.3); color: #93c5fd; }
+.door-badge {
+  position: absolute; top: 0; left: 0;
+  pointer-events: auto; cursor: pointer;
+  width: 24px; height: 24px; border-radius: 50%;
+  display: grid; place-items: center;
+  font-size: 11px; line-height: 1;
+  background: rgba(14, 18, 28, 0.84);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.45);
+}
+.door-badge.locked { border-color: rgba(52, 199, 115, 0.7); }
+.door-badge.unlocked { border-color: rgba(245, 158, 11, 0.75); }
 .mc-btn.active { background: rgba(255, 255, 255, 0.24); color: #fff; }
 .mc-bar {
   position: relative; width: 136px; height: 34px; border-radius: 10px;

@@ -8,7 +8,7 @@ cards:
     quality: medium
     platform: "*"
     ac_rule: false
-    app_url: /local/house-control/embed.html?v=33
+    app_url: /local/house-control/embed.html?v=34
     plan:
       version: 1
       name: Unser Haus (EG)
@@ -113,10 +113,11 @@ cards:
           to: [9.6, 11.35]
           head: 2.12
 
-        # Haustür (EG9, Süd-Diele)
+        # Haustür (EG9, Süd-Diele, 2.31 m hoch)
         - type: door
           from: [8.1, 12.35]
           to: [9.22, 12.35]
+          head: 2.31
 
         # Terrassentüren & Fenster (EG1–EG8, EG10)
         # EG1 Küche West (2.00 m TGS)
@@ -290,6 +291,15 @@ cards:
           manual: input_datetime.cover_manual_change_rollade_speisekammer
           gain: sensor.solar_gain_rollade_speisekammer
           expectedGain: sensor.solar_expected_gain_rollade_speisekammer
+
+      doors:
+        - id: haustuer
+          name: Haustür
+          from: [8.1, 12.35]
+          to: [9.22, 12.35]
+          height: 2.31
+          lock: lock.home
+          openButton: button.home_unlatch_2
 
       furniture:
         # Büro Fabian (NW — exakt nach Fotos: Kommode NW, Workstation Nord, Schrank NO, Beistelltisch Ost, Tagesbett SO)
