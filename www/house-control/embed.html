@@ -19905,23 +19905,33 @@ var $u = {
       }
     },
     strip(e, t, {
-      stripSegments: n = 1
+      stripSegments: n = 1,
+      room: rm = null
     } = {}) {
       let r = e.y ?? 1,
         i = e.length ?? 1,
-        a = Math.max(1, Math.min(n, Math.round(i / 1.6))),
         o = [];
-      for (let t = 0; t < a; t++) {
-        let n = -i / 2 + i / a * (t + .5);
-        let l = Qu((e.intensity ?? 1.5) / a, Math.max(1.2, r - .55), {
-          shadow: !1,
-          distance: 6,
-          x: n,
-          z: 0
-        });
-        l.decay = 1;
-        o.push(l);
+      let lx = 0,
+        lz = 0,
+        dist = 3.8;
+      if (rm && typeof rm.x == `number`) {
+        let cx = rm.x + rm.w / 2,
+          cz = rm.z + rm.d / 2,
+          dx = cx - e.pos[0],
+          dz = cz - e.pos[1],
+          rad = rn.degToRad(e.rot || 0);
+        lx = dx * Math.cos(rad) - dz * Math.sin(rad);
+        lz = dx * Math.sin(rad) + dz * Math.cos(rad);
+        dist = Math.max(2.2, Math.min(Math.max(rm.w, rm.d) * .78, 4.6));
       }
+      let l = Qu(e.intensity ?? 1.4, Math.max(1.6, r - .5), {
+        shadow: !1,
+        distance: dist,
+        x: lx,
+        z: lz
+      });
+      l.decay = 1.4;
+      o.push(l);
       return {
         parts: [],
         glow: [Z(X(i, .028, .032, Xu(), {
@@ -20872,10 +20882,12 @@ function Wd(e, t, n, {
   let C = new Map,
     w = s().stripSegments;
   for (let e of t.lights) {
-    let t = new td(e, g, {
-      stripSegments: w
+    let r = t.rooms.find(r => r.id === e.room);
+    let n = new td(e, g, {
+      stripSegments: w,
+      room: r
     });
-    C.set(e.id, t), u.add(t.group)
+    C.set(e.id, n), u.add(n.group)
   }
   let T = {
       ceiling: 0,
