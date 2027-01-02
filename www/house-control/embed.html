@@ -18927,7 +18927,7 @@ function Au(e, t) {
       o = n.axis === `z` ? -n.inside : 0,
       s = n.axis === `x` ? -n.inside : 0,
       c = e && o * t.x + s * t.z > .15,
-      ext = wu - Tu / 2,
+      ext = e ? Tu / 2 : 0,
       l = n.a - (n.freeA ? ext : 0),
       u = n.b + (n.freeB ? ext : 0),
       d = n.opening?.type;
