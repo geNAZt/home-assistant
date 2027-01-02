@@ -20058,7 +20058,7 @@ var $u = {
       let t = this.level > .001 ? .8 + 1.7 * this.level ** .7 : 0;
       for (let e of this.glow) e.emissive.copy(this.color), e.emissiveIntensity = t + this.hover * .5, this.level < .001 && e.emissive.copy(ed.set(`#5b6b93`)), e.color.copy(ed.set(`#8d8f96`)).lerp(this.color, Math.min(1, this.level * 2));
       let n = 1 + this.hover * .14 + Math.sin(this.pulse * Math.PI) * .22;
-      this.model.scale.setScalar(n)
+      this.cfg.type !== `strip` && this.model.scale.setScalar(n)
     }
   },
   nd = new Tr,
@@ -21443,7 +21443,7 @@ function Wd(e, t, n, {
 
   function Be(e) {
     I = 0;
-    let t = Math.min(.05, (e - Ne) / 1e3);
+    let t = Math.max(0, Math.min(.05, (e - Ne) / 1e3));
     Ne = e;
     let n = ye(t);
     for (let e of C.values()) n = e.update(t) || n;
