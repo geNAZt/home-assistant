@@ -8,14 +8,14 @@ cards:
     quality: medium
     platform: "*"
     ac_rule: false
-    app_url: /local/house-control/embed.html?v=30
+    app_url: /local/house-control/embed.html?v=31
     plan:
       version: 1
       name: Unser Haus (EG)
       wallHeight: 2.75
       interiorWallHeight: 2.75
       camera:
-        azimuth: 35
+        azimuth: -55
         elevation: 62
       rooms:
         # Nord-West: Büro Fabian (3.40 x 2.85 m = 9.69 m²)

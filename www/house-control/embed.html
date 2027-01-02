@@ -86,6 +86,10 @@
         window.__lgState = Object.assign(window.__lgState || {}, d0.lightGroups);
         if (typeof window.__miniRefresh === 'function') window.__miniRefresh();
       }
+      if (d0.sun) {
+        window.__pendingSun = d0.sun;
+        if (typeof window.__applySun === 'function') window.__applySun(d0.sun);
+      }
     }
     var fn = window.house && window.house[e.data.fn];
     if (typeof fn === 'function') fn.apply(null, e.data.args || []);
@@ -21187,11 +21191,45 @@ function Wd(e, t, n, {
   };
   if (window.__pendingCovers) window.__applyCovers(window.__pendingCovers);
   let N = [...[...C.values()].map(e => e.hit), ...[...M.values()].map(e => e.hit), ...cvHits, ...x.floors];
-  u.add(new ja(9348863, 724503, .42));
+  let hemi = new ja(9348863, 724503, .42);
+  u.add(hemi);
   let P = new Xa(11124991, .6);
   P.position.copy(_).add(new W(b.x * 3.2 + 1.5, 10, b.z * 3.2 - 1.5)), P.target.position.copy(_), P.castShadow = !0, P.shadow.mapSize.set(s().moonMap, s().moonMap);
   let ee = P.shadow.camera;
-  ee.left = ee.bottom = -v * .85, ee.right = ee.top = v * .85, ee.near = 1, ee.far = 30, P.shadow.bias = -8e-4, P.shadow.normalBias = .04, P.shadow.radius = 4, u.add(P, P.target);
+  ee.left = ee.bottom = -v * .85, ee.right = ee.top = v * .85, ee.near = 1, ee.far = 35, P.shadow.bias = -8e-4, P.shadow.normalBias = .04, P.shadow.radius = 4, u.add(P, P.target);
+  window.__applySun = sun => {
+    if (!sun || typeof sun.azimuth != `number` || typeof sun.elevation != `number`) return;
+    let az = rn.degToRad(sun.azimuth),
+      el = sun.elevation;
+    if (el > 0) {
+      let elR = rn.degToRad(Math.max(el, 4)),
+        r = 18;
+      P.position.set(_.x + Math.cos(az) * Math.cos(elR) * r, Math.max(2.5, Math.sin(elR) * r), _.z + Math.sin(az) * Math.cos(elR) * r);
+      let t = Math.min(1, el / 25);
+      P.color.set(`#ff9b4a`).lerp(new K(`#fff6e5`), t);
+      P.intensity = 1.1 + t * 1.4;
+      hemi.color.set(`#ffd2a6`).lerp(new K(`#cbe0ff`), t);
+      hemi.groundColor.set(`#2a241f`).lerp(new K(`#4a4338`), t);
+      hemi.intensity = .5 + t * .45;
+      u.background = new K(`#141926`).lerp(new K(`#1d2a40`), t);
+    } else if (el > -6) {
+      let t = (el + 6) / 6,
+        elR = rn.degToRad(6);
+      P.position.set(_.x + Math.cos(az) * Math.cos(elR) * 18, 3.5, _.z + Math.sin(az) * Math.cos(elR) * 18);
+      P.color.set(`#7a8ec4`).lerp(new K(`#ff8243`), t);
+      P.intensity = .5 + t * .6;
+      hemi.color.set(`#6a7fb8`).lerp(new K(`#c98e78`), t);
+      hemi.intensity = .4 + t * .15;
+      u.background = new K(`#0a0e1a`).lerp(new K(`#141926`), t);
+    } else {
+      P.position.copy(_).add(new W(b.x * 3.2 + 1.5, 10, b.z * 3.2 - 1.5));
+      P.color.set(`#a9c2ff`), P.intensity = .6;
+      hemi.color.set(`#8ea8ff`), hemi.groundColor.set(`#0b0e17`), hemi.intensity = .42;
+      u.background = new K(`#0a0e1a`);
+    }
+    L = Math.max(L, 2), Ie(2);
+  };
+  if (window.__pendingSun) window.__applySun(window.__pendingSun);
   let te = s().samples,
     ne = new Tn(4, 4, {
       type: de,

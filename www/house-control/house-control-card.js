@@ -353,6 +353,7 @@ class HouseControlCard extends HTMLElement {
       if (g?.virtual) this._watched.add(g.virtual);
       for (const lp of g?.lamps || []) if (lp?.enable) this._watched.add(lp.enable);
     }
+    this._watched.add('sun.sun');
     this._render();
   }
 
@@ -774,8 +775,13 @@ class HouseControlCard extends HTMLElement {
         })),
       };
     }
+    const sunState = states['sun.sun'];
+    const sun = (sunState && !offline(sunState)) ? {
+      azimuth: num(sunState.attributes?.azimuth) ?? 180,
+      elevation: num(sunState.attributes?.elevation) ?? -20,
+    } : null;
     for (const id of this._watched) this._seen.set(id, states[id]);
-    this._send('applyRemote', { lights, acs, features, covers, lightGroups });
+    this._send('applyRemote', { lights, acs, features, covers, lightGroups, sun });
   }
 }
 
