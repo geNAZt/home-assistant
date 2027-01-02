@@ -21275,7 +21275,7 @@ function Wd(e, t, n, {
     }, grp.add(hit);
     u.add(grp), drHits.push(hit);
     let el = document.createElement(`button`);
-    el.type = `button`, el.className = `door-badge`, el.textContent = `🔒`;
+    el.type = `button`, el.className = `door-badge`, el.innerHTML = `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.6-1.7"/></svg>`;
     el.addEventListener(`pointerdown`, ev => ev.stopPropagation());
     el.addEventListener(`click`, ev => {
       ev.stopPropagation(), i?.({
@@ -21290,6 +21290,8 @@ function Wd(e, t, n, {
       el
     });
   }
+  let drSvgLock = `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>`;
+  let drSvgUnlock = `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.6-1.7"/></svg>`;
   window.__applyDoors = data => {
     if (!data) return;
     for (let [id, st] of Object.entries(data)) {
@@ -21298,7 +21300,7 @@ function Wd(e, t, n, {
       let lm = drLeds.get(id);
       if (lm) lm.color.set(locked ? `#34c773` : `#ff9b4a`), lm.emissive.set(locked ? `#34c773` : `#ff9b4a`);
       let b = drBadges.find(x => x.id === id);
-      if (b) b.el.className = `door-badge ${locked ? `locked` : `unlocked`}`, b.el.textContent = locked ? `🔒` : `🔓`;
+      if (b) b.el.className = `door-badge ${locked ? `locked` : `unlocked`}`, b.el.innerHTML = locked ? drSvgLock : drSvgUnlock, b.el.title = locked ? `Abgeschlossen` : `Entsperrt`;
     }
     window.__miniRefresh?.(), tbProject(), Ie(2);
   };
@@ -25161,16 +25163,16 @@ html.embed .sheet, .cover-sheet { display: none !important; }
 .door-badge {
   position: absolute; top: 0; left: 0;
   pointer-events: auto; cursor: pointer;
-  width: 24px; height: 24px; border-radius: 50%;
+  width: 26px; height: 26px; border-radius: 50%;
   display: grid; place-items: center;
-  font-size: 11px; line-height: 1;
-  background: rgba(14, 18, 28, 0.84);
+  color: #f1f3f8;
+  background: rgba(14, 18, 28, 0.86);
   border: 1px solid rgba(255, 255, 255, 0.2);
   -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
   box-shadow: 0 3px 10px rgba(0, 0, 0, 0.45);
 }
-.door-badge.locked { border-color: rgba(52, 199, 115, 0.7); }
-.door-badge.unlocked { border-color: rgba(245, 158, 11, 0.75); }
+.door-badge.locked { background: rgba(18, 52, 34, 0.9); border-color: rgba(52, 199, 115, 0.8); color: #5ee695; }
+.door-badge.unlocked { background: rgba(68, 40, 12, 0.9); border-color: rgba(245, 158, 11, 0.85); color: #fbbf24; }
 .mc-btn.active { background: rgba(255, 255, 255, 0.24); color: #fff; }
 .mc-bar {
   position: relative; width: 136px; height: 34px; border-radius: 10px;
