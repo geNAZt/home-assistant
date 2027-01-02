@@ -19913,18 +19913,20 @@ var $u = {
         o = [];
       for (let t = 0; t < a; t++) {
         let n = -i / 2 + i / a * (t + .5);
-        o.push(Qu((e.intensity ?? 1.7) / a, r, {
+        let l = Qu((e.intensity ?? 1.5) / a, Math.max(1.2, r - .55), {
           shadow: !1,
-          distance: 4.5,
+          distance: 6,
           x: n,
-          z: .05
-        }))
+          z: 0
+        });
+        l.decay = 1;
+        o.push(l);
       }
       return {
         parts: [],
-        glow: [Z(X(i, .022, .022, Xu(), {
+        glow: [Z(X(i, .028, .032, Xu(), {
           r: .008
-        }), 0, r - .011, 0)],
+        }), 0, r - .014, 0)],
         lights: o,
         hit: [i + .2, .4, .4, r]
       }
