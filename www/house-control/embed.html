@@ -18917,8 +18917,9 @@ function Au(e, t) {
     g = (e, t, r, i, a, o, s = f) => {
       let c = r - t,
         l = new ji(e.axis === `x` ? new Wi(c, a - i, o) : new Wi(o, a - i, c), s),
-        u = (t + r) / 2;
-      return l.position.set(e.axis === `x` ? u : e.c, (i + a) / 2, e.axis === `x` ? e.c : u), l.castShadow = l.receiveShadow = !0, n.add(l), l
+        u = (t + r) / 2,
+        off = e.kind === `exterior` ? -e.inside * (wu - Tu) / 2 : 0;
+      return l.position.set(e.axis === `x` ? u : e.c + off, (i + a) / 2, e.axis === `x` ? e.c + off : u), l.castShadow = l.receiveShadow = !0, n.add(l), l
     };
   for (let n of ku(e)) {
     let e = n.kind === `exterior`,
@@ -18926,8 +18927,9 @@ function Au(e, t) {
       o = n.axis === `z` ? -n.inside : 0,
       s = n.axis === `x` ? -n.inside : 0,
       c = e && o * t.x + s * t.z > .15,
-      l = n.a - (n.freeA ? wu / 2 : 0),
-      u = n.b + (n.freeB ? wu / 2 : 0),
+      ext = wu - Tu / 2,
+      l = n.a - (n.freeA ? ext : 0),
+      u = n.b + (n.freeB ? ext : 0),
       d = n.opening?.type;
     if (c) {
       d !== `door` && g(n, l, u, 0, Eu, r);
