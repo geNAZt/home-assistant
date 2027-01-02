@@ -348,6 +348,8 @@ class HouseControlCard extends HTMLElement {
       this._watched.add(c.cover);
       if (c.auto) this._watched.add(c.auto);
       if (c.manual) this._watched.add(c.manual);
+      if (c.gain) this._watched.add(c.gain);
+      if (c.expectedGain) this._watched.add(c.expectedGain);
     }
     for (const g of Object.values(this._lightGroups)) {
       if (g?.virtual) this._watched.add(g.virtual);
@@ -736,7 +738,9 @@ class HouseControlCard extends HTMLElement {
       const s = states[cfg.cover];
       const a = cfg.auto ? states[cfg.auto] : null;
       const m = cfg.manual ? states[cfg.manual] : null;
-      if (!all && s === this._seen.get(cfg.cover) && (!cfg.auto || a === this._seen.get(cfg.auto)) && (!cfg.manual || m === this._seen.get(cfg.manual))) continue;
+      const g = cfg.gain ? states[cfg.gain] : null;
+      const eg = cfg.expectedGain ? states[cfg.expectedGain] : null;
+      if (!all && s === this._seen.get(cfg.cover) && (!cfg.auto || a === this._seen.get(cfg.auto)) && (!cfg.manual || m === this._seen.get(cfg.manual)) && (!cfg.gain || g === this._seen.get(cfg.gain)) && (!cfg.expectedGain || eg === this._seen.get(cfg.expectedGain))) continue;
       const posRaw = num(s?.attributes?.current_position);
       const position = posRaw !== null ? clamp(Math.round(posRaw), 0, 100) : (s?.state === 'open' ? 100 : 0);
       let manualTs = 0;
@@ -753,6 +757,8 @@ class HouseControlCard extends HTMLElement {
         state: s?.state || 'unknown',
         auto: a ? a.state === 'on' : true,
         manualTs,
+        gainW: g && !offline(g) ? Math.round(num(g.state) ?? 0) : 0,
+        expectedGainW: eg && !offline(eg) ? Math.round(num(eg.state) ?? 0) : 0,
       };
     }
     const lightGroups = {};

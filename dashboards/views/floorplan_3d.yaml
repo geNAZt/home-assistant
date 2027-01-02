@@ -8,7 +8,7 @@ cards:
     quality: medium
     platform: "*"
     ac_rule: false
-    app_url: /local/house-control/embed.html?v=31
+    app_url: /local/house-control/embed.html?v=32
     plan:
       version: 1
       name: Unser Haus (EG)
@@ -181,7 +181,7 @@ cards:
 
       covers:
         - id: kueche_links
-          name: Rollade Küche West
+          name: Rollade Küche Süd
           from: [0.0, 7.5]
           to: [0.0, 9.5]
           sill: 0.05
@@ -189,8 +189,10 @@ cards:
           cover: cover.rollade_kueche_links
           auto: input_boolean.auto_cover_rollade_kueche_links
           manual: input_datetime.cover_manual_change_rollade_kueche_links
+          gain: sensor.solar_gain_rollade_kueche_links
+          expectedGain: sensor.solar_expected_gain_rollade_kueche_links
         - id: kueche_rechts
-          name: Rollade Küche Nord
+          name: Rollade Küche West
           from: [0.5, 6.9]
           to: [2.5, 6.9]
           sill: 0.05
@@ -198,6 +200,8 @@ cards:
           cover: cover.rollade_kueche_rechts
           auto: input_boolean.auto_cover_rollade_kueche_rechts
           manual: input_datetime.cover_manual_change_rollade_kueche_rechts
+          gain: sensor.solar_gain_rollade_kueche_rechts
+          expectedGain: sensor.solar_expected_gain_rollade_kueche_rechts
         - id: wohnzimmer_rechts
           name: Rollade Wohnzimmer rechts
           from: [3.0, 3.35]
@@ -207,6 +211,8 @@ cards:
           cover: cover.rollade_wohnzimmer_rechts
           auto: input_boolean.auto_cover_rollade_wohnzimmer_rechts
           manual: input_datetime.cover_manual_change_rollade_wohnzimmer_rechts
+          gain: sensor.solar_gain_rollade_wohnzimmer_rechts
+          expectedGain: sensor.solar_expected_gain_rollade_wohnzimmer_rechts
         - id: wohnzimmer_links
           name: Rollade Wohnzimmer links
           from: [3.0, 5.0]
@@ -216,6 +222,8 @@ cards:
           cover: cover.rollade_wohnzimmer_links
           auto: input_boolean.auto_cover_rollade_wohnzimmer_links
           manual: input_datetime.cover_manual_change_rollade_wohnzimmer_links
+          gain: sensor.solar_gain_rollade_wohnzimmer_links
+          expectedGain: sensor.solar_expected_gain_rollade_wohnzimmer_links
         - id: buero_fabian
           name: Rollade Büro Fabian
           from: [4.2, 1.05]
@@ -225,6 +233,8 @@ cards:
           cover: cover.rollade_buero_fabian
           auto: input_boolean.auto_cover_rollade_buero_fabian
           manual: input_datetime.cover_manual_change_rollade_buero_fabian
+          gain: sensor.solar_gain_rollade_buero_fabian
+          expectedGain: sensor.solar_expected_gain_rollade_buero_fabian
         - id: buero_merja
           name: Rollade Büro Merja
           from: [9.5, 0.0]
@@ -234,6 +244,8 @@ cards:
           cover: cover.rollade_buero_merja
           auto: input_boolean.auto_cover_rollade_buero_merja
           manual: input_datetime.cover_manual_change_rollade_buero_merja
+          gain: sensor.solar_gain_rollade_buero_merja
+          expectedGain: sensor.solar_expected_gain_rollade_buero_merja
         - id: schlafzimmer
           name: Rollade Schlafzimmer
           from: [13.55, 4.7]
@@ -243,6 +255,8 @@ cards:
           cover: cover.rollade_schlafzimmer
           auto: input_boolean.auto_cover_rollade_schlafzimmer
           manual: input_datetime.cover_manual_change_rollade_schlafzimmer
+          gain: sensor.solar_gain_rollade_schlafzimmer
+          expectedGain: sensor.solar_expected_gain_rollade_schlafzimmer
         - id: bad
           name: Rollade Bad
           from: [13.55, 8.0]
@@ -252,6 +266,8 @@ cards:
           cover: cover.rollade_bad
           auto: input_boolean.auto_cover_rollade_bad
           manual: input_datetime.cover_manual_change_rollade_bad
+          gain: sensor.solar_gain_rollade_bad
+          expectedGain: sensor.solar_expected_gain_rollade_bad
         - id: hwr
           name: Rollade HWR
           from: [13.55, 10.65]
@@ -261,6 +277,8 @@ cards:
           cover: cover.rollade_hwr
           auto: input_boolean.auto_cover_rollade_hwr
           manual: input_datetime.cover_manual_change_rollade_hwr
+          gain: sensor.solar_gain_rollade_hwr
+          expectedGain: sensor.solar_expected_gain_rollade_hwr
         - id: speisekammer
           name: Rollade Speisekammer
           from: [6.2, 12.35]
@@ -270,6 +288,8 @@ cards:
           cover: cover.rollade_speisekammer
           auto: input_boolean.auto_cover_rollade_speisekammer
           manual: input_datetime.cover_manual_change_rollade_speisekammer
+          gain: sensor.solar_gain_rollade_speisekammer
+          expectedGain: sensor.solar_expected_gain_rollade_speisekammer
 
       furniture:
         # Büro Fabian (NW — exakt nach Fotos: Kommode NW, Workstation Nord, Schrank NO, Beistelltisch Ost, Tagesbett SO)

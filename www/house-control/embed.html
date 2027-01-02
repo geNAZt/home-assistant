@@ -21117,11 +21117,11 @@ function Wd(e, t, n, {
     let box = Z(X(len + .06, .09, .18, cvMatBox, {
       r: .01
     }), 0, -.02, 0);
-    grp.add(box);
+    box.castShadow = !0, grp.add(box);
     let geo = new Wi(len - .04, 1, .075);
     geo.translate(0, -.5, 0);
     let cur = new ji(geo, cvMatSlat);
-    cur.position.set(0, -.02, 0), cur.scale.y = winH, grp.add(cur);
+    cur.position.set(0, -.02, 0), cur.scale.y = winH, cur.castShadow = !0, cur.receiveShadow = !0, grp.add(cur);
     let hit = new ji(new Wi(len + .22, winH + .3, .5), new yi);
     hit.position.set(0, -winH / 2, 0), hit.visible = !1, hit.userData = {
       kind: `cover`,
@@ -21187,7 +21187,7 @@ function Wd(e, t, n, {
         obj.cur.scale.y = frac * obj.winH
       }
     }
-    cvSyncBadges(), cvOpenId && cvRenderSheet(), window.__miniRefresh?.(), Ie(2);
+    cvSyncBadges(), cvOpenId && cvRenderSheet(), window.__miniRefresh?.(), L = Math.max(L, 2), Ie(2);
   };
   if (window.__pendingCovers) window.__applyCovers(window.__pendingCovers);
   let N = [...[...C.values()].map(e => e.hit), ...[...M.values()].map(e => e.hit), ...cvHits, ...x.floors];
@@ -21196,7 +21196,7 @@ function Wd(e, t, n, {
   let P = new Xa(11124991, .6);
   P.position.copy(_).add(new W(b.x * 3.2 + 1.5, 10, b.z * 3.2 - 1.5)), P.target.position.copy(_), P.castShadow = !0, P.shadow.mapSize.set(s().moonMap, s().moonMap);
   let ee = P.shadow.camera;
-  ee.left = ee.bottom = -v * .85, ee.right = ee.top = v * .85, ee.near = 1, ee.far = 35, P.shadow.bias = -8e-4, P.shadow.normalBias = .04, P.shadow.radius = 4, u.add(P, P.target);
+  ee.left = ee.bottom = -v * .72, ee.right = ee.top = v * .72, ee.near = 1, ee.far = 38, P.shadow.bias = -5e-4, P.shadow.normalBias = .02, P.shadow.radius = 2, u.add(P, P.target);
   window.__applySun = sun => {
     if (!sun || typeof sun.azimuth != `number` || typeof sun.elevation != `number`) return;
     let az = rn.degToRad(sun.azimuth),
@@ -24755,12 +24755,18 @@ async function rm() {
     } else if (kind === `cover`) {
       let st = (window.__cvState && window.__cvState[id]) || {
         position: 0,
-        auto: !0
+        auto: !0,
+        gainW: 0,
+        expectedGainW: 0
       };
+      let gw = Math.round(st.gainW || 0),
+        ew = Math.round(st.expectedGainW || 0);
+      let gainRow = `<div class="mc-row mc-gain"><span>☀ ${gw} W</span><span class="mc-gsep">·</span><span class="mc-gmax">max ${ew} W</span><span class="mc-gpos">${st.position ?? 0} %</span></div>`;
       miniEl.innerHTML = `<div class="mc-row"><button type="button" class="mc-btn" data-a="open" title="Hoch">${svgUp}</button>`
         + `<button type="button" class="mc-btn" data-a="stop" title="Stopp">${svgStop}</button>`
         + `<button type="button" class="mc-btn" data-a="close" title="Runter">${svgDown}</button>`
-        + `<button type="button" class="mc-btn mc-auto ${st.auto ? `on` : ``}" title="Automatik An/Aus">${svgAuto}</button></div>`;
+        + `<button type="button" class="mc-btn mc-auto ${st.auto ? `on` : ``}" title="Automatik An/Aus">${svgAuto}</button></div>`
+        + gainRow;
       miniEl.querySelectorAll(`[data-a]`).forEach(b => b.onclick = () => window.__cvSend?.(id, {
         action: b.dataset.a
       }));
@@ -25004,6 +25010,10 @@ html.embed .sheet, .cover-sheet { display: none !important; }
 .mc-lamp.on { background: rgba(245, 158, 11, 0.24); color: #fbbf24; }
 .mc-lamp.sel { box-shadow: inset 0 0 0 1.5px rgba(255, 255, 255, 0.55); }
 .mc-idx { position: absolute; right: 2px; bottom: 1px; font-size: 9px; font-weight: 700; opacity: .85; }
+.mc-gain { justify-content: space-between; padding: 3px 4px 0; border-top: 1px solid rgba(255, 255, 255, 0.08); font-size: 11px; font-variant-numeric: tabular-nums; color: #ffd480; }
+.mc-gsep { opacity: .4; }
+.mc-gmax { color: rgba(241, 243, 248, 0.65); font-weight: 500; }
+.mc-gpos { color: rgba(241, 243, 248, 0.8); margin-left: auto; }
 .mini-ctrl.hidden { opacity: 0; pointer-events: none; transform: scale(.94); }
 .mc-btn {
   width: 34px; height: 34px; border-radius: 10px; border: 0;
